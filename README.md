@@ -84,6 +84,10 @@ If no candidate fits, the current model is kept.
 - Per-session state resets when the session changes (`/new`, resume, switch).
 - Every decision is appended to `decisions.jsonl` and recorded as an `omp-autorouter.decision` session entry.
 
+### `/router status`
+
+A sectioned report drawn with your theme's colors: evaluator, session model, one row per tier (resolved model, thinking, price, learned bias and gate, with raised gates and negative outcomes highlighted), policy, last decision with a confidence meter, file paths and config warnings. Tier colors match the status-line chip. Outside the TUI, or if the renderer is unavailable, the same report is shown as plain text.
+
 ### Status line chip
 
 The router shows itself as one segment inside omp's existing status line, right after the model:
@@ -159,7 +163,7 @@ Reports are written to the state dir as markdown.
 ## Commands
 
 ```
-/router                      status
+/router                      status report: evaluator, session model, tiers with learned bias/gate, policy, last decision
 /router models               model pool ranking + tier assignments
 /router judges               omp judge models usable as the classifier
 /router on|off               toggle routing for this session

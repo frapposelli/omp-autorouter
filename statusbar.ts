@@ -31,7 +31,7 @@ const METER_CELLS = 4;
  * Tier colors follow omp's thinking ladder, so "how hard is this" reads the same way it does on the
  * composer border: cool for light work, warm/violet for the heavy tier.
  */
-function tierToken(rank: number, count: number): string {
+export function tierToken(rank: number, count: number): string {
   if (count <= 1) return "accent";
   const ladder = ["thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh"];
   return ladder[Math.round((rank / (count - 1)) * (ladder.length - 1))];

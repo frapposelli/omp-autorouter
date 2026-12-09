@@ -20,6 +20,8 @@ import { buildPool, effectiveThinking, resolveTier } from "../models.ts";
 import { select } from "../policy.ts";
 import { buildState } from "../state.ts";
 import type { Weave } from "../statusbar.ts";
+import type { StatusView } from "../statusview.ts";
+import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
 import { fitText, redact, textCost } from "../textutil.ts";
 
@@ -491,6 +493,37 @@ test("status chip: tier colors follow the thinking ladder, confidence meter, unc
   assert.equal(renderChip({ kind: "decision", tier: "complex", rank: 2, tierCount: 3, confidence: 0.5, uncertain: false, cached: false }, { ...tag, symbols: { preset: "ascii" } }), "<thinkingXhigh>></> <thinkingXhigh>complex</> <thinkingXhigh>##</><dim>..</>");
 });
 
+test("status view: sections, tier colors, learning highlights, truncation, plain fallback", () => {
+  const view: StatusView = {
+    state: "on",
+    evaluator: { selectors: ["@judge"], timeoutMs: 4000, answeredBy: "jev-1.14.0" },
+    current: { model: "local/qwen4-35b-a3b", thinking: "low" },
+    tiers: [
+      { name: "simple", rank: 0, candidates: ["auto"], model: "local/qwen4-35b-a3b", thinking: "low", price: 0, bias: 0, gate: 0, n: 2, positive: 2, negative: 0 },
+      { name: "standard", rank: 1, candidates: ["auto"], model: "anthropic/claude-sonnet-5-5", thinking: "low", price: 12, bias: -0.3, gate: 0.1, n: 9, positive: 5, negative: 4 },
+      { name: "complex", rank: 2, candidates: ["@x", "auto"], thinking: "high", bias: 0, gate: 0, n: 0, positive: 0, negative: 0 },
+    ],
+    routing: { minConfidence: 0.5, onUncertain: "default", onUnavailable: "keep", defaultTier: "standard" },
+    learning: { enabled: true, minSamples: 5, judgeScoring: false },
+    last: { tier: "simple", classified: "simple", confidence: 0.98, action: "switch", target: "local/qwen4-35b-a3b", reason: "classified", latencyMs: 543 },
+    paths: { config: "/c.json", state: "/s" },
+    warnings: ["models.maxCost: clamped"],
+  };
+  const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
+  const colored = renderStatusRows(view, tag, 100).join("\n");
+  for (const section of ["Evaluator", "Session", "Tiers", "Policy", "Last decision", "Files", "Config warnings"]) assert.match(colored, new RegExp(`── ${section} `));
+  assert.match(colored, /<thinkingLow>simple\s*<\/>/);
+  assert.match(colored, /<thinkingXhigh>complex\s*<\/>/);
+  assert.match(colored, /<error>UNRESOLVED\s*<\/>/, "unresolved tier");
+  assert.match(colored, /<success>\s*free\s*<\/>/);
+  assert.match(colored, /<warning>−0\.30<\/>.*<warning>0\.10<\/>.*<warning> \(4↓\)<\/>/, "negative bias, raised gate, negatives flagged");
+  assert.match(colored, /<success>●<\/><success> on<\/>/);
+  const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
+  for (const row of renderStatusRows(view, tag, 60)) assert.ok(strip(row).length <= 60, `row too wide: ${strip(row)}`);
+  const plain = renderStatusPlain(view);
+  assert.ok(!/<|\u001b/.test(plain) && plain.includes("◈ autorouter  ● on"));
+  assert.match(renderStatusPlain({ ...view, state: "off-config", last: undefined, warnings: [] }), /disabled in config/);
+});
 test("woven layout: status sits after model in the active preset, keeping its segments and options", () => {
   const presets = {
     default: { leftSegments: ["pi", "vim", "model", "mode", "path"], rightSegments: ["session_name"], segmentOptions: { model: { showThinkingLevel: true } } },

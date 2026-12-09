@@ -30,8 +30,10 @@ import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./mo
 import { select } from "./policy.ts";
 import type { BranchEntryLike } from "./state.ts";
 import { buildState, contentText } from "./state.ts";
-import type { ChipState, PresetLayout } from "./statusbar.ts";
+import type { ChipState, ChipTheme, PresetLayout } from "./statusbar.ts";
 import { renderChip, wovenLayout } from "./statusbar.ts";
+import type { StatusView } from "./statusview.ts";
+import { renderStatusPlain, renderStatusRows } from "./statusview.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
 import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
@@ -39,6 +41,7 @@ import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemO
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
 const REPORT_TYPE = "omp-autorouter.report";
+const STATUS_TYPE = "omp-autorouter.status";
 
 interface Pending {
   decisionId: string;
@@ -539,11 +542,11 @@ export class Autorouter {
 
   // ── /router command ──────────────────────────────────────────────────────
 
-  async command(args: string, ctx: ExtensionContext): Promise<string> {
+  async command(args: string, ctx: ExtensionContext): Promise<string | CommandOutput> {
     const [sub = "status", ...rest] = args.trim().split(/\s+/).filter(Boolean);
     switch (sub) {
       case "status":
-        return this.statusText(ctx);
+        return { text: renderStatusPlain(this.statusView(ctx)), details: this.statusView(ctx) };
       case "models":
         return this.modelsText(ctx);
       case "judges":
@@ -583,23 +586,51 @@ export class Autorouter {
     }
   }
 
-  async statusText(ctx: ExtensionContext): Promise<string> {
+  /** Data behind `/router status`; rendered with colors in the TUI and as text elsewhere. */
+  statusView(ctx: ExtensionContext): StatusView {
     const pool = buildPool(ctx.models.list(), this.cfg.models);
-    const lines = [
-      `autorouter: ${this.active ? "on" : `off${this.cfg.enabled ? " (session)" : " (config)"}`}`,
-      `evaluator: ${this.evaluatorLabel()}`,
-      `config: ${configPath()}`,
-      `state: ${this.store.dir}`,
-      `current model: ${modelKey(ctx.models.current()) || "(none)"} thinking=${this.pi.getThinkingLevel() ?? "–"}`,
-      "tiers:",
-      ...this.cfg.tiers.map((t) => this.tierLine(t, ctx, pool)),
-      `routing: minConfidence=${this.cfg.routing.minConfidence} onUncertain=${this.cfg.routing.onUncertain} onUnavailable=${this.cfg.routing.onUnavailable} default=${this.cfg.routing.defaultTier}`,
-      formatLearning(this.learning, this.cfg),
-    ];
-    if (this.lastDecision) lines.push(`last: ${describe(this.lastDecision)} [${this.lastDecision.reason}]`);
-    if (this.lastClassifierError) lines.push(`last classifier error: ${this.lastClassifierError}`);
-    if (this.warnings.length) lines.push("config warnings:", ...this.warnings.map((w) => `  - ${w}`));
-    return lines.join("\n");
+    const d = this.lastDecision;
+    const e = this.cfg.evaluator.omp;
+    return {
+      state: this.active ? "on" : this.cfg.enabled ? "off-session" : "off-config",
+      evaluator: { selectors: e.model, timeoutMs: e.timeoutMs, answeredBy: d?.evaluatorModel ?? undefined, error: this.lastClassifierError },
+      current: { model: modelKey(ctx.models.current()), thinking: String(this.pi.getThinkingLevel() ?? "–") },
+      tiers: this.cfg.tiers.map((t, i) => {
+        const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
+        const st = this.learning.tiers[t.name];
+        return {
+          name: t.name,
+          rank: i,
+          candidates: t.model,
+          model: m ? modelKey(m) : undefined,
+          thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking,
+          price: m ? price(m) : undefined,
+          bias: st?.bias ?? 0,
+          gate: st?.gate ?? 0,
+          n: st?.n ?? 0,
+          positive: st?.positive ?? 0,
+          negative: st?.negative ?? 0,
+        };
+      }),
+      routing: {
+        minConfidence: this.cfg.routing.minConfidence,
+        onUncertain: this.cfg.routing.onUncertain,
+        onUnavailable: this.cfg.routing.onUnavailable,
+        defaultTier: this.cfg.routing.defaultTier,
+      },
+      learning: { enabled: this.cfg.learning.enabled, minSamples: this.cfg.learning.minSamples, judgeScoring: this.cfg.learning.judgeScoring },
+      last: d && {
+        tier: d.selectedTier,
+        classified: d.classified,
+        confidence: d.confidence,
+        action: d.action,
+        target: d.targetModelId,
+        reason: d.reason,
+        latencyMs: d.latencyMs,
+      },
+      paths: { config: configPath(), state: this.store.dir },
+      warnings: this.warnings,
+    };
   }
 
   configCommand(rest: string[]): string {
@@ -787,6 +818,12 @@ async function weaveStatusSegment(pi: ExtensionAPI): Promise<void> {
   if (hookFooter.get(scope) !== false) hookFooter.override(scope, false);
 }
 
+/** A command result that also carries structured data for a themed renderer. */
+export interface CommandOutput {
+  text: string;
+  details: StatusView;
+}
+
 export const HELP = `/router                      status
 /router models               model pool ranking + which model each tier resolves to
 /router judges               omp judge models usable as the classifier (evaluator.omp.model)
@@ -814,6 +851,12 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   };
 
   pi.setLabel?.("Autorouter");
+
+  pi.registerMessageRenderer?.(STATUS_TYPE, (message: { details?: StatusView }, _opts: unknown, theme: ChipTheme) => {
+    const view = message.details;
+    if (!view || !Array.isArray(view.tiers)) return undefined;
+    return { render: (width: number) => renderStatusRows(view, theme, Math.max(40, width - 2)).map((r) => ` ${r}`) };
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     try {
@@ -887,12 +930,18 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   pi.registerCommand("router", {
     description: "Auto model router: status, config, test, feedback, learning, backtest",
     handler: async (args, ctx) => {
-      let out: string;
+      let result: string | CommandOutput;
       try {
-        out = await get().command(args ?? "", ctx);
+        result = await get().command(args ?? "", ctx);
       } catch (err) {
-        out = `autorouter error: ${(err as Error)?.message ?? err}`;
+        result = `autorouter error: ${(err as Error)?.message ?? err}`;
       }
+      if (typeof result !== "string") {
+        // Plain text is the fallback for hosts without the renderer; the TUI draws `details` with colors.
+        pi.sendMessage({ customType: STATUS_TYPE, content: `\`\`\`\n${result.text}\n\`\`\``, details: result.details, display: true, excludeFromContext: true });
+        return;
+      }
+      const out = result;
       if (out.includes("\n")) {
         pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${out}\n\`\`\``, display: true, excludeFromContext: true });
       } else {
