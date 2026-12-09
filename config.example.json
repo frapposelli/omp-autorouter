@@ -1,0 +1,66 @@
+{
+  "enabled": true,
+  "evaluator": {
+    "historyMessages": 6,
+    "omp": { "model": ["@judge", "typesafe/jev-latest"], "timeoutMs": 4000, "stateChars": 12000 },
+    "cache": { "ttlMs": 300000, "maxEntries": 256 }
+  },
+  "models": {
+    "include": [],
+    "exclude": ["llama.cpp/*"],
+    "maxCost": 0,
+    "latestOnly": true,
+    "clampThinking": true
+  },
+  "tiers": [
+    {
+      "name": "simple",
+      "model": "auto",
+      "select": { "prefer": "cheapest" },
+      "thinking": "off",
+      "criteria": "Mechanical, low-risk work with an obvious path: typo/format/rename edits, lookups, short factual questions."
+    },
+    {
+      "name": "standard",
+      "model": ["@slow", "auto"],
+      "thinking": "low",
+      "criteria": "Bounded engineering work: scoped features, tests, code review, refactors, bugs with a known cause."
+    },
+    {
+      "name": "complex",
+      "model": "auto",
+      "select": { "requireReasoning": true, "maxCost": 30, "prefer": "best" },
+      "thinking": "high",
+      "criteria": "Open-ended or high-stakes reasoning: unknown root causes, concurrency, architecture, security design — even when the prompt is short."
+    }
+  ],
+  "routing": {
+    "minConfidence": 0.5,
+    "onUncertain": "default",
+    "onUnavailable": "keep",
+    "defaultTier": "standard",
+    "dedupeMs": 10000,
+    "routeWhileStreaming": false,
+    "notify": false,
+    "skipPatterns": [],
+    "minPromptChars": 1,
+    "routeSubagents": { "enabled": false, "byRole": {}, "byAgentName": { "explore": "simple" } }
+  },
+  "learning": {
+    "enabled": true,
+    "lr": 0.05,
+    "gateLr": 0.02,
+    "maxBias": 1.5,
+    "maxGate": 0.95,
+    "minSamples": 5,
+    "overrideNegativeWeight": 0.5,
+    "retryNegativeWeight": 0.2,
+    "autoPositiveWeight": 0.1,
+    "judgeScoring": false,
+    "judgeWeight": 0.5,
+    "judgeAnswerChars": 3000,
+    "exploreRate": 0
+  },
+  "logging": { "decisions": true, "promptExcerpts": false, "excerptChars": 400 },
+  "backtest": { "maxLive": 200, "concurrency": 2 }
+}

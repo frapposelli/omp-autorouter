@@ -1,0 +1,227 @@
+// Provider-agnostic model selection over omp's own catalog (ctx.models.list()).
+// Tiers name "auto", explicit specs, role aliases, or ordered fallback lists; "auto" ranks the
+// authenticated pool by catalog metadata (price → revision → context) and spreads tiers across it.
+// Pure module: the host's model facade is injected.
+
+import type { AutorouterConfig, TierConfig, TierSelect } from "./config.ts";
+import type { ModelRef, ThinkingLevel } from "./types.ts";
+
+/** Catalog fields the selector reads (all optional: providers fill them unevenly). */
+export interface CatalogModel extends ModelRef {
+  name?: string;
+  reasoning?: boolean;
+  contextWindow?: number;
+  cost?: { input?: number; output?: number };
+  thinking?: { efforts?: string[]; requiresEffort?: boolean } | null;
+  identity?: { class?: string; family?: string; revision?: string } | null;
+  /** Input modalities, e.g. ["text", "image"]. */
+  input?: readonly string[];
+}
+
+/** What the current submission requires of a switch target. */
+export interface SwitchNeeds {
+  /** Tokens already in context plus the new prompt. */
+  contextTokens: number;
+  images: boolean;
+  /** provider/id the session is on: staying there forces no compaction, so its window is not checked. */
+  currentKey?: string;
+}
+
+/** Keep the target under this share of its window: a fuller switch would force compaction first. */
+const CONTEXT_HEADROOM = 0.75;
+
+/** Can `m` take this turn without compacting history or dropping attachments? Unknown metadata passes. */
+export function fits(m: CatalogModel, needs: SwitchNeeds | undefined): boolean {
+  if (!needs) return true;
+  const staying = needs.currentKey !== undefined && modelKey(m) === needs.currentKey;
+  if (!staying && m.contextWindow && needs.contextTokens > m.contextWindow * CONTEXT_HEADROOM) return false;
+  if (needs.images && m.input && !m.input.includes("image")) return false;
+  return true;
+}
+
+export interface ModelFacade {
+  list(): readonly CatalogModel[];
+  resolve(spec: string): CatalogModel | undefined;
+}
+
+export function modelKey(m: ModelRef | undefined): string {
+  return m ? `${m.provider}/${m.id}` : "";
+}
+
+/** Blended list price (input + output USD per 1M tokens); unknown counts as free. */
+export function price(m: CatalogModel): number {
+  return (m.cost?.input ?? 0) + (m.cost?.output ?? 0);
+}
+
+function globRegex(glob: string): RegExp {
+  const body = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${body}$`, "i");
+}
+
+function matchesAny(key: string, globs: readonly string[]): boolean {
+  return globs.some((g) => globRegex(g).test(key));
+}
+
+/** Numeric compare of dotted revisions ("5.5.0" > "5.2.0"); missing sorts lowest. */
+function compareRevision(a?: string, b?: string): number {
+  const pa = (a ?? "").split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = (b ?? "").split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+const DATED = /-\d{8}$/;
+
+/**
+ * Newest revision per (provider, identity class, family); models without a family collapse
+ * dated snapshots onto their undated alias ("x-20251001" → "x").
+ */
+function latestOnly(models: readonly CatalogModel[]): CatalogModel[] {
+  const best = new Map<string, CatalogModel>();
+  for (const m of models) {
+    const fam = m.identity?.family;
+    const group = fam ? `${m.provider}|${m.identity?.class ?? ""}|${fam}` : `${m.provider}|${m.id.replace(DATED, "")}`;
+    const cur = best.get(group);
+    if (!cur) {
+      best.set(group, m);
+      continue;
+    }
+    const rev = compareRevision(m.identity?.revision, cur.identity?.revision);
+    // Same revision: prefer the undated alias, then the shorter id.
+    if (rev > 0 || (rev === 0 && (DATED.test(cur.id) && !DATED.test(m.id) || m.id.length < cur.id.length))) best.set(group, m);
+  }
+  return [...best.values()];
+}
+
+/** Ascending capability: price, then newer revision, then shorter id, then larger context. */
+function capabilityOrder(a: CatalogModel, b: CatalogModel): number {
+  return (
+    price(a) - price(b) ||
+    compareRevision(a.identity?.revision, b.identity?.revision) ||
+    b.id.length - a.id.length ||
+    (a.contextWindow ?? 0) - (b.contextWindow ?? 0)
+  );
+}
+
+/** The global pool every `auto` tier draws from, ordered by ascending capability. */
+export function buildPool(models: readonly CatalogModel[], cfg: AutorouterConfig["models"]): CatalogModel[] {
+  let pool = models.filter((m) => {
+    const key = modelKey(m);
+    if (cfg.include.length && !matchesAny(key, cfg.include)) return false;
+    if (matchesAny(key, cfg.exclude)) return false;
+    if (cfg.maxCost > 0 && price(m) > cfg.maxCost) return false;
+    return true;
+  });
+  if (cfg.latestOnly) pool = latestOnly(pool);
+  return pool.sort(capabilityOrder);
+}
+
+function applySelect(pool: readonly CatalogModel[], s: TierSelect): CatalogModel[] {
+  return pool.filter((m) => {
+    const key = modelKey(m);
+    if (s.include.length && !matchesAny(key, s.include)) return false;
+    if (matchesAny(key, s.exclude)) return false;
+    if (s.minContext > 0 && (m.contextWindow ?? 0) < s.minContext) return false;
+    if (s.maxCost > 0 && price(m) > s.maxCost) return false;
+    if (s.requireReasoning && !m.reasoning) return false;
+    return true;
+  });
+}
+
+/**
+ * `auto` pick for tier `index` of `count`. "position" maps the tier's rank onto the ranked pool
+ * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
+ * takes the nearest model that also passes the tier's own filters.
+ */
+export function autoPick(pool: readonly CatalogModel[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds): CatalogModel | undefined {
+  const eligible = applySelect(pool, s).filter((m) => fits(m, needs));
+  if (!eligible.length) return undefined;
+  if (s.prefer === "cheapest") return eligible[0];
+  if (s.prefer === "best") return eligible[eligible.length - 1];
+  const target = count > 1 ? Math.round((index * (pool.length - 1)) / (count - 1)) : pool.length - 1;
+  let best = eligible[0];
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const m of eligible) {
+    const d = Math.abs(pool.indexOf(m) - target);
+    if (d < bestDist) {
+      best = m;
+      bestDist = d;
+    }
+  }
+  // Same price, different capability (e.g. a local model listed twice): take the strongest.
+  const p = price(best);
+  return eligible.findLast((m) => price(m) === p) ?? best;
+}
+
+export interface TierResolution {
+  model?: CatalogModel;
+  /** Candidate that produced the model ("auto", a spec, a role alias), or why none did. */
+  via: string;
+  /** Candidates in order, annotated when rejected (e.g. "@smol (context)"). */
+  tried: string[];
+}
+
+/** First candidate that resolves to an authenticated model that can take this turn. */
+export function resolveTier(
+  tier: TierConfig,
+  index: number,
+  cfg: AutorouterConfig,
+  facade: ModelFacade,
+  pool: readonly CatalogModel[] = buildPool(facade.list(), cfg.models),
+  needs?: SwitchNeeds,
+): TierResolution {
+  const available = new Set(facade.list().map(modelKey));
+  const tried: string[] = [];
+  for (const spec of tier.model) {
+    if (spec === "auto") {
+      const m = autoPick(pool, index, cfg.tiers.length, tier.select, needs);
+      tried.push(m ? spec : `${spec} (no fit)`);
+      if (m) return { model: m, via: "auto", tried };
+      continue;
+    }
+    const m = facade.resolve(spec);
+    if (!m || !available.has(modelKey(m))) {
+      tried.push(`${spec} (unavailable)`);
+      continue;
+    }
+    if (!fits(m, needs)) {
+      tried.push(`${spec} (${needs?.images && m.input && !m.input.includes("image") ? "no image input" : "context"})`);
+      continue;
+    }
+    tried.push(spec);
+    return { model: m, via: spec, tried };
+  }
+  return { via: "unresolved", tried };
+}
+
+const EFFORT_ORDER: readonly string[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * Map a tier's thinking level onto what the model accepts: non-reasoning models get no
+ * thinking change; "off" on a model that requires an effort becomes its lowest effort;
+ * unsupported efforts snap to the nearest supported one (ties go up).
+ */
+export function effectiveThinking(level: ThinkingLevel, m: CatalogModel): ThinkingLevel {
+  if (level === "default" || level === "auto") return level;
+  if (m.reasoning === false) return "default";
+  const efforts = m.thinking?.efforts;
+  if (!efforts?.length) return level;
+  if (level === "off") return m.thinking?.requiresEffort ? (efforts[0] as ThinkingLevel) : "off";
+  if (efforts.includes(level)) return level;
+  const want = EFFORT_ORDER.indexOf(level);
+  let best = efforts[0];
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const e of efforts) {
+    const i = EFFORT_ORDER.indexOf(e);
+    if (i < 0) continue;
+    const d = Math.abs(i - want);
+    if (d < bestDist || (d === bestDist && i > want)) {
+      best = e;
+      bestDist = d;
+    }
+  }
+  return best as ThinkingLevel;
+}

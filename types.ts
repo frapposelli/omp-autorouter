@@ -1,0 +1,102 @@
+// Shared wire/storage types for the omp-autorouter extension.
+// Pure module: no host imports, safe to unit-test outside omp.
+
+/** The fields of omp's `Model` the router reads; values passed back to the host are host objects. */
+export interface ModelRef {
+  provider: string;
+  id: string;
+}
+
+export type Backend = "omp";
+
+export type ThinkingLevel =
+  | "default"
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "auto";
+
+export interface RecentMessage {
+  role: string;
+  content: string;
+}
+
+/** The `state` object sent to /v1/systemone (System One contract). */
+export interface SystemOneState {
+  system: string;
+  original_task: string;
+  current_task: string;
+  recent_messages: RecentMessage[];
+  message_count: number;
+  tool_count: number;
+  context_is_excerpt: boolean;
+}
+
+export interface QuestionChoice {
+  type: "choice";
+  instructions: string;
+  criteria: Record<string, string>;
+}
+
+export type Questions = Record<string, QuestionChoice>;
+
+export interface Classification {
+  source: Backend;
+  choice: string;
+  confidence: number;
+  /** The judge's full distribution when it returned one that sums to 1; null for choice+confidence only. */
+  probabilities: Record<string, number> | null;
+  latencyMs: number;
+  cached?: boolean;
+  /** Model that answered, when the backend reports it (omp judges). */
+  model?: string;
+}
+
+export interface DecisionRecord {
+  v: 1;
+  kind: "decision";
+  id: string;
+  ts: number;
+  sessionId: string;
+  trigger: string;
+  promptHash: string;
+  excerpt?: string;
+  evaluator: Backend | "none";
+  /** Judge model that answered (omp backend), e.g. "jev-1.14.0". */
+  evaluatorModel: string | null;
+  classified: string | null;
+  confidence: number | null;
+  probabilities: Record<string, number> | null;
+  bias: Record<string, number>;
+  gates: Record<string, number>;
+  selectedTier: string | null;
+  action: "switch" | "keep";
+  reason: string;
+  targetSpec: string | null;
+  targetModelId: string | null;
+  latencyMs: number;
+  /** Context size (tokens, incl. prompt estimate) the switch-fit check used. */
+  contextTokens: number;
+  rubric: number;
+}
+
+export interface OutcomeRecord {
+  v: 1;
+  kind: "outcome";
+  id: string;
+  ts: number;
+  tier: string;
+  reward: number;
+  source: string;
+  note?: string;
+}
+
+export interface CorpusItem {
+  prompt: string;
+  expected?: string;
+  tags?: string[];
+}

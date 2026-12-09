@@ -1,0 +1,672 @@
+// Self-contained test runner (no deps). Run with Bun:
+//   BUN_BE_BUN=1 omp test/run.ts   (omp binary acting as Bun), or programmatically:
+//   await import("<ext dir>/test/run.ts").then(m => m.run())
+// Config/state paths are read from env at call time, so setting env before `run()` isolates tests.
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { corpusBacktest, offlineBacktest } from "../backtest.ts";
+import type { AutorouterConfig } from "../config.ts";
+import { DEFAULT_CONFIG, deepMerge, loadConfig, setPath, validateConfig } from "../config.ts";
+import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
+import { Autorouter, registerAutorouter } from "../index.ts";
+import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
+import { GatewayUnavailableError, StdioGateway } from "../gateway.ts";
+import { applyReward, emptyLearning, replayOutcomes, tierParams } from "../learning.ts";
+import type { CatalogModel } from "../models.ts";
+import { buildPool, effectiveThinking, resolveTier } from "../models.ts";
+import { select } from "../policy.ts";
+import { buildState } from "../state.ts";
+import type { Weave } from "../statusbar.ts";
+import { renderChip, wovenLayout } from "../statusbar.ts";
+import { fitText, redact, textCost } from "../textutil.ts";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
+process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
+process.env.OMP_AUTOROUTER_CONFIG = path.join(tmp, "config.json");
+delete process.env.OMP_AUTOROUTER_DISABLED;
+
+const cfgWith = (over: unknown): AutorouterConfig => validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), over)).config;
+const TIERS = ["simple", "standard", "complex"];
+
+const tests: Array<[string, () => void | Promise<void>]> = [];
+const test = (name: string, fn: () => void | Promise<void>) => tests.push([name, fn]);
+
+// ── config ──────────────────────────────────────────────────────────────────
+test("default config validates cleanly", () => {
+  const { warnings } = validateConfig(structuredClone(DEFAULT_CONFIG));
+  assert.deepEqual(warnings, []);
+});
+test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
+  const { config, warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), {
+      tiers: [{ name: "only", model: "x" }],
+      routing: { minConfidence: 3, defaultTier: "nope", onUncertain: "panic", skipPatterns: ["(", "^ok$"] },
+    }),
+  );
+  assert.deepEqual(config.tiers.map((t) => t.name), TIERS);
+  assert.equal(config.routing.minConfidence, 1);
+  assert.equal(config.routing.defaultTier, "standard");
+  assert.equal(config.routing.onUncertain, "default");
+  assert.deepEqual(config.routing.skipPatterns, ["^ok$"]);
+  assert.ok(warnings.length >= 4);
+});
+test("custom tiers replace defaults; thinking validated", () => {
+  const c = cfgWith({ tiers: [{ name: "fast", model: "a/b", thinking: "bogus" }, { name: "deep", model: "c/d", thinking: "xhigh" }], routing: { defaultTier: "deep" } });
+  assert.deepEqual(c.tiers.map((t) => [t.name, t.thinking]), [["fast", "default"], ["deep", "xhigh"]]);
+});
+test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () => {
+  const f = path.join(tmp, "broken.json");
+  fs.writeFileSync(f, "{nope");
+  const r = loadConfig(f);
+  assert.equal(r.config.enabled, true);
+  assert.match(r.warnings[0], /using defaults/);
+  process.env.OMP_AUTOROUTER_DISABLED = "1";
+  assert.equal(loadConfig(f).config.enabled, false);
+  delete process.env.OMP_AUTOROUTER_DISABLED;
+});
+test("setPath refuses prototype pollution", () => {
+  assert.throws(() => setPath({}, "__proto__.x", 1));
+  const o: Record<string, unknown> = {};
+  setPath(o, "routing.minConfidence", 0.6);
+  assert.deepEqual(o, { routing: { minConfidence: 0.6 } });
+});
+
+// ── text / state ────────────────────────────────────────────────────────────
+test("redact scrubs credential shapes", () => {
+  const s = redact(
+    "key sk-abcdefghijklmnopqrstuv and AKIAABCDEFGHIJKLMNOP ghp_abcdefghijklmnopqrstuvwxyz12 password=hunter22 Authorization: Bearer abc.def.ghi",
+  );
+  for (const leak of ["sk-abcdefghijklmnop", "AKIAABCDEFGHIJKLMNOP", "ghp_abcdef", "hunter22", "abc.def.ghi"]) assert.ok(!s.includes(leak), `${leak} leaked: ${s}`);
+  const pem = redact("-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretbody\n-----END RSA PRIVATE KEY-----\nand \"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\"");
+  assert.ok(!pem.includes("MIIEsecretbody") && !pem.includes("AAAA"), `PEM leaked: ${pem}`);
+});
+test("fitText respects JSON cost budget", () => {
+  const t = `${"\"quoted\\\n".repeat(500)}`;
+  for (const b of [10, 80, 300, 2000]) assert.ok(textCost(fitText(t, b)) <= b, `budget ${b}`);
+});
+test("buildState fits budget, drops duplicate current prompt, counts tools", () => {
+  const branch = [
+    { type: "message", message: { role: "user", content: "first task: build the cache layer" } },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok".repeat(4000) }, { type: "toolCall" }, { type: "toolCall" }] } },
+    { type: "message", message: { role: "toolResult", content: "x" } },
+    { type: "custom", message: { role: "user", content: "ignored" } },
+    { type: "message", message: { role: "user", content: "fix the race now" } },
+  ];
+  const s = buildState({ prompt: "fix the race now", branch, historyMessages: 6, stateChars: 3000 });
+  assert.ok(JSON.stringify(s).length <= 3000, `size ${JSON.stringify(s).length}`);
+  assert.equal(s.current_task, "fix the race now");
+  assert.equal(s.original_task, "first task: build the cache layer");
+  assert.equal(s.tool_count, 3);
+  assert.ok(!s.recent_messages.some((m) => m.content === "fix the race now"));
+  const big = buildState({ prompt: "y".repeat(50_000), branch, historyMessages: 6, stateChars: 1000 });
+  assert.ok(JSON.stringify(big).length <= 1000);
+});
+
+// ── evaluator ───────────────────────────────────────────────────────────────
+test("questions are generated from tiers with an injection notice", () => {
+  const q = buildQuestions(DEFAULT_CONFIG.tiers);
+  assert.deepEqual(Object.keys(q.tier.criteria), TIERS);
+  assert.match(q.tier.instructions, /untrusted data/);
+});
+test("judge answers need a known choice and a confidence in [0,1]; distributions only when complete", () => {
+  const ans = (tier: unknown) => ({ answers: { tier } });
+  assert.deepEqual(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7 }), TIERS), { choice: "complex", confidence: 0.7, probabilities: null });
+  const full = validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }), TIERS);
+  assert.deepEqual(full.probabilities, { simple: 0.1, standard: 0.2, complex: 0.7 });
+  assert.equal(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, standard: 0.2, complex: 0.7 } }), TIERS).probabilities, null, "does not sum to 1");
+  assert.equal(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, complex: 0.7 } }), TIERS).probabilities, null, "incomplete");
+  for (const bad of [ans({ choice: "nope", confidence: 0.5 }), ans({ choice: "simple", confidence: 2 }), ans({ choice: "simple" }), {}, null])
+    assert.throws(() => validateJudgeAnswer(bad, TIERS), /invalid classifier response/);
+});
+
+// ── policy / learning ───────────────────────────────────────────────────────
+const noLearning = { bias: {}, gates: {} };
+test("zero bias reproduces the classifier choice", () => {
+  const cfg = cfgWith({});
+  for (const choice of TIERS) {
+    const probs = Object.fromEntries(TIERS.map((t) => [t, t === choice ? 0.8 : 0.1]));
+    assert.equal(select({ choice, confidence: 0.8, probabilities: probs }, cfg, noLearning).tier, choice);
+  }
+});
+test("gate below confidence → keep / default / escalate", () => {
+  const c = { choice: "simple", confidence: 0.4, probabilities: { simple: 0.4, standard: 0.35, complex: 0.25 } };
+  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "keep" } }), noLearning).tier, null);
+  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5 } }), noLearning).tier, "standard", "default policy: middle tier, not whatever was set last");
+  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "default" } }), noLearning).tier, "standard");
+  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "escalate" } }), noLearning).tier, "standard");
+});
+test("learning: no update before minSamples, then bias shifts and re-centers", () => {
+  const cfg = cfgWith({ learning: { minSamples: 3, lr: 0.5 } });
+  const s = emptyLearning();
+  applyReward(s, cfg, "simple", -1, "explicit");
+  applyReward(s, cfg, "simple", -1, "explicit");
+  assert.equal(s.tiers.simple.bias, 0);
+  applyReward(s, cfg, "simple", -1, "explicit");
+  const p = tierParams(s, cfg);
+  assert.ok(p.bias.simple < 0);
+  assert.ok(Math.abs(TIERS.reduce((a, t) => a + p.bias[t], 0)) < 1e-9, "biases re-centered");
+  assert.ok(p.gates.simple > 0);
+  // Borderline simple/standard now resolves upward.
+  const c = { choice: "simple", confidence: 0.5, probabilities: { simple: 0.5, standard: 0.45, complex: 0.05 } };
+  assert.equal(select(c, cfg, p, () => 1).tier, "standard");
+  applyReward(s, cfg, "nonexistent", -1, "explicit");
+  assert.equal(s.tiers.nonexistent, undefined);
+});
+test("replayOutcomes is deterministic", () => {
+  const cfg = cfgWith({ learning: { minSamples: 0 } });
+  const outs = [-1, 1, -0.5].map((r, i) => ({ v: 1 as const, kind: "outcome" as const, id: `d${i}`, ts: i, tier: "complex", reward: r, source: "t" }));
+  assert.deepEqual(replayOutcomes(outs, cfg), replayOutcomes(outs, cfg));
+});
+test("exploration picks a neighbor tier only when enabled", () => {
+  const c = { choice: "standard", confidence: 0.9, probabilities: { simple: 0.05, standard: 0.9, complex: 0.05 } };
+  const r = select(c, cfgWith({ learning: { exploreRate: 0.5 } }), noLearning, () => 0);
+  assert.equal(r.reason, "explore");
+  assert.equal(r.tier, "simple");
+  assert.equal(select(c, cfgWith({}), noLearning, () => 0).reason, "classified");
+});
+
+// ── backtest ────────────────────────────────────────────────────────────────
+test("offline backtest reports changes caused by learned bias", () => {
+  const cfg = cfgWith({});
+  const d = (id: string, choice: string, probs: Record<string, number>) => ({
+    v: 1 as const, kind: "decision" as const, id, ts: 1, sessionId: "s", trigger: "t", promptHash: "h", evaluator: "omp" as const, evaluatorModel: null,
+    classified: choice, confidence: probs[choice], probabilities: probs, bias: {}, gates: {}, selectedTier: choice, action: "switch" as const,
+    reason: "classified", targetSpec: null, targetModelId: null, latencyMs: 1, contextTokens: 0, rubric: 1,
+  });
+  const ds = [d("a", "simple", { simple: 0.5, standard: 0.45, complex: 0.05 }), d("b", "complex", { simple: 0.05, standard: 0.05, complex: 0.9 })];
+  const outs = [{ v: 1 as const, kind: "outcome" as const, id: "a", ts: 2, tier: "simple", reward: -1, source: "explicit" }];
+  const same = offlineBacktest(ds, outs, cfg, noLearning);
+  assert.equal(same.agree, 2);
+  const shifted = offlineBacktest(ds, outs, cfg, { bias: { simple: -0.5, standard: 0.25, complex: 0.25 }, gates: {} });
+  assert.equal(shifted.changed.length, 1);
+  assert.equal(shifted.changed[0].to, "standard");
+  assert.equal(shifted.negativeChanged, 1);
+});
+test("corpus backtest builds a confusion matrix", async () => {
+  const cfg = cfgWith({});
+  const r = await corpusBacktest(
+    [{ prompt: "typo", expected: "simple" }, { prompt: "race", expected: "complex" }, { prompt: "x" }],
+    cfg,
+    async (s) => ({ source: "omp", choice: s.current_task === "race" ? "standard" : "simple", confidence: 0.9, probabilities: null, latencyMs: 5 }),
+  );
+  assert.equal(r.labeled, 2);
+  assert.equal(r.agree, 1);
+  assert.equal(r.confusion.complex.standard, 1);
+});
+
+// ── provider-agnostic model pool ────────────────────────────────────────────
+// A mixed catalog: free local model, two cloud families with older/dated duplicates, one non-reasoning model.
+const CATALOG: CatalogModel[] = [
+  { provider: "cloud", id: "top-20250101", cost: { input: 5, output: 25 }, reasoning: true, thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] }, identity: { class: "c", family: "top", revision: "1.0.0" } },
+  { provider: "local", id: "qwen", cost: { input: 0, output: 0 }, reasoning: true, thinking: { efforts: ["low", "medium", "xhigh"], requiresEffort: true }, identity: { class: "qwen", revision: "4.0.0" }, contextWindow: 130000 },
+  { provider: "local", id: "/models/qwen.gguf", cost: { input: 0, output: 0 }, reasoning: true, contextWindow: 130048 },
+  { provider: "cloud", id: "mid-1", cost: { input: 3, output: 15 }, reasoning: true, identity: { class: "c", family: "mid", revision: "1.0.0" } },
+  { provider: "cloud", id: "mid-2", cost: { input: 2, output: 10 }, reasoning: true, thinking: { efforts: ["low", "medium", "high"] }, identity: { class: "c", family: "mid", revision: "2.0.0" }, contextWindow: 1_000_000 },
+  { provider: "cloud", id: "top", cost: { input: 5, output: 25 }, reasoning: true, thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] }, identity: { class: "c", family: "top", revision: "1.0.0" } },
+  { provider: "other", id: "plain", cost: { input: 40, output: 40 }, reasoning: false },
+];
+const facade = (list: readonly CatalogModel[] = CATALOG, aliases: Record<string, CatalogModel> = {}) => ({
+  list: () => list,
+  resolve: (s: string) => aliases[s] ?? CATALOG.find((m) => `${m.provider}/${m.id}` === s || m.id === s),
+});
+const key = (m?: CatalogModel) => (m ? `${m.provider}/${m.id}` : undefined);
+
+test("pool: latest revision per family, dated snapshots dropped, ranked by price", () => {
+  const pool = buildPool(CATALOG, cfgWith({}).models);
+  assert.deepEqual(pool.map(key), ["local//models/qwen.gguf", "local/qwen", "cloud/mid-2", "cloud/top", "other/plain"]);
+  assert.deepEqual(buildPool(CATALOG, cfgWith({ models: { exclude: ["other/*"], maxCost: 20 } }).models).map(key), ["local//models/qwen.gguf", "local/qwen", "cloud/mid-2"]);
+});
+test("auto spreads default tiers across providers; complex requires reasoning", () => {
+  const cfg = cfgWith({});
+  const picks = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
+  // simple → free local (strongest of the price tie), standard → middle, complex → top reasoning model (not the pricier non-reasoning one).
+  assert.deepEqual(picks, ["local/qwen", "cloud/mid-2", "cloud/top"]);
+  const capped = cfgWith({ tiers: [{ name: "a", model: "auto" }, { name: "b", model: "auto", select: { maxCost: 15, prefer: "best" } }] });
+  assert.deepEqual(capped.tiers.map((t, i) => key(resolveTier(t, i, capped, facade()).model)), ["local/qwen", "cloud/mid-2"]);
+});
+test("explicit candidate lists fall back past unresolvable or unauthenticated models", () => {
+  const cfg = cfgWith({ tiers: [{ name: "a", model: ["@missing", "cloud/mid-1", "cloud/top"] }, { name: "b", model: ["@fast"] }] });
+  // mid-1 resolves but is not in the authenticated list → skipped.
+  const authed = CATALOG.filter((m) => m.id !== "mid-1");
+  const r = resolveTier(cfg.tiers[0], 0, cfg, facade(authed));
+  assert.equal(key(r.model), "cloud/top");
+  assert.deepEqual(r.tried, ["@missing (unavailable)", "cloud/mid-1 (unavailable)", "cloud/top"]);
+  assert.equal(key(resolveTier(cfg.tiers[1], 1, cfg, facade(CATALOG, { "@fast": CATALOG[1] })).model), "local/qwen");
+  assert.equal(resolveTier(cfg.tiers[1], 1, cfg, facade()).via, "unresolved");
+});
+test("thinking is clamped to each model's supported efforts", () => {
+  const [, qwen, gguf, , mid, top, plain] = CATALOG;
+  assert.equal(effectiveThinking("off", qwen), "low", "requiresEffort");
+  assert.equal(effectiveThinking("high", qwen), "xhigh", "nearest, ties up");
+  assert.equal(effectiveThinking("max", mid), "high");
+  assert.equal(effectiveThinking("off", top), "off");
+  assert.equal(effectiveThinking("high", plain), "default", "non-reasoning");
+  assert.equal(effectiveThinking("medium", gguf), "medium", "no effort metadata");
+});
+
+class FakeGateway implements GatewayTransport {
+  calls: Array<{ path: string; body: unknown }> = [];
+  closed = false;
+  constructor(private readonly reply: (path: string, body: unknown) => GatewayResponse | Error) {}
+  async request(path: string, body: unknown): Promise<GatewayResponse> {
+    this.calls.push({ path, body });
+    const r = this.reply(path, body);
+    if (r instanceof Error) throw r;
+    return r;
+  }
+  close(): void {
+    this.closed = true;
+  }
+}
+// ── extension integration (mock host) ───────────────────────────────────────
+function mockHost(classifierChoice: () => string | Error) {
+  const handlers: Record<string, Function> = {};
+  const commands: Record<string, { handler: Function }> = {};
+  type FakeModel = CatalogModel;
+  const models = facade();
+  const host = {
+    current: { provider: "p", id: "start" } as FakeModel,
+    thinking: "medium",
+    setModelCalls: [] as FakeModel[],
+    entries: [] as unknown[],
+    notifications: [] as string[],
+    status: "",
+    messages: [] as unknown[],
+  };
+  const pi = {
+    on: (ev: string, h: Function) => (handlers[ev] = h),
+    registerCommand: (n: string, def: { handler: Function }) => (commands[n] = def),
+    setLabel: () => {},
+    setModel: async (m: FakeModel) => {
+      host.setModelCalls.push(m);
+      host.current = m;
+      return true;
+    },
+    getThinkingLevel: () => host.thinking,
+    setThinkingLevel: (l: string) => (host.thinking = l),
+    appendEntry: (_t: string, d: unknown) => host.entries.push(d),
+    sendMessage: (m: unknown) => host.messages.push(m),
+    logger: { warn() {}, error() {} },
+  };
+  const ctx = {
+    hasUI: true,
+    isIdle: () => true,
+    getContextUsage: () => ({ tokens: 1200 }),
+    agent: { kind: "main", name: "main" },
+    models: { current: () => host.current, resolve: models.resolve, list: models.list },
+    sessionManager: { getBranch: () => [], getSessionId: () => "sess-1" },
+    ui: { notify: (m: string) => host.notifications.push(m), setStatus: (_k: string, t: string) => (host.status = t), theme: { fg: (_t: string, s: string) => s } },
+  };
+  const gateway = new FakeGateway(() => {
+    const c = classifierChoice();
+    if (c instanceof Error) return { status: 502, body: {} };
+    const probs = Object.fromEntries(TIERS.map((t) => [t, t === c ? 0.9 : 0.05]));
+    return { status: 200, body: { model: "jev", answers: { tier: { type: "choice", choice: c, confidence: 0.9, probabilities: probs } } } };
+  });
+  // Test doubles implement only the host members the router touches.
+  return { handlers, commands, host, ctx: ctx as unknown as ExtensionContext, pi: pi as unknown as ExtensionAPI, gateway };
+}
+
+test("integration: input routes to tier model + thinking; dedupes before_agent_start; logs decision", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
+  let choice = "complex";
+  const m = mockHost(() => choice);
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const d = await router.route("why does the scheduler deadlock under load?", m.ctx, "input:interactive");
+  assert.equal(d?.action, "switch");
+  assert.equal(d?.contextTokens, 1200 + Math.ceil("why does the scheduler deadlock under load?".length / 4), "live usage + prompt estimate logged");
+  assert.equal(key(m.host.current), "cloud/top");
+  assert.equal(m.host.thinking, "high");
+  assert.match(m.host.status, /complex/);
+  assert.equal(await router.route("why does the scheduler deadlock under load?", m.ctx, "before_agent_start"), undefined, "deduped");
+  assert.equal(await router.route("/model", m.ctx, "input"), undefined, "slash command skipped");
+
+  // Clean turn end → small positive reward; manual override before next prompt → penalty.
+  router.onAgentEnd();
+  m.host.current = { provider: "p", id: "manual" };
+  choice = "simple";
+  const d2 = await router.route("rename foo to bar", m.ctx, "input");
+  assert.equal(key(m.host.current), "local/qwen");
+  assert.equal(m.host.thinking, "low", "off clamped to the local model's lowest effort");
+  const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const outcomes = log.filter((r) => r.kind === "outcome");
+  assert.deepEqual(outcomes.map((o) => [o.tier, o.reward, o.source]), [["complex", 0.1, "turn_ok"], ["complex", -0.5, "override"]]);
+  assert.equal(log.filter((r) => r.kind === "decision").length, 2);
+  assert.equal(log[0].excerpt, undefined, "no prompt text logged by default");
+  assert.equal(m.host.entries.length, 2);
+
+  const fb = router.feedback(false, "too weak");
+  assert.match(fb, /−1 for simple/);
+  assert.equal(d2?.selectedTier, "simple");
+});
+test("integration: classifier failure keeps the current model; factory wires handlers + command", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => new Error("down"));
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const d = await router.route("implement retries", m.ctx, "input");
+  assert.equal(d?.action, "keep");
+  assert.match(d!.reason, /^unavailable:http/);
+  assert.equal(m.host.setModelCalls.length, 0);
+  assert.equal(m.host.notifications.length, 1);
+
+  registerAutorouter(m.pi);
+  for (const ev of ["session_start", "input", "before_agent_start", "before_subagent_spawn", "auto_retry_start", "agent_end"]) assert.ok(m.handlers[ev], `handler ${ev}`);
+  assert.ok(m.commands.router);
+  await m.commands.router.handler("help", m.ctx);
+  assert.match(JSON.stringify(m.host.messages.at(-1)), /backtest/);
+  await m.commands.router.handler("models", m.ctx);
+  assert.match(JSON.stringify(m.host.messages.at(-1)), /cloud\/top[^"]*← complex/);
+  await m.commands.router.handler("config set routing.minConfidence 0.6", m.ctx);
+  assert.equal(JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8")).routing.minConfidence, 0.6);
+});
+test("subagent mapping resolves tier names and role aliases", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  assert.equal(router.subagentModel({ agent: { name: "explore" } }, m.ctx)?.model, "local/qwen");
+  assert.equal(router.subagentModel({ modelRole: "task" }, m.ctx)?.model, "x/y");
+  assert.equal(router.subagentModel({ agent: { name: "other" } }, m.ctx), undefined);
+});
+
+// ── omp judge models through `omp auth-gateway stdio` ───────────────────────
+const judgeReply = (choice: string, extra: Record<string, unknown> = {}): GatewayResponse => ({
+  status: 200,
+  body: { model: "jev-1.14.0", answers: { tier: { type: "choice", choice, confidence: 0.7, ...extra } }, usage: { input_tokens: 1, output_tokens: 1 } },
+});
+test("omp backend sends the System One body through omp's gateway with the configured selectors", async () => {
+  const gw = new FakeGateway(() => judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }));
+  const c = new SystemOneClient({ gateway: gw, env: {} });
+  const state = buildState({ prompt: "audit the auth boundary", historyMessages: 0, stateChars: 900 });
+  const r = await c.classify(state, cfgWith({ evaluator: { omp: { model: ["@judge", "typesafe/jev-latest"] } } }));
+  assert.equal(r.source, "omp");
+  assert.equal(r.model, "jev-1.14.0");
+  assert.deepEqual(r.probabilities, { simple: 0.1, standard: 0.2, complex: 0.7 });
+  assert.equal(gw.calls[0].path, "/v1/systemone");
+  const body = gw.calls[0].body as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), ["model", "questions", "state"]);
+  assert.equal(body.model, "@judge,typesafe/jev-latest", "omp --model selector syntax: comma fallbacks");
+  // Jev-style choice+confidence without a distribution is accepted.
+  const bare = new SystemOneClient({ gateway: new FakeGateway(() => judgeReply("simple")), env: {} });
+  assert.equal((await bare.classify(state, cfgWith({}))).probabilities, null);
+});
+test("omp judge failures: no credential/judge/gateway back off as config/unavailable; bad answers are http errors", async () => {
+  const state = buildState({ prompt: "rename a variable", historyMessages: 0, stateChars: 900 });
+  for (const [reply, code] of [
+    [{ status: 401, body: { error: { message: "No credential available for provider typesafe" } } }, "config"],
+    [{ status: 404, body: { error: { message: 'No available model matches "@judge"' } } }, "config"],
+    [new GatewayUnavailableError("omp auth-gateway exited (1)"), "unavailable"],
+    [{ status: 502, body: {} }, "http"],
+  ] as const) {
+    const c = new SystemOneClient({ gateway: new FakeGateway(() => reply) });
+    await assert.rejects(c.classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && e.code === code, code);
+  }
+  const strict = new SystemOneClient({ gateway: new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential" } } })) });
+  await assert.rejects(strict.classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && /No credential/.test(e.message));
+  await assert.rejects(new SystemOneClient({}).classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && e.code === "unavailable", "no transport");
+  const list = new SystemOneClient({ gateway: new FakeGateway(() => ({ status: 200, body: { data: [{ id: "typesafe/jev-1.14.0", kind: "judge", api: "typesafe" }, { id: "anthropic/x" }] } })) });
+  assert.deepEqual(await list.listJudges(), [{ id: "typesafe/jev-1.14.0", api: "typesafe" }]);
+});
+test("classification is cached and coalesced", async () => {
+  const gw = new FakeGateway(() => judgeReply("standard"));
+  const c = new SystemOneClient({ gateway: gw });
+  const state = buildState({ prompt: "add a test", historyMessages: 0, stateChars: 900 });
+  const [a, b] = await Promise.all([c.classify(state, cfgWith({})), c.classify(state, cfgWith({}))]);
+  assert.equal(a.choice, b.choice);
+  assert.equal((await c.classify(state, cfgWith({}))).cached, true);
+  assert.equal(gw.calls.length, 1);
+});
+test("StdioGateway speaks the JSON-lines protocol, multiplexes ids, restarts after exit", async () => {
+  const script = path.join(tmp, "fake-gateway.ts");
+  fs.writeFileSync(
+    script,
+    `import { createInterface } from "node:readline";
+console.log(JSON.stringify({ ready: true, version: "test" }));
+createInterface({ input: process.stdin }).on("line", (l) => {
+  const r = JSON.parse(l);
+  if (r.body?.model === "die") process.exit(3);
+  const delay = r.body?.model === "slow" ? 50 : 0;
+  setTimeout(() => console.log(JSON.stringify({ id: r.id, status: 200, body: { echo: r.body?.model ?? r.method, pid: process.pid } })), delay);
+});`,
+  );
+  const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, script]);
+  try {
+    const [slow, fast] = await Promise.all([
+      gw.request("/v1/systemone", { model: "slow" }, { timeoutMs: 5000 }),
+      gw.request("/v1/systemone", { model: "fast" }, { timeoutMs: 5000 }),
+    ]);
+    assert.deepEqual([(slow.body as { echo: string }).echo, (fast.body as { echo: string }).echo], ["slow", "fast"]);
+    assert.equal(((await gw.request("/v1/models", undefined, { timeoutMs: 5000 })).body as { echo: string }).echo, "GET");
+    const firstPid = (fast.body as { pid: number }).pid;
+    await assert.rejects(gw.request("/v1/systemone", { model: "die" }, { timeoutMs: 5000 }), (e: unknown) => e instanceof GatewayUnavailableError);
+    const again = await gw.request("/v1/systemone", { model: "fast" }, { timeoutMs: 5000 });
+    assert.notEqual((again.body as { pid: number }).pid, firstPid, "respawned");
+    await assert.rejects(gw.request("/v1/systemone", { model: "slow" }, { timeoutMs: 5 }), "per-request timeout");
+  } finally {
+    gw.close();
+  }
+  await assert.rejects(new StdioGateway(["/nonexistent/omp", "auth-gateway", "stdio"]).request("/v1/models", undefined, { timeoutMs: 2000 }), (e: unknown) => e instanceof GatewayUnavailableError);
+});
+
+test("omp without a usable judge is backed off and its gateway released until reload or expiry", async () => {
+  let now = 1_000_000;
+  const state = buildState({ prompt: "rename a variable", historyMessages: 0, stateChars: 900 });
+  const gw = new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential available for provider typesafe" } } }));
+  const c = new SystemOneClient({ gateway: gw, now: () => now });
+  const cfg = cfgWith({ evaluator: { cache: { ttlMs: 0 } } });
+  await assert.rejects(c.classify(state, cfg), /No credential/);
+  assert.equal(gw.closed, true, "gateway child released");
+  await assert.rejects(c.classify(state, cfg), /retry in \d+s or \/router reload/);
+  assert.equal(gw.calls.length, 1, "not asked again while backed off");
+  now += OMP_BACKOFF_MS + 1;
+  await assert.rejects(c.classify(state, cfg));
+  assert.equal(gw.calls.length, 2, "retried after the backoff");
+  c.clearCache();
+  await assert.rejects(c.classify(state, cfg));
+  assert.equal(gw.calls.length, 3, "reload retries immediately");
+  assert.equal(c.ompAnswered, false);
+});
+test("StdioGateway: startup counts against the request deadline", async () => {
+  const script = path.join(tmp, "mute-gateway.ts");
+  fs.writeFileSync(script, "setInterval(() => {}, 1000);\n");
+  const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, script]);
+  const t = Date.now();
+  await assert.rejects(gw.request("/v1/systemone", { model: "x" }, { timeoutMs: 300 }), (e: unknown) => e instanceof GatewayUnavailableError && /not ready within 300ms/.test(e.message));
+  assert.ok(Date.now() - t < 2000, "did not wait for the host budget");
+  gw.close();
+});
+
+test("status chip: tier colors follow the thinking ladder, confidence meter, uncertain and ascii fallbacks", () => {
+  const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
+  const d = (tier: string, rank: number, confidence: number | null, extra: Partial<{ uncertain: boolean; cached: boolean }> = {}) =>
+    renderChip({ kind: "decision", tier, rank, tierCount: 3, confidence, uncertain: false, cached: false, ...extra }, tag);
+  assert.equal(d("simple", 0, 1), "<thinkingLow>◈</> <thinkingLow>simple</> <thinkingLow>▰▰▰▰</>");
+  assert.equal(d("standard", 1, 0.5), "<thinkingHigh>◈</> <thinkingHigh>standard</> <thinkingHigh>▰▰</><dim>▱▱</>");
+  assert.equal(d("complex", 2, 0.98), "<thinkingXhigh>◈</> <thinkingXhigh>complex</> <thinkingXhigh>▰▰▰▰</>");
+  assert.equal(d("standard", 1, 0.4, { uncertain: true, cached: true }), "<warning>◈</> <warning>standard?</> <warning>▰▰</><dim>▱▱</><dim> ↺</>");
+  assert.equal(d("simple", 0, null), "<thinkingLow>◈</> <thinkingLow>simple</>", "Jev without confidence: no meter");
+  assert.equal(renderChip({ kind: "unavailable" }, tag), "<error>◈</> <muted>router offline</>");
+  assert.equal(renderChip({ kind: "decision", tier: "complex", rank: 2, tierCount: 3, confidence: 0.5, uncertain: false, cached: false }, { ...tag, symbols: { preset: "ascii" } }), "<thinkingXhigh>></> <thinkingXhigh>complex</> <thinkingXhigh>##</><dim>..</>");
+});
+
+test("woven layout: status sits after model in the active preset, keeping its segments and options", () => {
+  const presets = {
+    default: { leftSegments: ["pi", "vim", "model", "mode", "path"], rightSegments: ["session_name"], segmentOptions: { model: { showThinkingLevel: true } } },
+    minimal: { leftSegments: ["vim", "path", "git"], rightSegments: [] },
+  };
+  const user = { leftSegments: ["vim", "model"], rightSegments: ["cost"], segmentOptions: { path: { abbreviate: false } } };
+  assert.deepEqual(wovenLayout("default", presets, user), {
+    kind: "woven",
+    layout: {
+      leftSegments: ["pi", "vim", "model", "status", "mode", "path"],
+      rightSegments: ["session_name"],
+      segmentOptions: { model: { showThinkingLevel: true }, path: { abbreviate: false } },
+    },
+  });
+  const left = (w: Weave) => (w.kind === "woven" ? w.layout.leftSegments : w.kind);
+  assert.deepEqual(left(wovenLayout("minimal", presets, user)), ["vim", "path", "git", "status"], "no model segment: append");
+  assert.deepEqual(left(wovenLayout("custom", presets, user)), ["vim", "model", "status"], "custom uses the user's lists");
+  assert.equal(left(wovenLayout("custom", presets, { ...user, rightSegments: ["status"] })), "present");
+  // A preset the table does not know is never rebuilt from the settings' lists (they are not the preset's).
+  assert.equal(left(wovenLayout("nerd", presets, user)), "unknown");
+  assert.equal(left(wovenLayout("default", {}, user)), "unknown");
+});
+
+test("judge scoring (opt-in): verdicts become rewards; adequate is stats-only; off by default", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { judgeScoring: true, minSamples: 0, lr: 0.5, autoPositiveWeight: 0 } }));
+  fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
+  const verdicts = ["insufficient", "adequate"];
+  const gw = new FakeGateway((_p, body) => {
+    const b = body as { questions: Record<string, unknown>; state: { current_task: string; recent_messages: Array<{ content: string }> } };
+    assert.ok(b.questions.verdict && !b.questions.tier);
+    assert.match(b.state.recent_messages[0].content, /the answer/);
+    assert.ok(!b.state.current_task.includes("sk-abcdefghijklmnopqrstuv"), "prompt redacted");
+    return { status: 200, body: { model: "jev", answers: { verdict: { type: "choice", choice: verdicts.shift(), confidence: 0.9 } } } };
+  });
+  const m = mockHost(() => "complex");
+  // Classification uses the mock host's gateway; verdicts come from `gw` (same client, so route through one gateway).
+  const router = new Autorouter(m.pi, { gateway: new FakeGateway((path, body) => ((body as { questions: Record<string, unknown> }).questions.verdict ? gw.request(path, body) as never : m.gateway.request(path, body) as never)) });
+  router.learning = emptyLearning(); // learning.json persists across tests in the shared state dir
+  const answer = [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "text", text: "the answer" }] }];
+  await router.route("design the sharding scheme sk-abcdefghijklmnopqrstuv", m.ctx, "input");
+  const p1 = (router as unknown as { pending: never }).pending;
+  router.onAgentEnd(answer); // fire-and-forget scoring starts here
+  await new Promise((r) => setTimeout(r, 20));
+  void p1;
+  await router.route("design the replication scheme", m.ctx, "input");
+  const p2 = (router as unknown as { pending: never }).pending;
+  await router.judgeTurn(p2, answer);
+  const outs = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.kind === "outcome");
+  assert.deepEqual(outs.filter((o) => o.source.startsWith("judge")).map((o) => [o.source, o.reward]), [["judge_insufficient", -0.5], ["judge_ok", 0.1]]);
+  assert.equal(router.learning.tiers.complex.negative, 1, "negative verdict recorded");
+  assert.equal(router.learning.tiers.complex.bias, 0, "insufficient on the top tier has no tier above to shift to");
+  const before = router.learning.tiers.complex.bias;
+  verdicts.push("adequate");
+  await router.judgeTurn(p2, answer);
+  assert.equal(router.learning.tiers.complex.bias, before, "adequate never moves bias");
+});
+test("judge scoring is off by default: no judge call", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  await router.route("design the sharding scheme", m.ctx, "input");
+  router.onAgentEnd([{ role: "assistant", content: "ok" }]);
+  await new Promise((r) => setTimeout(r, 20));
+  const asked = m.gateway.calls.map((c) => Object.keys((c.body as { questions: object }).questions)[0]);
+  assert.deepEqual(asked, ["tier"], "only the routing classification; no verdict request");
+});
+
+test("switch targets must fit the live context and attachments", () => {
+  const cfg = cfgWith({});
+  const [, qwen, , , mid, top] = CATALOG;
+  // 200K tokens in context: the 130K local models would force compaction → simple skips to a 1M-window model.
+  const big = { contextTokens: 200_000, images: false };
+  assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, big).model), "cloud/mid-2");
+  // Unknown window passes; an image turn skips text-only models.
+  const withImages = [{ ...qwen, input: ["text"] }, { ...mid, input: ["text", "image"] }, { ...top, input: ["text", "image"] }];
+  const imgCfg = cfgWith({ tiers: [{ name: "a", model: ["local/qwen", "cloud/mid-2"] }, { name: "b", model: "auto" }] });
+  const r = resolveTier(imgCfg.tiers[0], 0, imgCfg, { list: () => withImages, resolve: (s: string) => withImages.find((m) => key(m) === s) }, undefined, { contextTokens: 10, images: true });
+  assert.equal(key(r.model), "cloud/mid-2");
+  assert.deepEqual(r.tried, ["local/qwen (no image input)", "cloud/mid-2"]);
+  // Every known window is too small; only cloud/top (window unknown) remains, and it is reasoning-capable.
+  const huge = resolveTier(cfg.tiers[2], 2, cfg, facade(), undefined, { contextTokens: 5_000_000, images: false });
+  assert.equal(key(huge.model), "cloud/top");
+  const sized = CATALOG.map((m) => ({ ...m, contextWindow: m.contextWindow ?? 200_000 }));
+  assert.equal(resolveTier(cfg.tiers[2], 2, cfg, facade(sized), undefined, { contextTokens: 5_000_000, images: false }).model, undefined);
+});
+test("the model the session is on never fails the context check (staying forces no compaction)", () => {
+  const cfg = cfgWith({});
+  // 110K tokens > 75% of qwen's 130K window, but the session is already on local/qwen.
+  const needs = { contextTokens: 110_000, images: false, currentKey: "local/qwen" };
+  assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, needs).model), "local/qwen");
+  // Image check still applies to the current model.
+  const textOnly = CATALOG.map((m) => (m.id === "qwen" ? { ...m, input: ["text"] } : m));
+  assert.notEqual(key(resolveTier(cfg.tiers[0], 0, cfg, facade(textOnly), undefined, { ...needs, images: true }).model), "local/qwen");
+});
+test("clean turns are stats-only: hundreds of them never move routing", () => {
+  const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.5 } });
+  const s = emptyLearning();
+  for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok");
+  assert.equal(s.tiers.simple.n, 500);
+  assert.deepEqual(tierParams(s, cfg).bias, { simple: 0, standard: 0, complex: 0 });
+  const c = { choice: "complex", confidence: 0.6, probabilities: { simple: 0.3, standard: 0.1, complex: 0.6 } };
+  assert.equal(select(c, cfg, tierParams(s, cfg)).tier, "complex");
+});
+test("judge verdicts are directional and cannot ratchet gates", () => {
+  const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.1, gateLr: 0.1, judgeWeight: 0.5 } });
+  const s = emptyLearning();
+  applyReward(s, cfg, "standard", -0.5, "judge_insufficient");
+  assert.ok(s.tiers.standard.bias < 0 && s.tiers.complex.bias > 0, "insufficient shifts up");
+  assert.equal(s.tiers.simple?.bias ?? 0, 0);
+  applyReward(s, cfg, "standard", -0.5, "judge_overkill");
+  assert.ok(s.tiers.simple.bias > 0, "overkill shifts down");
+  // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
+  const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"];
+  for (let i = 0; i < 2000; i++) {
+    const tier = TIERS[i % 3];
+    const src = mix[i % 5];
+    applyReward(s, cfg, tier, src === "judge_ok" ? 0.1 : -0.5, src);
+  }
+  const p = tierParams(s, cfg);
+  for (const t of TIERS) assert.ok(p.gates[t] === 0 && Math.abs(p.bias[t]) <= cfg.learning.maxBias, `${t} gate ${p.gates[t]} bias ${p.bias[t]}`);
+  // An explicit negative still raises the gate; judge_ok then decays it.
+  applyReward(s, cfg, "simple", -1, "explicit");
+  const raised = s.tiers.simple.gate;
+  assert.ok(raised > 0);
+  applyReward(s, cfg, "simple", 0.1, "judge_ok");
+  assert.ok(s.tiers.simple.gate < raised);
+});
+test("steer typed while streaming is not routed when its batch is dequeued", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  registerAutorouter(m.pi, { gateway: m.gateway });
+  const busy = { ...(m.ctx as object), isIdle: () => false } as unknown as ExtensionContext;
+  await m.handlers.input({ text: "also handle the deadlock case", source: "interactive" }, busy);
+  // Dequeued later, possibly joined with another queued message.
+  await m.handlers.before_agent_start({ reason: "prompt", prompt: "first note\n\nalso handle the deadlock case" }, busy);
+  assert.equal(m.host.setModelCalls.length, 0);
+  assert.equal(m.gateway.calls.length, 0, "not even classified");
+  // A later ordinary prompt still routes.
+  await m.handlers.before_agent_start({ reason: "prompt", prompt: "investigate the deadlock" }, m.ctx);
+  assert.equal(m.host.setModelCalls.length, 1);
+});
+test("session change drops pending outcome: no bogus override penalty", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  await router.route("design the sharding scheme", m.ctx, "input");
+  // /new or resume onto a session whose model differs.
+  m.host.current = { provider: "p", id: "other-session-model" };
+  const other = { ...(m.ctx as object), sessionManager: { getBranch: () => [], getSessionId: () => "sess-2" } } as unknown as ExtensionContext;
+  await router.route("design the replication scheme", other, "input");
+  const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8");
+  assert.ok(!log.includes('"source":"override"'), log);
+});
+
+export async function run(): Promise<{ passed: number; failed: number; output: string }> {
+  const out: string[] = [];
+  let passed = 0;
+  let failed = 0;
+  for (const [name, fn] of tests) {
+    try {
+      await fn();
+      passed++;
+      out.push(`ok   ${name}`);
+    } catch (err) {
+      failed++;
+      out.push(`FAIL ${name}\n     ${(err as Error)?.stack?.split("\n").slice(0, 4).join("\n     ")}`);
+    }
+  }
+  out.push(`\n${passed} passed, ${failed} failed`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  return { passed, failed, output: out.join("\n") };
+}
+
+if (import.meta.main) {
+  const r = await run();
+  console.log(r.output);
+  process.exit(r.failed ? 1 : 0);
+}

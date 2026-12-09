@@ -1,0 +1,903 @@
+// omp-autorouter: classify each user prompt with an omp judge model (System One)
+// and switch the session model + thinking level to the configured tier. Learns per-tier bias and
+// confidence gates from feedback, and backtests routing against logged decisions or a corpus.
+
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { GatewayTransport } from "./gateway.ts";
+import { StdioGateway, defaultGatewayCommand } from "./gateway.ts";
+import { corpusBacktest, liveBacktest, offlineBacktest, renderLive, renderOffline } from "./backtest.ts";
+import type { AutorouterConfig, TierConfig } from "./config.ts";
+import {
+  DEFAULT_CONFIG,
+  RUBRIC_VERSION,
+  configPath,
+  deepMerge,
+  getPath,
+  loadConfig,
+  parseCliValue,
+  readUserConfig,
+  setPath,
+  stateDir,
+  unsetPath,
+  validateConfig,
+  writeUserConfig,
+} from "./config.ts";
+import { ClassifierError, SystemOneClient } from "./evaluator.ts";
+import type { LearningState } from "./learning.ts";
+import { applyReward, emptyLearning, formatLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
+import type { CatalogModel, SwitchNeeds } from "./models.ts";
+import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
+import { select } from "./policy.ts";
+import type { BranchEntryLike } from "./state.ts";
+import { buildState, contentText } from "./state.ts";
+import type { ChipState, PresetLayout } from "./statusbar.ts";
+import { renderChip, wovenLayout } from "./statusbar.ts";
+import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
+import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
+import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
+
+const STATUS_KEY = "autorouter";
+const ENTRY_TYPE = "omp-autorouter.decision";
+const REPORT_TYPE = "omp-autorouter.report";
+
+interface Pending {
+  decisionId: string;
+  tier: string;
+  /** provider/id the router switched to (or kept) for this decision. */
+  modelKey: string;
+  penalized: boolean;
+  settled: boolean;
+  fallbackApplied: boolean;
+  /** Redacted, bounded prompt kept in memory only for judge scoring. */
+  prompt?: string;
+}
+
+function newId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class Autorouter {
+  cfg: AutorouterConfig = DEFAULT_CONFIG;
+  warnings: string[] = [];
+  readonly store: Store;
+  learning: LearningState = emptyLearning();
+  readonly client: SystemOneClient;
+  private readonly gateway: GatewayTransport;
+  /** Session-scoped kill switch toggled by /router on|off (config.enabled is the persistent one). */
+  sessionEnabled = true;
+  private readonly recent = new Map<string, number>();
+  private readonly warnedOnce = new Set<string>();
+  private pending: Pending | undefined;
+  private lastDecision: DecisionRecord | undefined;
+  private lastClassifierError: string | undefined;
+  private sessionId = "";
+  /** Normalized texts of submissions `input` skipped; consumed by the matching before_agent_start. */
+  private readonly skipped = new Set<string>();
+  /** In-flight judge scoring jobs; drained (briefly) at shutdown so short-lived `omp -p` runs still record them. */
+  private readonly scoring = new Set<Promise<void>>();
+
+  constructor(
+    private readonly pi: ExtensionAPI,
+    opts: { gateway?: GatewayTransport } = {},
+  ) {
+    this.store = new Store(stateDir());
+    this.gateway = opts.gateway ?? new StdioGateway(defaultGatewayCommand());
+    this.client = new SystemOneClient({ gateway: this.gateway });
+    this.reload();
+  }
+
+  /**
+   * Start omp's judge gateway ahead of the first prompt, but only once a judge has answered in this
+   * process (e.g. after /new): judge-less setups never pay its ~300 MB just for a 401.
+   */
+  warmEvaluator(): void {
+    if (this.active && this.client.ompAnswered && this.gateway instanceof StdioGateway)
+      this.gateway.warm();
+  }
+
+  async shutdown(): Promise<void> {
+    // session_shutdown has a 2 s budget: wait up to 1.5 s for scoring already under way.
+    if (this.scoring.size) await Promise.race([Promise.allSettled([...this.scoring]), new Promise((r) => setTimeout(r, 1500))]);
+    this.gateway.close();
+  }
+
+  reload(): void {
+    const { config, warnings } = loadConfig(configPath());
+    this.cfg = config;
+    this.warnings = warnings;
+    try {
+      this.learning = parseLearning(this.store.readJson(LEARNING_FILE));
+    } catch (err) {
+      this.warnings.push(`learning state unreadable (${(err as Error).message}); starting fresh`);
+      this.learning = emptyLearning();
+    }
+    this.client.clearCache();
+  }
+
+  get active(): boolean {
+    return this.cfg.enabled && this.sessionEnabled;
+  }
+
+  private warnOnce(ctx: ExtensionContext | undefined, key: string, msg: string): void {
+    if (this.warnedOnce.has(key)) return;
+    this.warnedOnce.add(key);
+    this.pi.logger?.warn?.(`autorouter: ${msg}`);
+    if (ctx?.hasUI) ctx.ui.notify(`autorouter: ${msg}`, "warning");
+  }
+
+  private tier(name: string | null): TierConfig | undefined {
+    return name ? this.cfg.tiers.find((t) => t.name === name) : undefined;
+  }
+
+  // ── routing ──────────────────────────────────────────────────────────────
+
+  /** Reasons a prompt is never classified. Returns undefined when routable. */
+  skipReason(text: string): string | undefined {
+    const t = text.trim();
+    if (!t) return "empty";
+    if (t.startsWith("/")) return "command";
+    if (t.startsWith("!") || t.startsWith("$")) return "shell";
+    if (t.length < this.cfg.routing.minPromptChars) return "short";
+    for (const p of this.cfg.routing.skipPatterns) if (new RegExp(p).test(t)) return "skipPattern";
+    return undefined;
+  }
+
+  /**
+   * True if this prompt was already seen within dedupeMs. `input` and `before_agent_start` both
+   * fire for one submission, and `before_agent_start` can re-enter for the same batch.
+   */
+  private seen(text: string, now: number): boolean {
+    for (const [k, ts] of this.recent) if (now - ts > this.cfg.routing.dedupeMs) this.recent.delete(k);
+    const k = hash64(normalizeForHash(text));
+    if (this.recent.has(k)) return true;
+    this.recent.set(k, now);
+    return false;
+  }
+
+  /**
+   * Record a submission `input` deliberately did not route (a steer/follow-up while streaming), so the
+   * `before_agent_start` that fires when its batch is dequeued — possibly much later, possibly joined
+   * with other queued messages — does not route it mid-run either.
+   */
+  markSkipped(text: string): void {
+    const t = normalizeForHash(text);
+    if (!t) return;
+    this.skipped.add(t);
+    if (this.skipped.size > 64) this.skipped.delete(this.skipped.values().next().value as string);
+  }
+
+  /** True (and consumed) when a dequeued batch contains a submission `input` skipped. */
+  private consumeSkipped(text: string): boolean {
+    if (!this.skipped.size) return false;
+    const batch = normalizeForHash(text);
+    let hit = false;
+    for (const s of this.skipped) {
+      if (batch.includes(s)) {
+        this.skipped.delete(s);
+        hit = true;
+      }
+    }
+    return hit;
+  }
+
+  /** Per-session state lives on one instance: drop it when the session changes (/new, resume, switch). */
+  syncSession(ctx: ExtensionContext): void {
+    const sid = safeSessionId(ctx);
+    if (sid === this.sessionId) return;
+    this.sessionId = sid;
+    this.pending = undefined;
+    this.lastDecision = undefined;
+    this.recent.clear();
+    this.skipped.clear();
+  }
+
+  async route(text: string, ctx: ExtensionContext, trigger: string, images = false): Promise<DecisionRecord | undefined> {
+    if (!this.active) return undefined;
+    if (ctx.agent && ctx.agent.kind !== "main") return undefined;
+    this.syncSession(ctx);
+    if (this.skipReason(text)) return undefined;
+    if (this.consumeSkipped(text)) return undefined;
+    const now = Date.now();
+    if (this.seen(text, now)) return undefined;
+
+    this.detectOverride(ctx);
+    if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, renderChip({ kind: "classifying" }, ctx.ui.theme));
+    // Prompt estimate (~4 chars/token) on top of what the session already holds.
+    const contextTokens = Math.ceil(text.length / 4) + (ctx.getContextUsage()?.tokens ?? 0);
+    const needs: SwitchNeeds = { contextTokens, images, currentKey: modelKey(ctx.models.current()) || undefined };
+
+    const stateChars = this.stateChars();
+    let branch: unknown[] = [];
+    try {
+      branch = ctx.sessionManager.getBranch() as unknown[];
+    } catch {
+      branch = [];
+    }
+    const state = buildState({
+      prompt: text,
+      branch: branch as BranchEntryLike[],
+      historyMessages: this.cfg.evaluator.historyMessages,
+      stateChars,
+    });
+
+    const params = tierParams(this.learning, this.cfg);
+    let classification: Classification | undefined;
+    let reason: string;
+    let selected: string | null = null;
+    const started = Date.now();
+    try {
+      classification = await this.client.classify(state, this.cfg);
+      this.lastClassifierError = undefined;
+      const sel = select(classification, this.cfg, params);
+      selected = sel.tier;
+      reason = sel.reason;
+    } catch (err) {
+      const msg = err instanceof ClassifierError ? `${err.code}: ${err.message}` : String((err as Error)?.message ?? err);
+      this.lastClassifierError = msg;
+      this.warnOnce(ctx, `classifier:${err instanceof ClassifierError ? err.code : "other"}`, `classifier unavailable (${msg})`);
+      reason = `unavailable:${err instanceof ClassifierError ? err.code : "error"}`;
+      if (this.cfg.routing.onUnavailable === "default") selected = this.cfg.routing.defaultTier;
+    }
+
+    const tier = this.tier(selected);
+    let action: "switch" | "keep" = "keep";
+    let target: CatalogModel | undefined;
+    let via: string | null = null;
+    if (tier) {
+      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs);
+      target = res.model;
+      via = res.via;
+      if (!target) {
+        const tried = res.tried.join(", ");
+        this.warnOnce(ctx, `unresolved:${tier.name}:${tried}`, `tier "${tier.name}" [${tried}] has no available model that fits this turn; keeping current model`);
+        reason = `unresolved:${tried}`;
+      } else {
+        try {
+          const switched = await this.apply(target, tier, ctx);
+          action = switched ? "switch" : "keep";
+          if (!switched && modelKey(ctx.models.current()) !== modelKey(target)) reason = "setModel_refused";
+        } catch (err) {
+          reason = `setModel_failed:${(err as Error)?.message ?? err}`;
+          this.warnOnce(ctx, `setModel:${modelKey(target)}`, `could not switch to ${modelKey(target)}: ${(err as Error)?.message}`);
+        }
+      }
+    }
+
+    const decision: DecisionRecord = {
+      v: 1,
+      kind: "decision",
+      id: newId(),
+      ts: now,
+      sessionId: safeSessionId(ctx),
+      trigger,
+      promptHash: hash64(normalizeForHash(text)),
+      excerpt: this.cfg.logging.promptExcerpts ? excerpt(redact(text), this.cfg.logging.excerptChars) : undefined,
+      evaluator: classification ? classification.source : "none",
+      evaluatorModel: classification?.model ?? null,
+      classified: classification?.choice ?? null,
+      confidence: classification?.confidence ?? null,
+      probabilities: classification?.probabilities ?? null,
+      bias: params.bias,
+      gates: params.gates,
+      selectedTier: selected,
+      action,
+      reason,
+      targetSpec: via,
+      targetModelId: target ? modelKey(target) : null,
+      latencyMs: Date.now() - started,
+      contextTokens,
+      rubric: RUBRIC_VERSION,
+    };
+    this.persist(decision);
+    this.lastDecision = decision;
+    const current = modelKey(ctx.models.current());
+    this.pending =
+      selected && tier && target && current === modelKey(target)
+        ? { decisionId: decision.id, tier: selected, modelKey: current, penalized: false, settled: false, fallbackApplied: false, prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined }
+        : undefined;
+    this.updateStatus(ctx, decision, classification?.cached === true);
+    if (this.cfg.routing.notify && ctx.hasUI && action === "switch")
+      ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
+    return decision;
+  }
+
+  /** Switch model and/or thinking (clamped to what the model supports). Returns true when anything changed. */
+  private async apply(target: CatalogModel, tier: TierConfig, ctx: ExtensionContext): Promise<boolean> {
+    let changed = false;
+    if (modelKey(ctx.models.current()) !== modelKey(target)) {
+      const ok = await this.pi.setModel(target);
+      if (ok === false) return false;
+      changed = true;
+    }
+    // setModel resets thinking to the model default, so apply the tier level afterwards.
+    const thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
+    if (thinking !== "default" && this.pi.getThinkingLevel() !== thinking) {
+      this.pi.setThinkingLevel(thinking);
+      changed = true;
+    }
+    return changed;
+  }
+
+  private persist(d: DecisionRecord): void {
+    if (!this.cfg.logging.decisions) return;
+    try {
+      this.store.appendJsonl(DECISIONS_FILE, d);
+    } catch (err) {
+      this.warnOnce(undefined, "store", `cannot write ${this.store.file(DECISIONS_FILE)}: ${(err as Error).message}`);
+    }
+    try {
+      const { excerpt: _omit, ...entry } = d;
+      this.pi.appendEntry(ENTRY_TYPE, entry);
+    } catch {
+      // Session persistence is best-effort; the JSONL log is authoritative.
+    }
+  }
+
+  /** The router's chip, woven into omp's status line (see weaveStatusSegment). */
+  updateStatus(ctx: ExtensionContext, d?: DecisionRecord, cached = false): void {
+    if (!ctx.hasUI) return;
+    // Disabled in config or by OMP_AUTOROUTER_DISABLED: no chip at all; `/router off` shows "router off".
+    ctx.ui.setStatus(STATUS_KEY, this.cfg.enabled ? renderChip(this.chipState(d, cached), ctx.ui.theme) : undefined);
+  }
+
+  private chipState(d: DecisionRecord | undefined, cached: boolean): ChipState {
+    if (!this.active) return { kind: "off" };
+    if (!d) return { kind: "idle", evaluator: "router" };
+    const tier = d.selectedTier ?? d.classified;
+    if (!tier) return { kind: "unavailable" };
+    return {
+      kind: "decision",
+      tier,
+      rank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === tier)),
+      tierCount: this.cfg.tiers.length,
+      confidence: d.confidence,
+      uncertain: d.reason.startsWith("uncertain"),
+      cached,
+    };
+  }
+
+  // ── evaluator ────────────────────────────────────────────────────────────
+
+  private stateChars(): number {
+    return this.cfg.evaluator.omp.stateChars;
+  }
+
+  evaluatorLabel(): string {
+    const e = this.cfg.evaluator.omp;
+    return `omp judge ${e.model.join(",")} (via omp auth-gateway, timeout ${e.timeoutMs}ms)`;
+  }
+
+  async judgesText(): Promise<string> {
+    const e = this.cfg.evaluator;
+    const lines: string[] = [];
+    try {
+      const judges = await this.client.listJudges();
+      lines.push(`judge models omp holds credentials for (${judges.length}):`);
+      for (const j of judges) lines.push(`  ${j.id}${j.api ? `  (${j.api})` : ""}`);
+      if (!judges.length) lines.push("  none: /login to a judge provider (e.g. typesafe), or declare one in models.yml");
+    } catch (err) {
+      lines.push(`cannot list omp judge models: ${(err as Error).message}`);
+    }
+    lines.push(`evaluator.omp.model: ${JSON.stringify(e.omp.model)} (omp --model selectors: provider/id, @role, comma fallbacks)`);
+    lines.push(`evaluator: ${this.evaluatorLabel()}`);
+    if (this.lastClassifierError) lines.push(`last classifier error: ${this.lastClassifierError}`);
+    return lines.join("\n");
+  }
+
+  // ── learning signals ─────────────────────────────────────────────────────
+
+  reward(decisionId: string, tier: string, reward: number, source: string, note?: string): OutcomeRecord {
+    const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: Date.now(), tier, reward, source, note };
+    try {
+      this.store.appendJsonl(DECISIONS_FILE, o);
+    } catch (err) {
+      this.warnOnce(undefined, "store", `cannot write outcomes: ${(err as Error).message}`);
+    }
+    if (this.cfg.learning.enabled) {
+      applyReward(this.learning, this.cfg, tier, reward, source);
+      this.saveLearning();
+    }
+    return o;
+  }
+
+  saveLearning(): void {
+    try {
+      this.store.writeJson(LEARNING_FILE, this.learning);
+    } catch (err) {
+      this.warnOnce(undefined, "store-learning", `cannot write learning state: ${(err as Error).message}`);
+    }
+  }
+
+  /** The user switched models by hand after a routed turn → the routing was likely wrong. */
+  private detectOverride(ctx: ExtensionContext): void {
+    const p = this.pending;
+    if (!p || p.penalized || p.fallbackApplied) return;
+    const now = modelKey(ctx.models.current());
+    if (now && now !== p.modelKey) {
+      p.penalized = true;
+      if (this.cfg.learning.overrideNegativeWeight > 0)
+        this.reward(p.decisionId, p.tier, -this.cfg.learning.overrideNegativeWeight, "override", `${p.modelKey}→${now}`);
+    }
+  }
+
+  onRetry(): void {
+    const p = this.pending;
+    if (!p || p.settled || p.penalized) return;
+    p.penalized = true;
+    if (this.cfg.learning.retryNegativeWeight > 0)
+      this.reward(p.decisionId, p.tier, -this.cfg.learning.retryNegativeWeight, "auto_retry");
+  }
+
+  onFallback(): void {
+    if (this.pending) this.pending.fallbackApplied = true;
+  }
+
+  onAgentEnd(messages?: readonly unknown[]): void {
+    const p = this.pending;
+    if (!p || p.settled) return;
+    p.settled = true;
+    if (!p.penalized && this.cfg.learning.autoPositiveWeight > 0)
+      this.reward(p.decisionId, p.tier, this.cfg.learning.autoPositiveWeight, "turn_ok");
+    if (this.cfg.learning.judgeScoring && this.active && p.prompt) {
+      const job = this.judgeTurn(p, messages).finally(() => this.scoring.delete(job));
+      this.scoring.add(job);
+    }
+  }
+
+  /** Fire-and-forget: scoring must never delay or break the turn. Resolves when the reward is recorded. */
+  judgeTurn(p: Pending, messages: readonly unknown[] | undefined): Promise<void> {
+    const answer = lastAssistantText(messages);
+    if (!p.prompt) return Promise.resolve();
+    if (!answer) {
+      this.lastClassifierError = "judge scoring: no assistant text in agent_end messages to score";
+      return Promise.resolve();
+    }
+    const L = this.cfg.learning;
+    return this.client
+      .scoreAnswer(this.cfg, { prompt: p.prompt, answer: excerpt(redact(answer), L.judgeAnswerChars), tier: p.tier })
+      .then(({ verdict, model }) => {
+        // "adequate" only decays the tier's gate (judge_ok); it never moves bias, so the busiest tier cannot ratchet.
+        const reward = verdict === "adequate" ? L.judgeWeight * 0.2 : -L.judgeWeight;
+        if (reward !== 0)
+          this.reward(p.decisionId, p.tier, reward, verdict === "adequate" ? "judge_ok" : `judge_${verdict}`, model);
+      })
+      .catch((err: unknown) => {
+        this.lastClassifierError = `judge scoring: ${(err as Error)?.message ?? err}`;
+      });
+  }
+
+  feedback(good: boolean, note?: string): string {
+    const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision").pop();
+    if (!d) return "no routing decision to rate yet";
+    const tier = d.selectedTier ?? d.classified;
+    if (!tier) return `last decision (${d.id}) had no tier; nothing to learn`;
+    this.reward(d.id, tier, good ? 1 : -1, "explicit", note);
+    if (this.pending?.decisionId === d.id) this.pending.penalized = !good || this.pending.penalized;
+    return `recorded ${good ? "+1" : "−1"} for ${tier} (decision ${d.id})\n${formatLearning(this.learning, this.cfg)}`;
+  }
+
+  // ── subagents ────────────────────────────────────────────────────────────
+
+  subagentModel(event: { agent?: { name?: string }; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
+    const rs = this.cfg.routing.routeSubagents;
+    if (!this.active || !rs.enabled) return undefined;
+    const name = event.agent?.name;
+    const role = event.modelRole;
+    const raw = (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ?? (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
+    if (!raw) return undefined;
+    const tier = this.tier(raw);
+    if (tier) {
+      // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
+      if (!ctx) return undefined;
+      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models);
+      if (!res.model) {
+        this.warnOnce(ctx, `sub:${tier.name}`, `subagent tier "${tier.name}" matched no available model; leaving spawn unchanged`);
+        return undefined;
+      }
+      return { model: modelKey(res.model), note: `autorouter: tier ${tier.name} (${res.via}) → ${modelKey(res.model)}` };
+    }
+    if (raw.startsWith("@")) {
+      const m = ctx?.models.resolve(raw);
+      if (!m) {
+        this.warnOnce(ctx, `sub:${raw}`, `subagent route "${raw}" did not resolve; leaving spawn unchanged`);
+        return undefined;
+      }
+      return { model: modelKey(m), note: `autorouter: ${raw} → ${modelKey(m)}` };
+    }
+    return { model: raw, note: `autorouter: mapped → ${raw}` };
+  }
+
+  /** "name  [candidates] → provider/id (via) thinking=x" for one tier against the live pool. */
+  private tierLine(t: TierConfig, ctx: ExtensionContext, pool: readonly CatalogModel[]): string {
+    const res = resolveTier(t, this.cfg.tiers.indexOf(t), this.cfg, ctx.models, pool);
+    const m = res.model;
+    const thinking = m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking;
+    const target = m ? `${modelKey(m)} (${res.via}, $${price(m)}/Mtok)` : "UNRESOLVED";
+    return `  ${t.name.padEnd(12)} [${t.model.join(", ")}] → ${target} thinking=${thinking}`;
+  }
+
+  modelsText(ctx: ExtensionContext): string {
+    const pool = buildPool(ctx.models.list(), this.cfg.models);
+    const assigned = new Map<string, string[]>();
+    for (const [i, t] of this.cfg.tiers.entries()) {
+      const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
+      if (m) assigned.set(modelKey(m), [...(assigned.get(modelKey(m)) ?? []), t.name]);
+    }
+    const mp = this.cfg.models;
+    return [
+      `pool: ${pool.length} of ${ctx.models.list().length} available models (include=${JSON.stringify(mp.include)} exclude=${JSON.stringify(mp.exclude)} maxCost=${mp.maxCost || "∞"} latestOnly=${mp.latestOnly})`,
+      "ranked low → high capability ($ = input+output per 1M tokens):",
+      ...pool.map((m, i) => {
+        const tiers = assigned.get(modelKey(m));
+        const efforts = m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "-");
+        return `  ${String(i).padStart(2)}. ${modelKey(m).padEnd(42)} $${String(price(m)).padEnd(6)} ctx=${m.contextWindow ?? "?"} thinking=${efforts}${tiers ? `  ← ${tiers.join(", ")}` : ""}`;
+      }),
+      "tiers:",
+      ...this.cfg.tiers.map((t) => this.tierLine(t, ctx, pool)),
+    ].join("\n");
+  }
+
+  // ── /router command ──────────────────────────────────────────────────────
+
+  async command(args: string, ctx: ExtensionContext): Promise<string> {
+    const [sub = "status", ...rest] = args.trim().split(/\s+/).filter(Boolean);
+    switch (sub) {
+      case "status":
+        return this.statusText(ctx);
+      case "models":
+        return this.modelsText(ctx);
+      case "judges":
+        return this.judgesText();
+      case "on":
+      case "off": {
+        this.sessionEnabled = sub === "on";
+        if (sub === "on" && !this.cfg.enabled) return "routing is disabled in config (enabled: false); use `/router config set enabled true`";
+        this.updateStatus(ctx);
+        return `routing ${sub} for this session`;
+      }
+      case "reload":
+        this.reload();
+        this.updateStatus(ctx);
+        return `reloaded ${configPath()}${this.warnings.length ? `\nwarnings:\n- ${this.warnings.join("\n- ")}` : ""}`;
+      case "config":
+        return this.configCommand(rest);
+      case "test":
+        return this.testCommand(rest.join(" "), ctx);
+      case "log":
+        return this.logText(Number.parseInt(rest[0] ?? "10", 10) || 10);
+      case "feedback":
+      case "good":
+      case "bad": {
+        const verdict = sub === "feedback" ? rest.shift() : sub;
+        if (verdict !== "good" && verdict !== "bad") return "usage: /router feedback good|bad [note]";
+        return this.feedback(verdict === "good", rest.join(" ") || undefined);
+      }
+      case "learn":
+        return this.learnCommand(rest);
+      case "backtest":
+        return this.backtestCommand(rest);
+      case "help":
+        return HELP;
+      default:
+        return `unknown subcommand "${sub}"\n\n${HELP}`;
+    }
+  }
+
+  async statusText(ctx: ExtensionContext): Promise<string> {
+    const pool = buildPool(ctx.models.list(), this.cfg.models);
+    const lines = [
+      `autorouter: ${this.active ? "on" : `off${this.cfg.enabled ? " (session)" : " (config)"}`}`,
+      `evaluator: ${this.evaluatorLabel()}`,
+      `config: ${configPath()}`,
+      `state: ${this.store.dir}`,
+      `current model: ${modelKey(ctx.models.current()) || "(none)"} thinking=${this.pi.getThinkingLevel() ?? "–"}`,
+      "tiers:",
+      ...this.cfg.tiers.map((t) => this.tierLine(t, ctx, pool)),
+      `routing: minConfidence=${this.cfg.routing.minConfidence} onUncertain=${this.cfg.routing.onUncertain} onUnavailable=${this.cfg.routing.onUnavailable} default=${this.cfg.routing.defaultTier}`,
+      formatLearning(this.learning, this.cfg),
+    ];
+    if (this.lastDecision) lines.push(`last: ${describe(this.lastDecision)} [${this.lastDecision.reason}]`);
+    if (this.lastClassifierError) lines.push(`last classifier error: ${this.lastClassifierError}`);
+    if (this.warnings.length) lines.push("config warnings:", ...this.warnings.map((w) => `  - ${w}`));
+    return lines.join("\n");
+  }
+
+  configCommand(rest: string[]): string {
+    const [op = "show", p, ...v] = rest;
+    const file = configPath();
+    if (op === "show") {
+      const val = p ? getPath(this.cfg, p) : this.cfg;
+      return `${file}\n${JSON.stringify(val, null, 2)}`;
+    }
+    if (op === "path") return file;
+    if (op !== "set" && op !== "unset") return "usage: /router config show [path] | set <path> <value> | unset <path> | path";
+    if (!p) return `usage: /router config ${op} <dotted.path>${op === "set" ? " <json|value>" : ""}`;
+    const user = readUserConfig(file);
+    if (op === "set") {
+      if (!v.length) return "usage: /router config set <dotted.path> <json|value>";
+      setPath(user, p, parseCliValue(v.join(" ")));
+    } else if (!unsetPath(user, p)) {
+      return `${p} is not set in ${file}`;
+    }
+    const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
+    const fatal = warnings.filter((w) => w.startsWith(p.split(".")[0]));
+    writeUserConfig(file, user);
+    this.reload();
+    return `${op === "set" ? `set ${p} = ${JSON.stringify(getPath(this.cfg, p))}` : `unset ${p}`} (${file})${fatal.length ? `\nwarnings:\n- ${fatal.join("\n- ")}` : ""}`;
+  }
+
+  async testCommand(prompt: string, ctx: ExtensionContext): Promise<string> {
+    if (!prompt) return "usage: /router test <prompt>   (classifies without switching)";
+    const state = buildState({ prompt, branch: [], historyMessages: 0, stateChars: this.stateChars() });
+    try {
+      const c = await this.client.classify(state, this.cfg, { noCache: true });
+      const sel = select(c, this.cfg, tierParams(this.learning, this.cfg), Math.random, false);
+      const tier = this.tier(sel.tier);
+      const probs = c.probabilities ? Object.entries(c.probabilities).map(([k, p]) => `${k}=${p.toFixed(3)}`).join(" ") : "(judge returned no distribution)";
+      return [
+        `classifier (${c.source}, ${c.latencyMs}ms): ${c.choice} @ ${c.confidence.toFixed(3)}`,
+        `probabilities: ${probs}`,
+        `after learning: ${sel.adjustedChoice} @ ${sel.adjustedConfidence.toFixed(3)} (gate ${sel.gate.toFixed(3)})`,
+        `decision: ${sel.reason} → ${tier ? this.tierLine(tier, ctx, buildPool(ctx.models.list(), this.cfg.models)).trim() : "keep current model"}`,
+      ].join("\n");
+    } catch (err) {
+      return `classifier failed: ${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}`;
+    }
+  }
+
+  logText(n: number): string {
+    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, Math.max(1, n) * 3);
+    const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision").slice(-n);
+    if (!decisions.length) return `no decisions logged yet (${this.store.file(DECISIONS_FILE)})`;
+    const outcomes = new Map<string, number>();
+    for (const r of recs) if (r.kind === "outcome") outcomes.set(r.id, (outcomes.get(r.id) ?? 0) + r.reward);
+    return decisions
+      .map((d) => {
+        const r = outcomes.get(d.id);
+        return `${new Date(d.ts).toISOString().slice(5, 19)} ${d.id} ${describe(d)} [${d.reason}]${r !== undefined ? ` reward=${r.toFixed(2)}` : ""}`;
+      })
+      .join("\n");
+  }
+
+  learnCommand(rest: string[]): string {
+    const op = rest[0] ?? "show";
+    if (op === "show") return formatLearning(this.learning, this.cfg);
+    if (op === "reset") {
+      this.learning = emptyLearning();
+      this.saveLearning();
+      return `learning state reset\n${formatLearning(this.learning, this.cfg)}`;
+    }
+    if (op === "rebuild") {
+      const outcomes = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE).filter((r): r is OutcomeRecord => r.kind === "outcome");
+      this.learning = replayOutcomes(outcomes, this.cfg);
+      this.saveLearning();
+      return `rebuilt from ${outcomes.length} outcomes\n${formatLearning(this.learning, this.cfg)}`;
+    }
+    return "usage: /router learn [show|reset|rebuild]";
+  }
+
+  async backtestCommand(rest: string[]): Promise<string> {
+    const live = rest.includes("--live");
+    const corpus = rest.includes("--corpus");
+    const li = rest.indexOf("--limit");
+    const limit = li >= 0 ? Number.parseInt(rest[li + 1] ?? "", 10) || undefined : undefined;
+    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE);
+    let decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision");
+    if (limit) decisions = decisions.slice(-limit);
+    const outcomes = recs.filter((r): r is OutcomeRecord => r.kind === "outcome");
+    const tiers = this.cfg.tiers.map((t) => t.name);
+    const classify = (s: SystemOneState) => this.client.classify(s, this.cfg);
+
+    const sections = [`# autorouter backtest ${new Date().toISOString()}`, ""];
+    const off = offlineBacktest(decisions, outcomes, this.cfg, tierParams(this.learning, this.cfg));
+    sections.push(renderOffline(off, this.cfg), "");
+    let summary = `offline: ${off.agree}/${off.replayable} unchanged, ${off.changed.length} would change (neg-fixed ${off.negativeChanged}/${off.negativeTotal}, pos-changed ${off.positiveChanged}/${off.positiveTotal})`;
+    if (live) {
+      const r = await liveBacktest(decisions, this.cfg, classify);
+      sections.push(renderLive("Live re-classification of logged excerpts", r, tiers), "");
+      summary += `\nlive: ${r.agree}/${r.ok} agree, ${r.errors} errors${r.attempted ? "" : " (no excerpts: enable logging.promptExcerpts)"}`;
+    }
+    if (corpus) {
+      const items = this.store.readJsonl<CorpusItem>(CORPUS_FILE);
+      const r = await corpusBacktest(items, this.cfg, classify);
+      sections.push(renderLive(`Corpus (${this.store.file(CORPUS_FILE)})`, r, tiers, r.labeled), "");
+      summary += `\ncorpus: ${r.agree}/${r.labeled} labeled correct, ${r.errors} errors${items.length ? "" : ` (empty: add {"prompt","expected"} lines to ${this.store.file(CORPUS_FILE)})`}`;
+    }
+    const file = this.store.writeText(`backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`, sections.join("\n"));
+    return `${summary}\nreport: ${file}`;
+  }
+}
+
+/** Text of the last assistant message in an agent_end `messages` array. */
+export function lastAssistantText(messages: readonly unknown[] | undefined): string {
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const m = messages?.[i];
+    if (!isRecord(m) || m.role !== "assistant") continue;
+    const text = contentText(m.content).text;
+    if (text) return text;
+  }
+  return "";
+}
+
+function safeSessionId(ctx: ExtensionContext): string {
+  try {
+    return ctx.sessionManager.getSessionId() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function describe(d: DecisionRecord): string {
+  const conf = d.confidence !== null ? ` ${d.confidence.toFixed(2)}` : "";
+  const target = d.action === "switch" ? `→${d.targetModelId}` : "=keep";
+  return `${d.classified ?? "?"}${conf} ${d.selectedTier ?? "-"}${target} ${d.latencyMs}ms`;
+}
+
+interface SettingHandle {
+  get(scope: unknown): unknown;
+  override(scope: unknown, value: unknown): void;
+}
+
+/**
+ * Put extension statuses (`ctx.ui.setStatus`) inside omp's status line instead of a separate footer
+ * row: the active preset is re-expressed as `custom` with the `status` segment right after `model`,
+ * keeping the preset's own segments and segment options, and the footer copy is turned off.
+ * Runtime-only overrides (never persisted), applied while the extension loads because the status
+ * line reads its layout before any session event.
+ *
+ * omp's settings registry and preset table only resolve inside the omp runtime, so they are
+ * imported here rather than statically: the pure modules and tests load without omp.
+ */
+async function weaveStatusSegment(pi: ExtensionAPI): Promise<void> {
+  let lookup: (id: string) => SettingHandle | undefined;
+  let presets: Record<string, PresetLayout> = {};
+  try {
+    ({ lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry"));
+  } catch {
+    return;
+  }
+  try {
+    ({ STATUS_LINE_PRESETS: presets } = await import("@oh-my-pi/pi-coding-agent/modes/view-model/status-line/presets"));
+  } catch {
+    // Without the preset table, `custom` and the settings' own segment lists still weave correctly.
+  }
+  const scope = pi.pi?.settings;
+  const [preset, left, right, options, hookFooter] = ["preset", "leftSegments", "rightSegments", "segmentOptions", "showHookStatus"].map((k) =>
+    lookup(`statusLine.${k}`),
+  );
+  if (!scope || !preset || !left || !right || !options || !hookFooter) return;
+  const weave = wovenLayout(
+    String(preset.get(scope)),
+    presets,
+    {
+      leftSegments: (left.get(scope) as string[] | undefined) ?? [],
+      rightSegments: (right.get(scope) as string[] | undefined) ?? [],
+      segmentOptions: (options.get(scope) as Record<string, Record<string, unknown>> | undefined) ?? {},
+    },
+  );
+  // Unknown layout: keep the bar as is, and keep the footer row so the chip stays visible.
+  if (weave.kind === "unknown") return;
+  if (weave.kind === "woven") {
+    left.override(scope, weave.layout.leftSegments);
+    right.override(scope, weave.layout.rightSegments);
+    options.override(scope, weave.layout.segmentOptions);
+    preset.override(scope, "custom");
+  }
+  // Every extension's status now renders inline in the `status` segment, so the footer copy goes.
+  if (hookFooter.get(scope) !== false) hookFooter.override(scope, false);
+}
+
+export const HELP = `/router                      status
+/router models               model pool ranking + which model each tier resolves to
+/router judges               omp judge models usable as the classifier (evaluator.omp.model)
+/router on|off               toggle routing for this session
+/router reload               re-read config + learning state
+/router config show [path]   effective config (or one dotted path)
+/router config set <path> <json|value> / unset <path>   edit the user config file
+/router test <prompt>        classify a prompt without switching
+/router log [n]              last n routing decisions
+/router good|bad [note]      rate the last routing decision (also: feedback good|bad)
+/router learn [show|reset|rebuild]   learned per-tier bias/gates
+/router backtest [--live] [--corpus] [--limit N]   replay decisions under current config`;
+
+export default async function autorouter(pi: ExtensionAPI): Promise<void> {
+  if (loadConfig(configPath()).config.enabled) await weaveStatusSegment(pi);
+  registerAutorouter(pi);
+}
+
+/** Wires the router into the host; `opts` is the test seam for the classifier transport. */
+export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTransport } = {}): void {
+  let router: Autorouter | undefined;
+  const get = (): Autorouter => {
+    router ??= new Autorouter(pi, opts);
+    return router;
+  };
+
+  pi.setLabel?.("Autorouter");
+
+  pi.on("session_start", async (_event, ctx) => {
+    try {
+      const r = get();
+      if (ctx.agent?.kind !== "main") return;
+      r.syncSession(ctx);
+      r.updateStatus(ctx);
+      r.warmEvaluator();
+      if (r.warnings.length && ctx.hasUI) ctx.ui.notify(`autorouter config warnings:\n- ${r.warnings.join("\n- ")}`, "warning");
+    } catch (err) {
+      pi.logger?.error?.(`autorouter session_start: ${(err as Error)?.message}`);
+    }
+  });
+
+  pi.on("input", async (event, ctx) => {
+    try {
+      const r = get();
+      if (ctx.agent?.kind !== "main") return undefined;
+      r.syncSession(ctx);
+      if (!r.cfg.routing.routeWhileStreaming && !ctx.isIdle()) {
+        r.markSkipped(event.text ?? "");
+        return undefined;
+      }
+      await r.route(event.text ?? "", ctx, `input:${event.source ?? "?"}`, (event.images?.length ?? 0) > 0);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter input: ${(err as Error)?.message}`);
+    }
+    return undefined;
+  });
+
+  // Print/ACP prompts bypass `input`; this catches them (dedupe skips prompts `input` already routed).
+  pi.on("before_agent_start", async (event, ctx) => {
+    try {
+      if (event.reason === "revive") return undefined;
+      await get().route(event.prompt ?? "", ctx, "before_agent_start", (event.images?.length ?? 0) > 0);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter before_agent_start: ${(err as Error)?.message}`);
+    }
+    return undefined;
+  });
+
+  pi.on("before_subagent_spawn", (event, ctx) => {
+    try {
+      return get().subagentModel(event, ctx);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter before_subagent_spawn: ${(err as Error)?.message}`);
+      return undefined;
+    }
+  });
+
+  pi.on("auto_retry_start", (_event, ctx) => {
+    if (ctx.agent?.kind !== "main") return;
+    try {
+      get().onRetry();
+    } catch {}
+  });
+  pi.on("retry_fallback_applied", (_event, ctx) => {
+    if (ctx.agent?.kind !== "main") return;
+    get().onFallback();
+  });
+  pi.on("agent_end", (event, ctx) => {
+    if (ctx.agent?.kind !== "main") return;
+    try {
+      get().onAgentEnd(event.messages);
+    } catch {}
+  });
+  pi.on("session_shutdown", async () => {
+    await router?.shutdown();
+  });
+
+  pi.registerCommand("router", {
+    description: "Auto model router: status, config, test, feedback, learning, backtest",
+    handler: async (args, ctx) => {
+      let out: string;
+      try {
+        out = await get().command(args ?? "", ctx);
+      } catch (err) {
+        out = `autorouter error: ${(err as Error)?.message ?? err}`;
+      }
+      if (out.includes("\n")) {
+        pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${out}\n\`\`\``, display: true, excludeFromContext: true });
+      } else {
+        ctx.ui.notify(out, "info");
+      }
+    },
+  });
+}

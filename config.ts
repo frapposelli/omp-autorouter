@@ -1,0 +1,485 @@
+// Configuration: defaults, file loading (JSON), deep merge, validation, dotted-path edits.
+// Pure module (node:fs / node:path / node:os only).
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { isRecord } from "./textutil.ts";
+import type { ThinkingLevel } from "./types.ts";
+
+/** Per-tier constraints applied to the model pool before an `auto` pick. */
+export interface TierSelect {
+  /** Globs on "provider/id" (`*` wildcard); empty = everything in the pool. */
+  include: string[];
+  exclude: string[];
+  /** Minimum context window (tokens); 0 = no minimum. */
+  minContext: number;
+  /** Max blended price (input+output USD per 1M tokens); 0 = no cap. */
+  maxCost: number;
+  requireReasoning: boolean;
+  /** position: spread tiers across the capability ranking; cheapest/best: ends of the filtered pool. */
+  prefer: "position" | "cheapest" | "best";
+}
+
+export interface TierConfig {
+  /** Stable tier id the classifier chooses between. Array order = ascending capability. */
+  name: string;
+  /**
+   * Candidates tried in order; the first that resolves to an available (authenticated) model wins.
+   * Each is a ctx.models.resolve() spec ("provider/id", bare id, role alias "@slow") or "auto"
+   * (pick from the omp model pool by capability rank). A plain string is accepted in the file.
+   */
+  model: string[];
+  select: TierSelect;
+  thinking: ThinkingLevel;
+  /** Rubric text shown to the classifier for this tier. */
+  criteria: string;
+}
+
+export interface AutorouterConfig {
+  enabled: boolean;
+  evaluator: {
+    historyMessages: number;
+    omp: {
+      /** Ordered selectors: "provider/id" of a judge model, or "@role" (expands the role + its fallback chain). */
+      model: string[];
+      timeoutMs: number;
+      stateChars: number;
+    };
+    cache: { ttlMs: number; maxEntries: number };
+  };
+  tiers: TierConfig[];
+  /** The pool `auto` tiers choose from: omp's authenticated models (ctx.models.list()). */
+  models: {
+    include: string[];
+    exclude: string[];
+    /** Max blended price (input+output USD per 1M tokens) for any auto pick; 0 = no cap. */
+    maxCost: number;
+    /** Keep only the newest revision per provider model family (drops dated snapshots/older versions). */
+    latestOnly: boolean;
+    /** Map each tier's thinking level onto the efforts the chosen model supports. */
+    clampThinking: boolean;
+  };
+  routing: {
+    /** Global floor on classifier confidence, combined (max) with per-tier learned gates. */
+    minConfidence: number;
+    /** Below-gate decision: keep current model, use defaultTier, or escalate one tier up. */
+    onUncertain: "keep" | "default" | "escalate";
+    /** Classifier unavailable / errored: keep current model or switch to defaultTier. */
+    onUnavailable: "keep" | "default";
+    defaultTier: string;
+    dedupeMs: number;
+    routeWhileStreaming: boolean;
+    notify: boolean;
+    /** Regex sources; prompts matching any are never routed. */
+    skipPatterns: string[];
+    /** Minimum prompt length (chars) worth classifying; shorter prompts keep the current model. */
+    minPromptChars: number;
+    routeSubagents: {
+      enabled: boolean;
+      byRole: Record<string, string>;
+      byAgentName: Record<string, string>;
+    };
+  };
+  learning: {
+    enabled: boolean;
+    lr: number;
+    gateLr: number;
+    maxBias: number;
+    maxGate: number;
+    minSamples: number;
+    /** Penalty when the user manually switches away from the routed model before the next prompt. */
+    overrideNegativeWeight: number;
+    /** Penalty when the routed model needs a provider auto-retry during the turn. */
+    retryNegativeWeight: number;
+    /** Reward for a turn that ends without either penalty. */
+    autoPositiveWeight: number;
+    /**
+     * Off by default. After each routed turn, ask the omp judge model whether the answer was
+     * adequate for the task; "insufficient" shifts bias to the tier above, "overkill" to the tier below, "adequate" only decays the gate. Costs one
+     * extra judge call per routed turn and sends the redacted prompt and answer excerpt to the judge.
+     */
+    judgeScoring: boolean;
+    judgeWeight: number;
+    /** Max characters of the final answer sent to the judge. */
+    judgeAnswerChars: number;
+    exploreRate: number;
+  };
+  logging: { decisions: boolean; promptExcerpts: boolean; excerptChars: number };
+  backtest: { maxLive: number; concurrency: number };
+}
+
+/** Bump when the classifier rubric/question shape changes; part of cache keys + decision logs. */
+export const RUBRIC_VERSION = 1;
+
+export const DEFAULT_CONFIG: AutorouterConfig = {
+  enabled: true,
+  evaluator: {
+    historyMessages: 6,
+    omp: { model: ["@judge"], timeoutMs: 4000, stateChars: 12000 },
+    cache: { ttlMs: 300_000, maxEntries: 256 },
+  },
+  tiers: [
+    {
+      name: "simple",
+      model: ["auto"],
+      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: false, prefer: "position" },
+      thinking: "off",
+      criteria:
+        "Mechanical, low-risk work with an obvious path: typo/format/rename edits, single-file lookups, " +
+        "explaining a small snippet, running a known command, trivial config tweaks, short factual questions.",
+    },
+    {
+      name: "standard",
+      model: ["auto"],
+      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: false, prefer: "position" },
+      thinking: "low",
+      criteria:
+        "Bounded engineering work with a clear goal: implementing a scoped feature, writing or fixing tests, " +
+        "code review, refactors across a few files, bugs with a known or easily located cause, routine debugging.",
+    },
+    {
+      name: "complex",
+      model: ["auto"],
+      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: true, prefer: "position" },
+      thinking: "high",
+      criteria:
+        "Open-ended or high-stakes reasoning: unknown root causes, concurrency/race analysis or proofs, " +
+        "architecture or migration design, security design/review, performance investigations, cross-cutting " +
+        "multi-system changes, ambiguous requirements needing tradeoff analysis — even when the prompt is short.",
+    },
+  ],
+  models: { include: [], exclude: [], maxCost: 0, latestOnly: true, clampThinking: true },
+  routing: {
+    minConfidence: 0.5,
+    onUncertain: "default",
+    onUnavailable: "keep",
+    defaultTier: "standard",
+    dedupeMs: 10_000,
+    routeWhileStreaming: false,
+    notify: false,
+    skipPatterns: [],
+    minPromptChars: 1,
+    routeSubagents: { enabled: false, byRole: {}, byAgentName: {} },
+  },
+  learning: {
+    enabled: true,
+    lr: 0.05,
+    gateLr: 0.02,
+    maxBias: 1.5,
+    maxGate: 0.95,
+    minSamples: 5,
+    overrideNegativeWeight: 0.5,
+    retryNegativeWeight: 0.2,
+    autoPositiveWeight: 0.1,
+    judgeScoring: false,
+    judgeWeight: 0.5,
+    judgeAnswerChars: 3000,
+    exploreRate: 0,
+  },
+  logging: { decisions: true, promptExcerpts: false, excerptChars: 400 },
+  backtest: { maxLive: 200, concurrency: 2 },
+};
+
+const THINKING: Record<string, true> = {
+  default: true,
+  off: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  auto: true,
+};
+
+export function configPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OMP_AUTOROUTER_CONFIG) return env.OMP_AUTOROUTER_CONFIG;
+  const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(base, "omp-autorouter", "config.json");
+}
+
+export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OMP_AUTOROUTER_STATE) return env.OMP_AUTOROUTER_STATE;
+  const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
+  return path.join(base, "omp-autorouter");
+}
+
+/** Objects merge recursively; arrays and scalars from `over` replace `base`. */
+export function deepMerge<T>(base: T, over: unknown): T {
+  if (!isRecord(base) || !isRecord(over)) return (over === undefined ? base : over) as T;
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(over)) {
+    if (v === undefined) continue;
+    out[k] = k in out ? deepMerge(out[k], v) : v;
+  }
+  return out as T;
+}
+
+function clampNum(
+  warnings: string[],
+  where: string,
+  v: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) {
+    warnings.push(`${where}: expected number, using ${fallback}`);
+    return fallback;
+  }
+  if (v < min || v > max) {
+    const c = Math.min(max, Math.max(min, v));
+    warnings.push(`${where}: ${v} out of range [${min}, ${max}], clamped to ${c}`);
+    return c;
+  }
+  return v;
+}
+
+function stringList(warnings: string[], where: string, v: unknown): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) {
+    warnings.push(`${where}: expected an array of strings, ignored`);
+    return [];
+  }
+  return v;
+}
+
+function validateSelect(warnings: string[], where: string, v: unknown): TierSelect {
+  const s = isRecord(v) ? v : {};
+  if (v !== undefined && !isRecord(v)) warnings.push(`${where}: expected an object, ignored`);
+  const prefer = s.prefer === undefined ? "position" : s.prefer;
+  if (prefer !== "position" && prefer !== "cheapest" && prefer !== "best")
+    warnings.push(`${where}.prefer: unknown "${String(prefer)}", using "position"`);
+  return {
+    include: stringList(warnings, `${where}.include`, s.include),
+    exclude: stringList(warnings, `${where}.exclude`, s.exclude),
+    minContext: s.minContext === undefined ? 0 : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, 0),
+    maxCost: s.maxCost === undefined ? 0 : clampNum(warnings, `${where}.maxCost`, s.maxCost, 0, 1_000_000, 0),
+    requireReasoning: s.requireReasoning === true,
+    prefer: prefer === "cheapest" || prefer === "best" ? prefer : "position",
+  };
+}
+
+/** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
+export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: string[] } {
+  const w: string[] = [];
+  const d = DEFAULT_CONFIG;
+  const c = structuredClone(raw);
+
+  c.enabled = c.enabled !== false;
+  c.evaluator.historyMessages = Math.floor(
+    clampNum(w, "evaluator.historyMessages", c.evaluator.historyMessages, 0, 8, d.evaluator.historyMessages),
+  );
+  const om = c.evaluator.omp;
+  const rawSel: unknown = om.model;
+  om.model = (Array.isArray(rawSel) ? rawSel : [rawSel]).filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim());
+  if (!om.model.length) {
+    w.push('evaluator.omp.model: empty, using ["@judge"]');
+    om.model = ["@judge"];
+  }
+  om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, 0, 25_000, d.evaluator.omp.timeoutMs);
+  om.stateChars = Math.floor(clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars));
+  c.evaluator.cache.ttlMs = clampNum(w, "evaluator.cache.ttlMs", c.evaluator.cache.ttlMs, 0, 86_400_000, 300_000);
+  c.evaluator.cache.maxEntries = Math.floor(
+    clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, 0, 100_000, 256),
+  );
+
+  // Tiers: need >=2 well-formed, uniquely named entries, else defaults.
+  const seen = new Set<string>();
+  const tiers: TierConfig[] = [];
+  if (Array.isArray(c.tiers)) {
+    for (const [i, t] of c.tiers.entries()) {
+      if (!isRecord(t) || typeof t.name !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/i.test(t.name)) {
+        w.push(`tiers[${i}]: missing/invalid name, skipped`);
+        continue;
+      }
+      if (seen.has(t.name)) {
+        w.push(`tiers[${i}]: duplicate name "${t.name}", skipped`);
+        continue;
+      }
+      const rawModel: unknown = t.model;
+      const candidates = (Array.isArray(rawModel) ? rawModel : [rawModel])
+        .filter((m): m is string => typeof m === "string" && m.trim() !== "")
+        .map((m) => m.trim());
+      if (!candidates.length) {
+        w.push(`tiers[${i}] (${t.name}): missing model (use "auto", a spec, or a list), skipped`);
+        continue;
+      }
+      const thinking = typeof t.thinking === "string" && Object.hasOwn(THINKING, t.thinking) ? t.thinking : "default";
+      if (t.thinking !== undefined && thinking !== t.thinking)
+        w.push(`tiers[${i}] (${t.name}): unknown thinking "${String(t.thinking)}", using "default"`);
+      seen.add(t.name);
+      tiers.push({
+        name: t.name,
+        model: candidates,
+        select: validateSelect(w, `tiers[${i}].select`, t.select),
+        thinking: thinking as ThinkingLevel,
+        criteria: typeof t.criteria === "string" && t.criteria.trim() ? t.criteria.trim() : `Tier ${t.name}.`,
+      });
+    }
+  }
+  if (tiers.length < 2) {
+    w.push("tiers: need at least 2 valid tiers, using defaults");
+    c.tiers = structuredClone(d.tiers);
+  } else {
+    c.tiers = tiers;
+  }
+
+  const mp = c.models;
+  mp.include = stringList(w, "models.include", mp.include);
+  mp.exclude = stringList(w, "models.exclude", mp.exclude);
+  mp.maxCost = clampNum(w, "models.maxCost", mp.maxCost, 0, 1_000_000, 0);
+  mp.latestOnly = mp.latestOnly !== false;
+  mp.clampThinking = mp.clampThinking !== false;
+  const r = c.routing;
+  r.minConfidence = clampNum(w, "routing.minConfidence", r.minConfidence, 0, 1, d.routing.minConfidence);
+  if (!["keep", "default", "escalate"].includes(r.onUncertain)) {
+    w.push(`routing.onUncertain: unknown "${r.onUncertain}", using "default"`);
+    r.onUncertain = "default";
+  }
+  if (!["keep", "default"].includes(r.onUnavailable)) {
+    w.push(`routing.onUnavailable: unknown "${r.onUnavailable}", using "keep"`);
+    r.onUnavailable = "keep";
+  }
+  if (!c.tiers.some((t) => t.name === r.defaultTier)) {
+    const fb = c.tiers[Math.floor((c.tiers.length - 1) / 2)].name;
+    w.push(`routing.defaultTier: "${r.defaultTier}" is not a tier, using "${fb}"`);
+    r.defaultTier = fb;
+  }
+  r.dedupeMs = clampNum(w, "routing.dedupeMs", r.dedupeMs, 0, 600_000, d.routing.dedupeMs);
+  r.minPromptChars = Math.floor(clampNum(w, "routing.minPromptChars", r.minPromptChars, 0, 100_000, 1));
+  r.routeWhileStreaming = r.routeWhileStreaming === true;
+  r.notify = r.notify === true;
+  r.skipPatterns = (Array.isArray(r.skipPatterns) ? r.skipPatterns : []).filter((p, i) => {
+    try {
+      new RegExp(String(p));
+      return true;
+    } catch {
+      w.push(`routing.skipPatterns[${i}]: invalid regex, dropped`);
+      return false;
+    }
+  });
+  const rs = r.routeSubagents;
+  rs.enabled = rs.enabled === true;
+  if (!isRecord(rs.byRole)) rs.byRole = {};
+  if (!isRecord(rs.byAgentName)) rs.byAgentName = {};
+
+  const l = c.learning;
+  l.enabled = l.enabled !== false;
+  l.lr = clampNum(w, "learning.lr", l.lr, 0, 1, d.learning.lr);
+  l.gateLr = clampNum(w, "learning.gateLr", l.gateLr, 0, 1, d.learning.gateLr);
+  l.maxBias = clampNum(w, "learning.maxBias", l.maxBias, 0, 10, d.learning.maxBias);
+  l.maxGate = clampNum(w, "learning.maxGate", l.maxGate, 0, 1, d.learning.maxGate);
+  l.minSamples = Math.floor(clampNum(w, "learning.minSamples", l.minSamples, 0, 10_000, d.learning.minSamples));
+  l.overrideNegativeWeight = clampNum(w, "learning.overrideNegativeWeight", l.overrideNegativeWeight, 0, 1, 0.5);
+  l.retryNegativeWeight = clampNum(w, "learning.retryNegativeWeight", l.retryNegativeWeight, 0, 1, 0.2);
+  l.autoPositiveWeight = clampNum(w, "learning.autoPositiveWeight", l.autoPositiveWeight, 0, 1, 0.1);
+  l.judgeScoring = l.judgeScoring === true;
+  l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, 0, 1, 0.5);
+  l.judgeAnswerChars = Math.floor(clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, 200, 20_000, 3000));
+  l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, 0, 0.5, 0);
+
+  c.logging.decisions = c.logging.decisions !== false;
+  c.logging.promptExcerpts = c.logging.promptExcerpts === true;
+  c.logging.excerptChars = Math.floor(clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, 400));
+  c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, 200));
+  c.backtest.concurrency = Math.floor(clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, 2));
+
+  return { config: c, warnings: w };
+}
+
+/** Raw user overrides on disk ({} if missing). Throws on unparsable JSON. */
+export function readUserConfig(file: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw err;
+  }
+  const parsed = JSON.parse(text);
+  if (!isRecord(parsed)) throw new Error(`${file}: top level must be a JSON object`);
+  return parsed;
+}
+
+export function writeUserConfig(file: string, data: Record<string, unknown>): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+export function loadConfig(file: string = configPath()): {
+  config: AutorouterConfig;
+  warnings: string[];
+  file: string;
+} {
+  let user: Record<string, unknown> = {};
+  const pre: string[] = [];
+  try {
+    user = readUserConfig(file);
+  } catch (err) {
+    pre.push(`config ${file}: ${(err as Error).message}; using defaults`);
+  }
+  const merged = deepMerge(structuredClone(DEFAULT_CONFIG), user);
+  const { config, warnings } = validateConfig(merged);
+  if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
+  return { config, warnings: [...pre, ...warnings], file };
+}
+
+/** Parse a CLI value: JSON when it parses, else the raw string. */
+export function parseCliValue(raw: string): unknown {
+  const t = raw.trim();
+  try {
+    return JSON.parse(t);
+  } catch {
+    return t;
+  }
+}
+
+const SAFE_KEY = /^(?:[A-Za-z_][A-Za-z0-9_-]*|\d+)$/;
+
+function splitPath(dotted: string): string[] {
+  const parts = dotted.split(".").filter(Boolean);
+  if (!parts.length) throw new Error("empty config path");
+  for (const p of parts) {
+    if (!SAFE_KEY.test(p) || p === "__proto__" || p === "constructor" || p === "prototype")
+      throw new Error(`invalid path segment "${p}"`);
+  }
+  return parts;
+}
+
+export function getPath(obj: unknown, dotted: string): unknown {
+  let cur: unknown = obj;
+  for (const p of splitPath(dotted)) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  return cur;
+}
+
+export function setPath(obj: Record<string, unknown>, dotted: string, value: unknown): void {
+  const parts = splitPath(dotted);
+  let cur: Record<string, unknown> = obj;
+  for (const p of parts.slice(0, -1)) {
+    const next = cur[p];
+    if (next === null || typeof next !== "object") cur[p] = /^\d+$/.test(p) ? [] : {};
+    cur = cur[p] as Record<string, unknown>;
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+export function unsetPath(obj: Record<string, unknown>, dotted: string): boolean {
+  const parts = splitPath(dotted);
+  let cur: unknown = obj;
+  for (const p of parts.slice(0, -1)) {
+    if (cur === null || typeof cur !== "object") return false;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  if (cur === null || typeof cur !== "object") return false;
+  const last = parts[parts.length - 1];
+  if (!(last in (cur as object))) return false;
+  delete (cur as Record<string, unknown>)[last];
+  return true;
+}

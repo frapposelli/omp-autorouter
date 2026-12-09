@@ -1,0 +1,181 @@
+# omp-autorouter
+
+An omp extension that classifies each user prompt with a System One (`/v1/systemone`) endpoint, then switches the session to that tier's model and thinking level. It works across every provider omp has authenticated. Routing gets better with use: the extension learns per-tier biases and confidence gates from feedback. You can backtest routing against logged decisions or against a labeled corpus.
+
+The classifier contract matches [claude-autorouter](https://github.com/frapposelli/claude-autorouter). The only evaluator is a model omp lists as a `judge`; the router has no direct backend configuration of its own.
+
+### Classifier from omp's judge models
+
+omp lists System One classifiers as `judge` models, e.g. `omp models --kind judge` or the Roles view in `/model`. The router sends its request through `omp auth-gateway stdio`, a child process using the same binary. omp then does the rest the same way it does for its own judgments:
+- resolves the selector,
+- uses omp's credentials and your `models.yml`,
+- applies `retry.fallbackChains`,
+- converts the System One request for each judgment API: TypeSafe Jev, OpenRouter Decisions, OpenAI Decisions, Gemini Decisions, Workers AI and others.
+
+`evaluator.omp.model` is a list of omp `--model` selectors, tried in order:
+- `"@judge"` (the default) uses the `modelRoles.judge` role. When that role is unset, it uses omp's built-in default judge.
+- `"provider/id"` names a specific judge model, e.g. `"typesafe/jev-latest"`.
+
+The gateway child starts on the first classification. That takes about 1.3 s, and the startup counts against `evaluator.omp.timeoutMs`. Each request after that takes milliseconds plus the judge's own latency. The child uses roughly 300 MB of memory and stops when the session ends. Once a judge has answered, later sessions in the same omp process start the child at session start.
+
+If omp has no usable judge (no credential, no matching model, or the child does not start or report ready in time), the router stops the child and skips `omp` for 5 minutes. `/router reload` retries right away. A machine without a judge therefore never keeps the child running.
+
+You can also use any self-hosted System One server. Declare it as a judge provider in `~/.omp/agent/models.yml`; omp then treats it like any other judge:
+
+```yaml
+providers:
+  my-judge:
+    baseUrl: http://127.0.0.1:8000    # judgments go to {baseUrl}/v1/systemone
+    api: typesafe
+    apiKey: MY_JUDGE_KEY               # any non-empty env var if the server ignores it
+    models:
+      - id: my-model
+```
+
+Then set `modelRoles.judge: my-judge/my-model` in config.yml, or `evaluator.omp.model: ["my-judge/my-model"]` in the router config.
+
+`/router judges` lists the judge models omp holds credentials for and shows the current evaluator. Each decision logs the judge that answered as `evaluatorModel`. Whichever judge you choose receives the redacted task excerpt, and the router does not check whether a judge is local or a cloud proxy.
+
+## Install
+
+omp discovers the extension at `~/.omp/agent/extensions/autorouter/index.ts`. To disable it, add `extension-module:autorouter` to `disabledExtensions`, or set `OMP_AUTOROUTER_DISABLED=1`.
+
+| What | Default | Override |
+|---|---|---|
+| Config (JSON) | `~/.config/omp-autorouter/config.json` | `OMP_AUTOROUTER_CONFIG` |
+| State (decisions, learning, reports, corpus) | `~/.local/state/omp-autorouter/` | `OMP_AUTOROUTER_STATE` |
+
+The config file holds only your overrides; they are deep-merged over the defaults. If `tiers` is present, it replaces the default tier list entirely. `config.example.json` shows every key.
+
+## Model selection (any provider)
+
+Tiers are listed in ascending capability. Each tier's `model` is one candidate or an ordered list of candidates. The first candidate that resolves to an authenticated model wins:
+
+- `"auto"` picks from the omp model pool (`ctx.models.list()`).
+- `"provider/id"`, a bare id, or a role alias such as `"@slow"` uses the same resolution as `--model`.
+
+How the pool is built for `auto`:
+1. Start from every authenticated model.
+2. Filter it with `models.include`, `models.exclude`, and `models.maxCost`. Globs match `provider/id`; cost is input + output USD per 1M tokens.
+3. When `latestOnly` is on, keep only the newest revision of each model family.
+4. Rank the rest by price, then revision, then context window.
+
+By default (`select.prefer: "position"`), tiers are spread evenly across that ranking. The lowest tier gets the cheapest model, which is often a free local one. The highest tier gets the most capable model. Per-tier `select` narrows the choice: `include`, `exclude`, `minContext`, `maxCost`, `requireReasoning`, and `prefer` (`position`, `cheapest`, or `best`). Each tier's thinking level is clamped to the efforts its model supports. For example, `off` on a model that requires an effort becomes that model's lowest effort.
+
+Candidates are also checked against the turn itself. A model is skipped, and the next candidate or nearest pool model is used, in two cases:
+- the current context plus the prompt would fill more than 75% of the model's window, because switching would force omp to compact history first;
+- the prompt has images and the model takes only text.
+
+If no candidate fits, the current model is kept.
+
+`/router models` shows the ranked pool and the model each tier resolves to right now.
+
+> With the default all-`auto` tiers, `complex` resolves to the most expensive reasoning model you have authenticated.
+>
+> To cap only that tier, set a per-tier limit, e.g. `select: { maxCost: 30, prefer: "best" }` on `complex`, or pin it with `model: ["anthropic/claude-opus-5-5", "auto"]`.
+>
+> `models.maxCost` shrinks the whole pool instead. Because `position` spreads the tiers across whatever pool remains, the other tiers move too. On a pool of `qwen4, haiku-5-5, sonnet-5-5, opus-5-5, mythos-5-2, fable-5-2`, a cap of 30 sends `standard` from sonnet-5-5 down to haiku-5-5. Authenticating or removing a provider shifts `position` picks the same way. Run `/router models` after any such change.
+
+## Routing flow
+
+- In the interactive TUI and RPC, `input` triggers routing. In print and ACP modes, `before_agent_start` triggers it. A prompt routed by both is deduplicated within `dedupeMs`.
+- These prompts are never classified: slash commands, `!` and `$` shell prompts, prompts matching `skipPatterns`, and subagent sessions. A steer or follow-up typed while the agent is streaming is not classified either, including when its queued batch is later dequeued (unless `routeWhileStreaming` is set).
+- If the classifier fails, the `onUnavailable` setting applies: `keep` (default) or switch to `defaultTier`. If confidence falls below the gate, the `onUncertain` setting applies: `default` (the default; switches to `defaultTier`), `keep`, or `escalate` one tier.
+- Per-session state resets when the session changes (`/new`, resume, switch).
+- Every decision is appended to `decisions.jsonl` and recorded as an `omp-autorouter.decision` session entry.
+
+### Status line chip
+
+The router shows itself as one segment inside omp's existing status line, right after the model:
+
+```
+π > ◔ Qwen4-35B-A3B (local) > ◈ simple ▰▰▰▰ > 🗑 ~/project …
+```
+
+- **Colors:** the tier name and icon use omp's thinking-level colors from your theme, so they follow theme changes. With three tiers that is `thinkingLow` for the lowest, `thinkingHigh` for the middle and `thinkingXhigh` for the highest.
+- **Confidence:** the meter shows classifier confidence in four cells.
+- **Other states:**
+  - `◈ router` (muted): no decision yet.
+  - `◈ ⋯`: classifying.
+  - `standard?` (warning color): confidence was below the gate, so a fallback policy applied.
+  - `↺`: the answer came from the cache.
+  - `◈ router offline` (error color): no classifier answered.
+  - `◈ router off`: switched off with `/router off`.
+- **ASCII:** with omp's `ascii` symbol preset the chip falls back to ASCII glyphs.
+
+To place the chip inline, the extension re-expresses your active status-line preset as `custom` with omp's `status` segment inserted after `model`. Your preset's segments and segment options are kept, and the separate footer row for extension statuses is turned off. These are runtime overrides applied while the extension loads. They are never written to your settings, and they're skipped when routing is disabled in the config or with `OMP_AUTOROUTER_DISABLED`. If your layout already contains `status`, it is left as is. Other extensions' statuses also move into that inline segment, because the footer row is shared. If omp's preset table can't be read for a built-in preset, nothing is changed, and the chip stays on the footer row instead of being guessed into a rebuilt bar.
+
+## Learning
+
+Each tier has two parameters:
+- `bias`: a log-odds shift added to the classifier distribution.
+- `gate`: a minimum confidence.
+
+Quality signals update them, but only after `minSamples` outcomes for that tier. Biases are re-centered so their mean stays at 0.
+
+| Signal | Reward |
+|---|---|
+| `/router good` / `/router bad [note]` | +1 / −1 |
+| You switch models by hand after a routed turn | −`overrideNegativeWeight` |
+| The provider auto-retries during the routed turn | −`retryNegativeWeight` |
+| The turn ends with neither of the above | +`autoPositiveWeight`, recorded in stats only |
+
+### Judge scoring (opt-in)
+
+Set `learning.judgeScoring: true` (default `false`) to have the omp judge model score each routed answer, which gives the learner an automatic quality signal. After a routed turn ends, the router sends the judge the redacted prompt and the final answer (up to `judgeAnswerChars`, default 3000) and asks for one verdict:
+
+| Verdict | Logged reward | Effect |
+|---|---|---|
+| `insufficient` (wrong, incomplete, needed a stronger tier) | −`judgeWeight` (default 0.5) | bias moves from the routed tier to the tier above |
+| `overkill` (trivial task, a much simpler tier would do) | −`judgeWeight` | bias moves from the routed tier to the tier below |
+| `adequate` | +0.2·`judgeWeight` | lowers the routed tier's gate only; never moves bias |
+
+Verdicts never raise a gate, so judge noise can't push gates toward `maxGate`; only `/router bad`, manual overrides and retries do that. On the top tier `insufficient`, and on the bottom tier `overkill`, have no neighbour to shift to and are only counted in the stats.
+
+Details:
+- **Cost and privacy:** this adds one judge call per routed turn, in the background (it never delays the turn). The prompt and answer excerpts go to whichever judge you configured under `evaluator.omp.model`.
+- **Requirements:** it needs a usable omp judge. Without a usable judge, scoring is silently skipped and the error appears in `/router status`.
+- **Where it shows up:** outcomes are logged as `judge_insufficient`, `judge_overkill` and `judge_ok`, with the judge model as the note. `/router learn rebuild` replays them like any other signal.
+- **Short runs:** at shutdown the router waits up to 1.5 s for scoring already under way, so `omp -p` runs record it too. A scoring call that takes longer is dropped.
+- **Limitation:** the verdict is a model's opinion of the answer text only. It doesn't see tool results or test runs, so treat it as a noisy signal.
+
+A clean turn does not move bias or gates. It happens on every turn of whichever tier is used most, so letting it count would push routing toward that tier regardless of quality.
+
+Outcomes are logged next to decisions. `/router learn rebuild` replays them deterministically after you change any learning setting. `exploreRate` turns on epsilon-greedy routing to neighbor tiers; the default is off.
+
+## Backtesting
+
+- `/router backtest` replays the logged classifier outputs under the current config and learned parameters. It reports agreement, the tier distribution before and after, how many negative-outcome decisions would now route differently (likely fixes), and how many positive-outcome decisions would change (regression risk).
+- `--live` re-classifies logged excerpts. This needs `logging.promptExcerpts: true`, which is off by default because it stores redacted prompt text.
+- `--corpus` scores `corpus.jsonl` in the state dir. Each line is `{"prompt": "...", "expected": "complex"}`. The report includes accuracy and a confusion matrix.
+
+Reports are written to the state dir as markdown.
+
+## Privacy
+
+- Secrets (API keys, tokens, private keys, `password=` values) are redacted before any text is sent.
+- Request state is size-bounded, and responses are capped at 64 KiB.
+
+## Commands
+
+```
+/router                      status
+/router models               model pool ranking + tier assignments
+/router judges               omp judge models usable as the classifier
+/router on|off               toggle routing for this session
+/router reload               re-read config + learning state
+/router config show [path] | set <path> <json|value> | unset <path>
+/router test <prompt>        classify without switching
+/router log [n]              recent decisions with rewards
+/router good|bad [note]      rate the last routing decision
+/router learn [show|reset|rebuild]
+/router backtest [--live] [--corpus] [--limit N]
+```
+
+## Tests
+
+```
+BUN_BE_BUN=1 omp test/run.ts
+```
+
+The omp binary runs as Bun here. The tests cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, and the extension wiring against a mock host.
