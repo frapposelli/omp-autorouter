@@ -17,22 +17,52 @@ export interface Key {
 }
 
 const NAMED: Record<string, string> = {
-  "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x1b[Z": "backtab", "\x7f": "backspace", "\b": "backspace",
-  "\x03": "ctrl-c", "\x15": "ctrl-u", "\x1b[3~": "delete", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[1~": "home", "\x1b[7~": "home", "\x1b[4~": "end", "\x1b[8~": "end",
+  "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x7f": "backspace", "\b": "backspace", "\x03": "ctrl-c", "\x15": "ctrl-u",
 };
-const ARROWS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end" };
+const LETTER_KEYS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", Z: "backtab" };
+const TILDE_KEYS: Record<number, string> = { 1: "home", 3: "delete", 4: "end", 5: "pageup", 6: "pagedown", 7: "home", 8: "end" };
+const CODE_KEYS: Record<number, string> = { 27: "esc", 13: "enter", 9: "tab", 127: "backspace", 8: "backspace", 57414: "enter" };
 
 /** Split one terminal read into key tokens (fast typing and pastes arrive several keys at a time). */
 export function tokenize(data: string): string[] {
-  return data.match(/\x1b\[[0-9;?]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b|[\s\S]/gu) ?? [];
+  return data.match(/\x1b\[[0-9;:?<=>]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b|[\s\S]/gu) ?? [];
 }
 
-/** One token → a key. Modified arrows (`ESC[1;5A`) count as the plain arrow; unknown sequences are `other`. */
+const CTRL = 4;
+
+/**
+ * One token → a key. Understands plain bytes, legacy escape sequences, the kitty keyboard protocol
+ * (`ESC[27u`, `ESC[13;1:1u`, key-release events) and xterm modifyOtherKeys (`ESC[27;1;27~`), which is
+ * what terminals send once omp has enabled enhanced keyboard reporting. Modifiers other than Ctrl
+ * are ignored; release events and unknown sequences are `other`.
+ */
 export function parseKey(tok: string): Key {
   const named = NAMED[tok];
   if (named) return { name: named };
-  const csi = /^\x1b(?:\[(?:[0-9]+;)*[0-9]*|O)([A-Z])$/.exec(tok);
-  if (csi && ARROWS[csi[1]]) return { name: ARROWS[csi[1]] };
+  const m = /^\x1b(?:\[([0-9;:?<=>]*)([~A-Za-z])|O([A-Za-z]))$/.exec(tok);
+  if (m) {
+    const final = m[2] ?? m[3];
+    const params = (m[1] ?? "").split(";");
+    const [modField, eventField] = (params[1] ?? "").split(":");
+    const mods = modField ? Math.max(0, Number.parseInt(modField, 10) - 1) : 0;
+    if (eventField === "3") return { name: "other" };
+    const first = Number.parseInt((params[0] ?? "").split(":")[0], 10);
+    let code: number | undefined;
+    if (final === "u") code = first;
+    else if (final === "~" && first === 27) code = Number.parseInt(params[2] ?? "", 10);
+    else if (final === "~") return { name: TILDE_KEYS[first] ?? "other" };
+    else return { name: LETTER_KEYS[final] ?? "other" };
+    if (code === undefined || Number.isNaN(code)) return { name: "other" };
+    if (code === 9 && mods & 1) return { name: "backtab" };
+    const byCode = CODE_KEYS[code];
+    if (byCode) return { name: byCode };
+    if (mods & CTRL) return code === 99 ? { name: "ctrl-c" } : code === 117 ? { name: "ctrl-u" } : { name: "other" };
+    if (code >= 32 && code < 0x110000 && !(code >= 0xe000 && code <= 0xf8ff)) {
+      const ch = String.fromCodePoint(code);
+      return { name: "char", char: mods & 1 ? ch.toUpperCase() : ch };
+    }
+    return { name: "other" };
+  }
   if ([...tok].length === 1 && tok >= " " && tok !== "\x7f") return { name: "char", char: tok };
   return { name: "other" };
 }

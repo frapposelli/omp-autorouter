@@ -601,6 +601,60 @@ test("config navigation: tokenizer splits chunks; keys parse; modified arrows ar
   assert.equal(parseKey("x").char, "x");
   assert.equal(parseKey("\x1b[?9999z").name, "other");
 });
+test("config navigation: kitty-protocol and modifyOtherKeys encodings parse like the plain keys", () => {
+  const cases: Array<[string, string, string?]> = [
+    ["\x1b[27u", "esc"], ["\x1b[27;1u", "esc"], ["\x1b[27;1:1u", "esc"], ["\x1b[27;1:2u", "esc"], ["\x1b[27;1:3u", "other"], ["\x1b[27;1;27~", "esc"],
+    ["\x1b[13u", "enter"], ["\x1b[57414u", "enter"], ["\x1b[9u", "tab"], ["\x1b[9;2u", "backtab"], ["\x1b[127u", "backspace"],
+    ["\x1b[99;5u", "ctrl-c"], ["\x1b[117;5u", "ctrl-u"], ["\x1b[113u", "char", "q"], ["\x1b[97;2u", "char", "A"], ["\x1b[32u", "char", " "],
+    ["\x1b[1;1A", "up"], ["\x1b[1;1:1B", "down"], ["\x1b[1;1:3B", "other"], ["\x1b[1;5D", "left"], ["\x1b[3;1~", "delete"], ["\x1b[5;1:1~", "pageup"], ["\x1b[57358u", "other"],
+  ];
+  for (const [seq, name, char] of cases) {
+    const k = parseKey(seq);
+    assert.equal(k.name, name, `${JSON.stringify(seq)} → ${k.name}`);
+    if (char) assert.equal(k.char, char);
+  }
+  assert.deepEqual(tokenize("\x1b[27;1:1u\x1b[27;1:3u"), ["\x1b[27;1:1u", "\x1b[27;1:3u"]);
+});
+test("config UI: Esc backs out level by level, in every keyboard encoding", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
+  const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
+  const encodings: Record<string, { esc: string; enter: string }> = {
+    legacy: { esc: "\x1b", enter: "\r" },
+    kitty: { esc: "\x1b[27u", enter: "\x1b[13u" },
+    kittyEvents: { esc: "\x1b[27;1:1u\x1b[27;1:3u", enter: "\x1b[13;1:1u\x1b[13;1:3u" },
+    modifyOtherKeys: { esc: "\x1b[27;1;27~", enter: "\x1b[27;1;13~" },
+  };
+  for (const [name, k] of Object.entries(encodings)) {
+    let closed = false;
+    const ui = new ConfigUi(
+      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), apply: () => undefined },
+      { fg: (_t: string, s: string) => s },
+      () => ({ columns: 100, rows: 30 }),
+      () => {},
+      () => {
+        closed = true;
+      },
+    );
+    const crumb = () => ui.render(100)[0];
+    assert.match(crumb(), /Router models/, name);
+    ui.handleInput(k.enter); // sections → items
+    assert.match(crumb(), /Router › simple/, name);
+    ui.handleInput(k.enter); // Model → picker
+    assert.match(crumb(), /simple › Model/, name);
+    ui.handleInput(k.esc);
+    assert.match(crumb(), /Router › simple/, `${name}: Esc leaves the picker`);
+    ui.handleInput("\x1b[B" + k.enter); // Criteria → editor
+    assert.match(crumb(), /simple › Criteria/, name);
+    ui.handleInput(k.esc);
+    assert.match(crumb(), /Router › simple/, `${name}: Esc leaves the editor`);
+    ui.handleInput(k.esc);
+    assert.match(crumb(), /Router models/, `${name}: Esc leaves the settings`);
+    assert.equal(closed, false, name);
+    ui.handleInput(k.esc);
+    assert.equal(closed, true, `${name}: Esc closes the section list`);
+  }
+});
 
 function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number): Env {
   return {
