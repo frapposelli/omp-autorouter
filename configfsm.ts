@@ -18,7 +18,7 @@ export interface Key {
 
 const NAMED: Record<string, string> = {
   "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x1b[Z": "backtab", "\x7f": "backspace", "\b": "backspace",
-  "\x03": "ctrl-c", "\x1b[3~": "delete", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[1~": "home", "\x1b[7~": "home", "\x1b[4~": "end", "\x1b[8~": "end",
+  "\x03": "ctrl-c", "\x15": "ctrl-u", "\x1b[3~": "delete", "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[1~": "home", "\x1b[7~": "home", "\x1b[4~": "end", "\x1b[8~": "end",
 };
 const ARROWS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end" };
 
@@ -37,7 +37,7 @@ export function parseKey(tok: string): Key {
   return { name: "other" };
 }
 
-export type Act = { type: "change"; change: UiChange } | { type: "openPicker" };
+export type Act = { type: "change"; change: UiChange } | { type: "openPicker" } | { type: "openEditor"; text: string };
 
 export interface ItemActs {
   enter?: Act;
@@ -46,10 +46,12 @@ export interface ItemActs {
 }
 
 export interface Nav {
-  focus: "sections" | "items" | "picker";
+  focus: "sections" | "items" | "picker" | "editor";
   section: number;
   item: number;
   picker: { query: string; cursor: number };
+  /** Single-line text being edited (tier criteria); `cursor` is a character offset. */
+  editor: { text: string; cursor: number };
 }
 
 export type Effect = { type: "close" } | { type: "change"; change: UiChange };
@@ -67,17 +69,20 @@ export interface Env {
   tierIndex(nav: Nav): number | undefined;
 }
 
-export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 } });
+export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0 } });
 
 const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 
 export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effect[] } {
-  const next: Nav = { ...nav, picker: { ...nav.picker } };
+  const next: Nav = { ...nav, picker: { ...nav.picker }, editor: { ...nav.editor } };
   const effects: Effect[] = [];
   const run = (act: Act | undefined): void => {
     if (!act) return;
     if (act.type === "change") effects.push({ type: "change", change: act.change });
-    else {
+    else if (act.type === "openEditor") {
+      next.focus = "editor";
+      next.editor = { text: act.text, cursor: [...act.text].length };
+    } else {
       next.focus = "picker";
       next.picker = { query: "", cursor: 0 };
     }
@@ -159,6 +164,55 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
       default:
     }
     next.item = clamp(next.item, Math.max(1, items.length));
+  } else if (nav.focus === "editor") {
+    const chars = [...nav.editor.text];
+    const e = next.editor;
+    const at = nav.editor.cursor;
+    switch (key.name) {
+      case "char":
+        e.text = [...chars.slice(0, at), key.char ?? "", ...chars.slice(at)].join("");
+        e.cursor = at + 1;
+        break;
+      case "backspace":
+        if (at > 0) {
+          e.text = [...chars.slice(0, at - 1), ...chars.slice(at)].join("");
+          e.cursor = at - 1;
+        }
+        break;
+      case "delete":
+        e.text = [...chars.slice(0, at), ...chars.slice(at + 1)].join("");
+        break;
+      case "left":
+        e.cursor = Math.max(0, at - 1);
+        break;
+      case "right":
+        e.cursor = Math.min(chars.length, at + 1);
+        break;
+      case "home":
+        e.cursor = 0;
+        break;
+      case "end":
+        e.cursor = chars.length;
+        break;
+      case "ctrl-u":
+        e.text = "";
+        e.cursor = 0;
+        break;
+      case "enter": {
+        const tier = env.tierIndex(nav);
+        const text = nav.editor.text.trim();
+        // An empty criteria is not a valid rubric; stay in the editor (⎋ still cancels).
+        if (text && tier !== undefined) {
+          effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { criteria: text } } });
+          next.focus = "items";
+        }
+        break;
+      }
+      case "esc":
+        next.focus = "items";
+        break;
+      default:
+    }
   } else {
     const specs = env.pickerSpecs(nav);
     const p = next.picker;
@@ -221,4 +275,4 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
 }
 
 /** Number of ⎋ presses that close the editor from this state. */
-export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" ? 3 : nav.focus === "items" ? 2 : 1);
+export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" ? 3 : nav.focus === "items" ? 2 : 1);

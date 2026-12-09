@@ -570,10 +570,10 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   assert.equal(parseKey("\x1b[B").name, "down");
   assert.equal(parseKey("x").char, "x");
   // tier 0, right pane, Thinking row (2nd), → cycles the level
-  press("\r", "\x1b[B", "\x1b[C");
+  press("\r", "\x1b[B", "\x1b[B", "\x1b[C");
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { thinking: "minimal" } });
   // Model row: Enter opens the picker; type to filter; Enter pins the highlighted model
-  press("\x1b[A", "\r", ..."local/q", "\r");
+  press("\x1b[A", "\x1b[A", "\r", ..."local/q", "\r");
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["local/qwen"] } });
   // Tab in the picker appends a fallback; Backspace on the Model row resets to the default chain
   press("\r", ..."local/q", "\t");
@@ -592,7 +592,7 @@ function lcg(seed: number): () => number {
   let x = seed >>> 0;
   return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 }
-const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00"];
+const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00", "\x15"];
 
 test("config navigation: tokenizer splits chunks; keys parse; modified arrows are arrows", () => {
   assert.deepEqual(tokenize("ab\x1b[B\r\x1b"), ["a", "b", "\x1b[B", "\r", "\x1b"]);
@@ -605,7 +605,7 @@ test("config navigation: tokenizer splits chunks; keys parse; modified arrows ar
 function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number): Env {
   return {
     sections: () => sections,
-    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 3 === 0 ? { enter: { type: "openPicker" as const } } : i % 3 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
+    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 4 === 0 ? { enter: { type: "openPicker" as const } } : i % 4 === 3 ? { enter: { type: "openEditor" as const, text: "hello" } } : i % 4 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
     pickerSpecs: (nav) => Array.from({ length: specCount(nav.picker.query) }, (_, i) => `p/m${i}`),
     chain: () => ["auto"],
     tierIndex: (nav) => (nav.section < 3 ? nav.section : undefined),
@@ -669,6 +669,29 @@ test("config navigation: Esc pops exactly one level; ← backs out when nothing 
   assert.deepEqual(deep.effects, [{ type: "close" }]);
 });
 
+test("config navigation: criteria editor edits in place, saves on Enter, cancels on Esc, refuses empty text", () => {
+  const env = stubEnv(4, [4], () => 1);
+  const press = (nav: Nav, name: string, char?: string) => reduce(nav, { name, char }, env);
+  let nav = initialNav();
+  nav = press(nav, "enter").nav;
+  nav = press(nav, "down").nav;
+  nav = press(nav, "down").nav;
+  nav = press(nav, "down").nav; // item 3 opens the editor with "hello"
+  nav = press(nav, "enter").nav;
+  assert.deepEqual([nav.focus, nav.editor], ["editor", { text: "hello", cursor: 5 }]);
+  nav = press(nav, "left").nav;
+  nav = press(nav, "backspace").nav; // hel|o
+  nav = press(nav, "char", "X").nav;
+  assert.deepEqual(nav.editor, { text: "helXo", cursor: 4 });
+  const saved = press(nav, "enter");
+  assert.deepEqual(saved.effects, [{ type: "change", change: { kind: "tier", index: 0, patch: { criteria: "helXo" } } }]);
+  assert.equal(saved.nav.focus, "items");
+  assert.deepEqual(press(press(nav, "ctrl-u").nav, "enter").effects, [], "empty text is not saved");
+  assert.equal(press(press(nav, "ctrl-u").nav, "enter").nav.focus, "editor");
+  const cancelled = press(nav, "esc");
+  assert.deepEqual([cancelled.effects, cancelled.nav.focus], [[], "items"]);
+  assert.equal(escapesToClose(nav), 3);
+});
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;

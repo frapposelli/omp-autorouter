@@ -19,7 +19,7 @@ export type UiChange =
   | { kind: "set"; path: string; value: unknown }
   | { kind: "unset"; path: string }
   /** Edit one tier in the user config (materialized from the effective tiers on first edit). */
-  | { kind: "tier"; index: number; patch: { model?: string[]; thinking?: ThinkingLevel; select?: Partial<TierConfig["select"]> } };
+  | { kind: "tier"; index: number; patch: { model?: string[]; thinking?: ThinkingLevel; criteria?: string; select?: Partial<TierConfig["select"]> } };
 
 export interface ConfigUiHost {
   cfg(): AutorouterConfig;
@@ -141,7 +141,7 @@ export class ConfigUi {
     const cfg = this.host.cfg();
     const t = cfg.tiers[index];
     const def = DEFAULT_CONFIG.tiers.find((d) => d.name === t.name);
-    const tierAct = (patch: { model?: string[]; thinking?: ThinkingLevel; select?: Partial<TierConfig["select"]> }): Act => change({ kind: "tier", index, patch });
+    const tierAct = (patch: { model?: string[]; thinking?: ThinkingLevel; criteria?: string; select?: Partial<TierConfig["select"]> }): Act => change({ kind: "tier", index, patch });
     const sel = (p: Partial<TierConfig["select"]>): Act => tierAct({ select: p });
     const chain: Seg[] = t.model.flatMap((c, i) => [...(i ? [seg(" → ", "dim")] : []), seg(c, c === "auto" ? "accent" : undefined)]);
     const lvl = t.thinking;
@@ -153,6 +153,13 @@ export class ConfigUi {
         help: "⏎ pick a model (pin, or add a fallback). The chain is tried in order; `auto` picks by capability rank.",
         enter: { type: "openPicker" },
         reset: tierAct({ model: def?.model ?? ["auto"] }),
+      },
+      {
+        label: "Criteria",
+        value: [seg(t.criteria, "muted")],
+        help: "⏎ edit the rubric text the judge sees for this tier. It decides which prompts land here.",
+        enter: { type: "openEditor", text: t.criteria },
+        reset: def && tierAct({ criteria: def.criteria }),
       },
       {
         label: "Thinking",
@@ -381,6 +388,7 @@ export class ConfigUi {
 
   private rightRows(w: number, h: number): Row[] {
     if (this.nav.focus === "picker") return this.pickerRows(w, h);
+    if (this.nav.focus === "editor") return this.editorRows(w, h);
     const cfg = this.host.cfg();
     const s = this.current();
     const items = this.itemsFor(this.nav.section);
@@ -422,6 +430,25 @@ export class ConfigUi {
     return [seg(" resolves to ", "dim"), seg(modelKey(m), "accent"), seg(price(m) === 0 ? "  free" : `  $${price(m)}/Mtok`, price(m) === 0 ? "success" : "muted"), seg(`  ${fmtContext(m.contextWindow)} ctx  thinking ${thinking}`, "dim")];
   }
 
+  private editorRows(w: number, h: number): Row[] {
+    const index = this.nav.section;
+    const t = this.host.cfg().tiers[index];
+    const { text, cursor } = this.nav.editor;
+    const chars = [...text];
+    const width = Math.max(8, w - 3);
+    // Hard-wrap by characters, with the caret drawn as ▏ at its offset.
+    const shown = [...chars.slice(0, cursor), "▏", ...chars.slice(cursor)];
+    const rows: Row[] = [[seg(" Criteria for ", "dim"), seg(t.name, tierToken(index, this.host.cfg().tiers.length))], [seg(" the rubric the judge reads to decide if a prompt belongs to this tier", "dim")], []];
+    for (let i = 0; i < shown.length && rows.length < h - 2; i += width) {
+      const line = shown.slice(i, i + width).join("");
+      const [before, after] = line.split("▏");
+      rows.push(after === undefined ? [seg(` ${line}`)] : [seg(` ${before}`), seg("▏", "accent"), seg(after)]);
+    }
+    while (rows.length < h - 2) rows.push([]);
+    rows.push([seg(` ${chars.length} chars`, "dim"), seg(text.trim() ? "" : "  cannot be empty", "warning")]);
+    return rows;
+  }
+
   private pickerRows(_w: number, h: number): Row[] {
     const p = this.nav.picker;
     const index = this.nav.section;
@@ -440,7 +467,7 @@ export class ConfigUi {
   private breadcrumb(): string {
     const s = this.current();
     const name = s.kind === "tier" ? this.host.cfg().tiers[s.index]?.name ?? "tier" : (GROUPS.find((g) => g.section.kind === s.kind)?.label ?? s.kind);
-    const parts = this.nav.focus === "sections" ? ["Router models"] : this.nav.focus === "items" ? ["Router", name] : [name, "Model"];
+    const parts = this.nav.focus === "sections" ? ["Router models"] : this.nav.focus === "items" ? ["Router", name] : this.nav.focus === "editor" ? [name, "Criteria"] : [name, "Model"];
     return ` ${parts.join(" › ")} `;
   }
 
@@ -467,7 +494,9 @@ export class ConfigUi {
     }
     out.push([b(narrow ? `├${"─".repeat(W - 2)}┤` : `├${"─".repeat(lw)}┴${"─".repeat(rw)}┤`)]);
     const hints =
-      this.nav.focus === "picker"
+      this.nav.focus === "editor"
+        ? "type · ←/→ move · ⏎ save · ⌃U clear · ⎋ cancel"
+        : this.nav.focus === "picker"
         ? "type to search · ↑/↓ · ⏎ pin · Tab add/remove fallback · ⎋ back"
         : this.nav.focus === "items"
           ? "↑/↓ item · ←/→ adjust · ⏎ change · ⌫ reset · ⎋ back"

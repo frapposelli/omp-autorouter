@@ -560,6 +560,7 @@ export class Autorouter {
       const p = change.patch;
       if (p.model) t.model = p.model;
       if (p.thinking) t.thinking = p.thinking;
+      if (p.criteria) t.criteria = p.criteria;
       if (p.select) t.select = { ...t.select, ...p.select };
       user.tiers = tiers;
       scope = "tiers";
