@@ -582,7 +582,7 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto"] } });
   for (const w of [30, 64, 100]) for (const line of ui.render(w)) assert.ok([...line].length <= w, `ui row too wide at ${w}`);
   // Esc returns to the section list; the Policy group steps minConfidence
-  press("\x1b", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[C");
+  press("\x1b", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[C");
   assert.deepEqual(changes.at(-1), { kind: "set", path: "routing.minConfidence", value: 0.55 });
   press("\x1b", "\x1b");
   assert.ok(closed);
@@ -659,10 +659,11 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
 function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number): Env {
   return {
     sections: () => sections,
-    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 4 === 0 ? { enter: { type: "openPicker" as const } } : i % 4 === 3 ? { enter: { type: "openEditor" as const, text: "hello" } } : i % 4 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
+    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 4 === 0 ? { enter: { type: "openPicker" as const } } : i % 4 === 3 ? { enter: { type: "openEditor" as const, text: "hello", purpose: "criteria" as const } } : i % 4 === 2 ? { enter: { type: "openConfirm" as const } } : i % 4 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
     pickerSpecs: (nav) => Array.from({ length: specCount(nav.picker.query) }, (_, i) => `p/m${i}`),
     chain: () => ["auto"],
     tierIndex: (nav) => (nav.section < 3 ? nav.section : undefined),
+    checkText: (_p, text) => (text === "taken" ? "exists" : undefined),
   };
 }
 
@@ -732,11 +733,11 @@ test("config navigation: criteria editor edits in place, saves on Enter, cancels
   nav = press(nav, "down").nav;
   nav = press(nav, "down").nav; // item 3 opens the editor with "hello"
   nav = press(nav, "enter").nav;
-  assert.deepEqual([nav.focus, nav.editor], ["editor", { text: "hello", cursor: 5 }]);
+  assert.deepEqual([nav.focus, nav.editor], ["editor", { text: "hello", cursor: 5, purpose: "criteria" }]);
   nav = press(nav, "left").nav;
   nav = press(nav, "backspace").nav; // hel|o
   nav = press(nav, "char", "X").nav;
-  assert.deepEqual(nav.editor, { text: "helXo", cursor: 4 });
+  assert.deepEqual(nav.editor, { text: "helXo", cursor: 4, purpose: "criteria" });
   const saved = press(nav, "enter");
   assert.deepEqual(saved.effects, [{ type: "change", change: { kind: "tier", index: 0, patch: { criteria: "helXo" } } }]);
   assert.equal(saved.nav.focus, "items");
@@ -836,6 +837,119 @@ test("config mouse: reducer ignores out-of-range targets and unknown buttons", (
     assert.equal(r.nav.focus === "picker" || r.nav.focus === "editor", false);
   }
   assert.deepEqual(reduceMouse(nav, { button: "middle", target: { t: "section", index: 1 } }, env).nav, nav);
+});
+
+test("config navigation: rename/new-tier editors refuse bad names; delete asks first and Esc/n cancel", () => {
+  const env = stubEnv(4, [4], () => 1);
+  const press = (nav: Nav, name: string, char?: string) => reduce(nav, { name, char }, env);
+  const typeText = (nav: Nav, s: string) => [...s].reduce((n, ch) => press(n, "char", ch).nav, nav);
+  const base: Nav = { ...initialNav(), focus: "editor", editor: { text: "", cursor: 0, purpose: "rename" } };
+  assert.deepEqual(press(typeText(base, "taken"), "enter").effects, [], "taken name stays in the editor");
+  assert.equal(press(typeText(base, "taken"), "enter").nav.focus, "editor");
+  const ok = press(typeText(base, "mid"), "enter");
+  assert.deepEqual(ok.effects, [{ type: "change", change: { kind: "renameTier", index: 0, name: "mid" } }]);
+  const fresh = press(typeText({ ...base, section: 3, editor: { ...base.editor, purpose: "newTier" } }, "big"), "enter");
+  assert.deepEqual(fresh.effects, [{ type: "change", change: { kind: "addTier", name: "big" } }]);
+  const confirm: Nav = { ...initialNav(), focus: "confirm" };
+  assert.deepEqual(press(confirm, "enter").effects, [], "default choice is Cancel");
+  assert.equal(press(confirm, "enter").nav.focus, "items");
+  assert.deepEqual(press(confirm, "char", "y").effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
+  assert.deepEqual(press(press(confirm, "down").nav, "enter").effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
+  for (const k of [["esc"], ["char", "n"]] as const) assert.deepEqual([press(confirm, k[0], k[1]).effects, press(confirm, k[0], k[1]).nav.focus], [[], "items"]);
+  assert.equal(escapesToClose(confirm), 3);
+  assert.deepEqual(reduceMouse(confirm, { button: "left", target: { t: "entry", index: 1 } }, env).effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
+});
+test("tier operations: add, rename, move and delete rewrite the config and everything that names a tier", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { defaultTier: "standard", routeSubagents: { enabled: true, byRole: { task: "standard", plan: "x/y" }, byAgentName: { explore: "simple" } } } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const names = () => router.cfg.tiers.map((x) => x.name);
+  const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
+  router.learning = emptyLearning();
+  router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
+  router.saveLearning();
+
+  assert.deepEqual(router.applyChange({ kind: "addTier", name: "huge" }), []);
+  assert.deepEqual(names(), ["simple", "standard", "complex", "huge"]);
+  assert.equal(file().tiers.at(-1).name, "huge");
+  assert.match(router.applyChange({ kind: "addTier", name: "HUGE" })[0], /already exists/);
+  assert.match(router.applyChange({ kind: "addTier", name: "bad name" })[0], /start with a letter/);
+  assert.match(router.applyChange({ kind: "renameTier", index: 0, name: "standard" })[0], /already exists/);
+  assert.deepEqual(names(), ["simple", "standard", "complex", "huge"], "refusals change nothing");
+
+  assert.deepEqual(router.applyChange({ kind: "renameTier", index: 1, name: "medium" }), []);
+  assert.deepEqual(names(), ["simple", "medium", "complex", "huge"]);
+  assert.equal(router.cfg.routing.defaultTier, "medium");
+  assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "medium", plan: "x/y" });
+  assert.equal(router.learning.tiers.medium?.n, 4, "learned stats follow the rename");
+  assert.equal(router.learning.tiers.standard, undefined);
+
+  router.applyChange({ kind: "moveTier", index: 3, dir: -1 });
+  assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
+  assert.deepEqual(router.applyChange({ kind: "moveTier", index: 3, dir: 1 }), [], "moving past the end is a no-op");
+  assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
+
+  assert.deepEqual(router.applyChange({ kind: "deleteTier", index: 1 }), []);
+  assert.deepEqual(names(), ["simple", "huge", "complex"]);
+  assert.equal(router.cfg.routing.defaultTier, "huge", "default tier moves to the neighbour that took its place");
+  assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "huge", plan: "x/y" });
+  assert.equal(router.learning.tiers.medium, undefined);
+  router.applyChange({ kind: "deleteTier", index: 0 });
+  assert.match(router.applyChange({ kind: "deleteTier", index: 0 })[0], /at least 2 tiers/);
+  assert.equal(names().length, 2);
+});
+test("config UI: create, rename, reorder and delete a tier with keys and the mouse", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const names = () => router.cfg.tiers.map((x) => x.name);
+  const ui = new ConfigUi(
+    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), apply: (c) => router.applyChange(c)[0] },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => {},
+    () => {},
+  );
+  const crumb = () => ui.render(100)[0];
+  const type = (s: string) => ui.handleInput(s);
+  const downs = (n: number) => type("\x1b[B".repeat(n));
+  const clickText = (text: string) => {
+    const rows = ui.render(100);
+    const row = rows.findIndex((r, i) => i > 0 && r.includes(text));
+    assert.ok(row > 0, `no row "${text}"`);
+    ui.handleMouse({ row, col: rows[row].indexOf(text), button: "left", action: "press" });
+  };
+  downs(3); // the "New tier" section
+  type("\r");
+  assert.match(crumb(), /New tier/);
+  type("\r"); // Create → name editor
+  assert.match(crumb(), /New tier › Name/);
+  type("taken-name!\r"); // invalid character: refused, still editing
+  assert.match(crumb(), /New tier › Name/);
+  type("\x15fast\r");
+  assert.deepEqual(names(), ["simple", "standard", "complex", "fast"]);
+  assert.match(crumb(), /Router › fast/, "the cursor follows the new tier");
+  assert.ok(ui.render(100).some((r) => r.includes("❯ Criteria")), "lands on its Criteria row");
+  // Rename via the Name row
+  downs(6);
+  assert.ok(ui.render(100).some((r) => r.includes("❯ Name")));
+  type("\r\x15quick\r");
+  assert.deepEqual(names(), ["simple", "standard", "complex", "quick"]);
+  // Rank: ← moves it down one
+  downs(1);
+  type("\x1b[D");
+  assert.deepEqual(names(), ["simple", "standard", "quick", "complex"]);
+  assert.match(crumb(), /Router › quick/, "cursor stays on the moved tier");
+  // Delete: Enter on the Delete row asks; Esc cancels; confirming with a click deletes
+  downs(1);
+  type("\r");
+  assert.match(crumb(), /quick › Delete/);
+  type("\x1b");
+  assert.equal(names().length, 4);
+  type("\r");
+  clickText("   Delete tier");
+  assert.deepEqual(names(), ["simple", "standard", "complex"]);
+  assert.match(crumb(), /Router models/, "back on the section list after a delete");
 });
 
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {

@@ -67,7 +67,9 @@ export function parseKey(tok: string): Key {
   return { name: "other" };
 }
 
-export type Act = { type: "change"; change: UiChange } | { type: "openPicker" } | { type: "openEditor"; text: string };
+export type EditorPurpose = "criteria" | "rename" | "newTier";
+
+export type Act = { type: "change"; change: UiChange } | { type: "openPicker" } | { type: "openConfirm" } | { type: "openEditor"; text: string; purpose: EditorPurpose };
 
 export interface ItemActs {
   enter?: Act;
@@ -76,12 +78,12 @@ export interface ItemActs {
 }
 
 export interface Nav {
-  focus: "sections" | "items" | "picker" | "editor";
+  focus: "sections" | "items" | "picker" | "editor" | "confirm";
   section: number;
   item: number;
   picker: { query: string; cursor: number };
   /** Single-line text being edited (tier criteria); `cursor` is a character offset. */
-  editor: { text: string; cursor: number };
+  editor: { text: string; cursor: number; purpose: EditorPurpose };
 }
 
 export type Effect = { type: "close" } | { type: "change"; change: UiChange };
@@ -97,9 +99,11 @@ export interface Env {
   chain(nav: Nav): string[];
   /** Tier index when the current section is a tier. */
   tierIndex(nav: Nav): number | undefined;
+  /** Why this editor text is not acceptable, or undefined. */
+  checkText(purpose: EditorPurpose, text: string, tier: number | undefined): string | undefined;
 }
 
-export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0 } });
+export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0, purpose: "criteria" } });
 
 const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 
@@ -111,7 +115,10 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     if (act.type === "change") effects.push({ type: "change", change: act.change });
     else if (act.type === "openEditor") {
       next.focus = "editor";
-      next.editor = { text: act.text, cursor: [...act.text].length };
+      next.editor = { text: act.text, cursor: [...act.text].length, purpose: act.purpose };
+    } else if (act.type === "openConfirm") {
+      next.focus = "confirm";
+      next.picker = { query: "", cursor: 0 };
     } else {
       next.focus = "picker";
       next.picker = { query: "", cursor: 0 };
@@ -231,13 +238,44 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
       case "enter": {
         const tier = env.tierIndex(nav);
         const text = nav.editor.text.trim();
-        // An empty criteria is not a valid rubric; stay in the editor (⎋ still cancels).
-        if (text && tier !== undefined) {
-          effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { criteria: text } } });
-          next.focus = "items";
-        }
+        const purpose = nav.editor.purpose;
+        // An invalid text (empty criteria, taken tier name) keeps the editor open; ⎋ still cancels.
+        if (!text || env.checkText(purpose, text, tier)) break;
+        if (purpose === "criteria" && tier !== undefined) effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { criteria: text } } });
+        else if (purpose === "rename" && tier !== undefined) effects.push({ type: "change", change: { kind: "renameTier", index: tier, name: text } });
+        else if (purpose === "newTier") effects.push({ type: "change", change: { kind: "addTier", name: text } });
+        else break;
+        next.focus = "items";
         break;
       }
+      case "esc":
+        next.focus = "items";
+        break;
+      default:
+    }
+  } else if (nav.focus === "confirm") {
+    // Two choices, Cancel (0, the default) and Delete (1): the picker cursor holds the selection.
+    const choose = (c: number) => {
+      const tier = env.tierIndex(nav);
+      if (c === 1 && tier !== undefined) effects.push({ type: "change", change: { kind: "deleteTier", index: tier } });
+      next.focus = c === 1 ? "sections" : "items";
+    };
+    switch (key.name) {
+      case "up":
+      case "left":
+        next.picker.cursor = 0;
+        break;
+      case "down":
+      case "right":
+        next.picker.cursor = 1;
+        break;
+      case "enter":
+        choose(nav.picker.cursor);
+        break;
+      case "char":
+        if (key.char === "y") choose(1);
+        else if (key.char === "n") choose(0);
+        break;
       case "esc":
         next.focus = "items";
         break;
@@ -305,7 +343,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
 }
 
 /** Number of ⎋ presses that close the editor from this state. */
-export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" ? 3 : nav.focus === "items" ? 2 : 1);
+export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" || nav.focus === "confirm" ? 3 : nav.focus === "items" ? 2 : 1);
 
 /** What a mouse report landed on, as laid out by the last render. */
 export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "back" };
@@ -326,7 +364,11 @@ export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, e
   if (target.t === "back") return nav.focus === "sections" ? none : reduce(nav, { name: "esc" }, env);
   if (target.t === "section") {
     if (ev.button !== "left" || target.index < 0 || target.index >= env.sections()) return none;
-    return { nav: { ...nav, focus: "items", section: target.index, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0 } }, effects: [] };
+    return { nav: { ...nav, focus: "items", section: target.index, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0, purpose: "criteria" } }, effects: [] };
+  }
+  if (target.t === "entry" && nav.focus === "confirm") {
+    if (ev.button !== "left" || target.index < 0 || target.index > 1) return none;
+    return reduce({ ...nav, picker: { query: "", cursor: target.index } }, { name: "enter" }, env);
   }
   if (target.t === "entry") {
     if (nav.focus !== "picker" || ev.button !== "left") return none;
@@ -334,7 +376,7 @@ export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, e
     if (target.index < 0 || target.index >= specs.length) return none;
     return reduce({ ...nav, picker: { ...nav.picker, cursor: target.index } }, { name: "enter" }, env);
   }
-  if (nav.focus === "picker" || nav.focus === "editor") return none;
+  if (nav.focus === "picker" || nav.focus === "editor" || nav.focus === "confirm") return none;
   const items = env.items(nav);
   const it = items[target.index];
   if (!it) return none;

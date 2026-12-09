@@ -19,6 +19,7 @@ import {
   readUserConfig,
   setPath,
   stateDir,
+  tierNameError,
   unsetPath,
   validateConfig,
   writeUserConfig,
@@ -554,6 +555,12 @@ export class Autorouter {
     } else if (change.kind === "unset") {
       unsetPath(user, change.path);
       scope = change.path;
+    } else if (change.kind !== "tier") {
+      const tiers = structuredClone(this.cfg.tiers);
+      const failure = this.tierStructure(change, tiers, user);
+      if (failure !== undefined) return failure ? [failure] : [];
+      user.tiers = tiers;
+      scope = "tiers";
     } else {
       const tiers = structuredClone(this.cfg.tiers);
       const t = tiers[change.index];
@@ -569,6 +576,64 @@ export class Autorouter {
     writeUserConfig(file, user);
     this.reload();
     return warnings.filter((w) => w.startsWith(scope.split(".")[0]));
+  }
+
+  /**
+   * Add, rename, delete or reorder tiers in `tiers` (a copy of the effective list), repointing what
+   * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns a
+   * refusal message, "" for a no-op, or undefined when `tiers`/`user` were edited.
+   */
+  private tierStructure(change: Exclude<UiChange, { kind: "set" | "unset" | "tier" }>, tiers: TierConfig[], user: Record<string, unknown>): string | undefined {
+    const names = tiers.map((t) => t.name);
+    const retarget = (from: string, to: string): void => {
+      if (this.cfg.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
+      const rs = this.cfg.routing.routeSubagents;
+      for (const key of ["byRole", "byAgentName"] as const) {
+        const map = rs[key];
+        if (Object.values(map).includes(from)) setPath(user, `routing.routeSubagents.${key}`, Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === from ? to : v])));
+      }
+    };
+    switch (change.kind) {
+      case "addTier": {
+        const bad = tierNameError(change.name, names);
+        if (bad) return bad;
+        const base = DEFAULT_CONFIG.tiers[0];
+        tiers.push({ name: change.name, model: ["auto"], select: { ...structuredClone(base.select), requireReasoning: false }, thinking: "medium", criteria: `Tier ${change.name}.` });
+        return undefined;
+      }
+      case "renameTier": {
+        const old = tiers[change.index]?.name;
+        if (old === undefined) return "no such tier";
+        const bad = tierNameError(change.name, names, change.index);
+        if (bad) return bad;
+        tiers[change.index].name = change.name;
+        retarget(old, change.name);
+        const st = this.learning.tiers[old];
+        if (st) {
+          this.learning.tiers[change.name] = st;
+          delete this.learning.tiers[old];
+          this.saveLearning();
+        }
+        return undefined;
+      }
+      case "deleteTier": {
+        if (tiers.length <= 2) return "the router needs at least 2 tiers";
+        const [gone] = tiers.splice(change.index, 1);
+        if (!gone) return "no such tier";
+        retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
+        if (this.learning.tiers[gone.name]) {
+          delete this.learning.tiers[gone.name];
+          this.saveLearning();
+        }
+        return undefined;
+      }
+      case "moveTier": {
+        const j = change.index + change.dir;
+        if (!tiers[change.index] || !tiers[j]) return "";
+        [tiers[change.index], tiers[j]] = [tiers[j], tiers[change.index]];
+        return undefined;
+      }
+    }
   }
 
   /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */

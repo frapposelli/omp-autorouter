@@ -483,3 +483,12 @@ export function unsetPath(obj: Record<string, unknown>, dotted: string): boolean
   delete (cur as Record<string, unknown>)[last];
   return true;
 }
+
+const TIER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,23}$/;
+
+/** Why `name` cannot be a tier name (the judge answers with it), or undefined when it is fine. */
+export function tierNameError(name: string, names: readonly string[], selfIndex?: number): string | undefined {
+  if (!TIER_NAME.test(name)) return "start with a letter; then letters, digits, - or _ (max 24)";
+  const clash = names.findIndex((n, i) => i !== selfIndex && n.toLowerCase() === name.toLowerCase());
+  return clash >= 0 ? `"${names[clash]}" already exists` : undefined;
+}

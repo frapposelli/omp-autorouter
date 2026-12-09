@@ -4,7 +4,7 @@
 // Pure module: the host (config persistence, model catalog, judge list) and theme are injected.
 
 import type { AutorouterConfig, TierConfig } from "./config.ts";
-import { DEFAULT_CONFIG } from "./config.ts";
+import { DEFAULT_CONFIG, tierNameError } from "./config.ts";
 import type { Act, Effect, Env, ItemActs, Nav, Target } from "./configfsm.ts";
 import { initialNav, parseKey, reduce, reduceMouse, tokenize } from "./configfsm.ts";
 import type { CatalogModel, ModelFacade } from "./models.ts";
@@ -18,6 +18,11 @@ import type { ThinkingLevel } from "./types.ts";
 export type UiChange =
   | { kind: "set"; path: string; value: unknown }
   | { kind: "unset"; path: string }
+  | { kind: "addTier"; name: string }
+  | { kind: "renameTier"; index: number; name: string }
+  | { kind: "deleteTier"; index: number }
+  /** Swap a tier with its neighbour: dir 1 = more capable (later), -1 = less capable. */
+  | { kind: "moveTier"; index: number; dir: -1 | 1 }
   /** Edit one tier in the user config (materialized from the effective tiers on first edit). */
   | { kind: "tier"; index: number; patch: { model?: string[]; thinking?: ThinkingLevel; criteria?: string; select?: Partial<TierConfig["select"]> } };
 
@@ -53,7 +58,7 @@ const unsetAct = (path: string): Act => change({ kind: "unset", path });
 /** Per-row click targets of a pane, indexed by row inside the pane. */
 type Hits = Array<Target | undefined>;
 
-type Section = { kind: "tier"; index: number } | { kind: "pool" } | { kind: "judge" } | { kind: "policy" } | { kind: "learning" };
+type Section = { kind: "tier"; index: number } | { kind: "add" } | { kind: "pool" } | { kind: "judge" } | { kind: "policy" } | { kind: "learning" };
 
 const GROUPS: Array<{ section: Section; label: string; glyph: string }> = [
   { section: { kind: "pool" }, label: "Model pool", glyph: "⬢" },
@@ -99,6 +104,7 @@ export class ConfigUi {
     pickerSpecs: (nav) => this.pickerEntries(nav).map((e) => e.spec),
     chain: (nav) => this.host.cfg().tiers[nav.section]?.model ?? [],
     tierIndex: (nav) => (this.sections()[nav.section]?.kind === "tier" ? nav.section : undefined),
+    checkText: (purpose, text, tier) => (purpose === "criteria" ? undefined : tierNameError(text, this.host.cfg().tiers.map((t) => t.name), purpose === "rename" ? tier : undefined)),
   };
 
   constructor(
@@ -112,7 +118,7 @@ export class ConfigUi {
   // ── structure ─────────────────────────────────────────────────────────────
 
   private sections(): Section[] {
-    return [...this.host.cfg().tiers.map((_, index): Section => ({ kind: "tier", index })), ...GROUPS.map((g) => g.section)];
+    return [...this.host.cfg().tiers.map((_, index): Section => ({ kind: "tier", index })), { kind: "add" }, ...GROUPS.map((g) => g.section)];
   }
 
   private current(): Section {
@@ -121,9 +127,23 @@ export class ConfigUi {
   }
 
   private commit(c: UiChange): void {
+    const before = this.host.cfg().tiers.length;
     const warn = this.host.apply(c);
+    if (!warn) this.followTierChange(c, before);
     this.changes++;
     this.message = warn ? { text: warn, tone: "warning" } : undefined;
+  }
+
+  /** Keep the cursor on the tier an edit created, moved or removed. */
+  private followTierChange(c: UiChange, before: number): void {
+    const n = this.host.cfg().tiers.length;
+    if (c.kind === "addTier" && n > before) {
+      this.nav = { ...this.nav, section: n - 1, focus: "items", item: 1 };
+    } else if (c.kind === "moveTier") {
+      this.nav = { ...this.nav, section: Math.max(0, Math.min(n - 1, c.index + c.dir)) };
+    } else if (c.kind === "deleteTier") {
+      this.nav = { ...this.nav, section: Math.max(0, Math.min(n - 1, this.nav.section)), focus: "sections", item: 0 };
+    }
   }
 
   private toggle(label: string, path: string, get: () => boolean, help?: string): Item {
@@ -163,7 +183,7 @@ export class ConfigUi {
         label: "Criteria",
         value: [seg(t.criteria, "muted")],
         help: "⏎ edit the rubric text the judge sees for this tier. It decides which prompts land here.",
-        enter: { type: "openEditor", text: t.criteria },
+        enter: { type: "openEditor", text: t.criteria, purpose: "criteria" },
         reset: def && tierAct({ criteria: def.criteria }),
       },
       {
@@ -204,6 +224,21 @@ export class ConfigUi {
         adjust: () => sel({ requireReasoning: !t.select.requireReasoning }),
         reset: sel({ requireReasoning: false }),
       },
+      {
+        label: "Name",
+        value: [seg(t.name, tierToken(index, cfg.tiers.length))],
+        help: "⏎ rename this tier. The default tier and subagent mappings follow; learned stats move with it.",
+        enter: { type: "openEditor", text: t.name, purpose: "rename" },
+      },
+      {
+        label: "Rank",
+        value: [seg(`${index + 1} of ${cfg.tiers.length}`, "accent"), seg(index === 0 ? "  least capable" : index === cfg.tiers.length - 1 ? "  most capable" : "", "dim")],
+        help: "←/→ move the tier down or up. Order is capability: the judge and `escalate` rely on it.",
+        adjust: (d) => change({ kind: "moveTier", index, dir: d }),
+      },
+      cfg.tiers.length > 2
+        ? { label: "Delete", value: [seg("delete this tier…", "error")], help: "⏎ delete the tier after confirming.", enter: { type: "openConfirm" } }
+        : { label: "Delete", value: [seg("needs at least 2 tiers", "dim")], help: "The router needs at least two tiers to choose between." },
     ];
   }
 
@@ -291,6 +326,8 @@ export class ConfigUi {
     switch (s.kind) {
       case "tier":
         return this.tierItems(s.index);
+      case "add":
+        return [{ label: "Create", value: [seg("name a new tier…", "accent")], help: "⏎ name the tier. It starts as `auto` with a placeholder criteria; edit its criteria next.", enter: { type: "openEditor", text: "", purpose: "newTier" } }];
       case "pool":
         return this.poolItems();
       case "judge":
@@ -372,13 +409,15 @@ export class ConfigUi {
     sections.forEach((s, i) => {
       const sel = i === this.nav.section;
       const cursor = sel ? seg(this.nav.focus === "sections" ? " ❯ " : " › ", "accent") : seg("   ");
-      if (i === cfg.tiers.length) rows.push([seg(` ${"─".repeat(Math.max(0, w - 2))}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
+      if (i === cfg.tiers.length + 1) rows.push([seg(` ${"─".repeat(Math.max(0, w - 2))}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
       hit[rows.length] = { t: "section", index: i };
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
         const tone = tierToken(s.index, cfg.tiers.length);
         const m = resolveTier(t, s.index, cfg, facade, pool).model;
         rows.push([cursor, seg("◈ ", tone), seg(t.name, sel ? tone : undefined), seg(m ? "" : "  ✗", "error")]);
+      } else if (s.kind === "add") {
+        rows.push([cursor, seg("+ ", "success"), seg("New tier", sel ? "success" : "muted")]);
       } else {
         const g = GROUPS.find((x) => x.section.kind === s.kind);
         rows.push([cursor, seg(`${g?.glyph ?? "•"} `, "accent"), seg(g?.label ?? s.kind, sel ? "accent" : undefined)]);
@@ -390,6 +429,7 @@ export class ConfigUi {
   private rightRows(w: number, h: number, hit: Hits): Row[] {
     if (this.nav.focus === "picker") return this.pickerRows(w, h, hit);
     if (this.nav.focus === "editor") return this.editorRows(w, h);
+    if (this.nav.focus === "confirm") return this.confirmRows(h, hit);
     const cfg = this.host.cfg();
     const s = this.current();
     const items = this.itemsFor(this.nav.section);
@@ -399,6 +439,8 @@ export class ConfigUi {
       const t = cfg.tiers[s.index];
       rows.push([seg(` ◈ ${t.name}`, tierToken(s.index, cfg.tiers.length)), seg("  tier", "dim")], [seg(` ${t.criteria}`, "dim")]);
       rows.push(this.previewRow(t, s.index));
+    } else if (s.kind === "add") {
+      rows.push([seg(" + New tier", "success")], [seg(" Tiers are ordered by capability; the new one is added as the most capable.", "dim")]);
     } else {
       const g = GROUPS.find((x) => x.section.kind === s.kind);
       rows.push([seg(` ${g?.glyph ?? ""} ${g?.label ?? ""}`, "accent")]);
@@ -434,20 +476,42 @@ export class ConfigUi {
 
   private editorRows(w: number, h: number): Row[] {
     const index = this.nav.section;
-    const t = this.host.cfg().tiers[index];
-    const { text, cursor } = this.nav.editor;
+    const cfg = this.host.cfg();
+    const t = cfg.tiers[index];
+    const { text, cursor, purpose } = this.nav.editor;
     const chars = [...text];
     const width = Math.max(8, w - 3);
     // Hard-wrap by characters, with the caret drawn as ▏ at its offset.
     const shown = [...chars.slice(0, cursor), "▏", ...chars.slice(cursor)];
-    const rows: Row[] = [[seg(" Criteria for ", "dim"), seg(t.name, tierToken(index, this.host.cfg().tiers.length))], [seg(" the rubric the judge reads to decide if a prompt belongs to this tier", "dim")], []];
+    const head: Row[] =
+      purpose === "criteria"
+        ? [[seg(" Criteria for ", "dim"), seg(t.name, tierToken(index, cfg.tiers.length))], [seg(" the rubric the judge reads to decide if a prompt belongs to this tier", "dim")]]
+        : purpose === "rename"
+          ? [[seg(" Rename tier ", "dim"), seg(t.name, tierToken(index, cfg.tiers.length))], [seg(" the judge answers with this name: letters, digits, - and _", "dim")]]
+          : [[seg(" New tier", "success")], [seg(" name it: letters, digits, - and _", "dim")]];
+    const rows: Row[] = [...head, []];
     for (let i = 0; i < shown.length && rows.length < h - 2; i += width) {
       const line = shown.slice(i, i + width).join("");
       const [before, after] = line.split("▏");
       rows.push(after === undefined ? [seg(` ${line}`)] : [seg(` ${before}`), seg("▏", "accent"), seg(after)]);
     }
     while (rows.length < h - 2) rows.push([]);
-    rows.push([seg(` ${chars.length} chars`, "dim"), seg(text.trim() ? "" : "  cannot be empty", "warning")]);
+    const problem = !text.trim() ? "cannot be empty" : this.env.checkText(purpose, text.trim(), this.env.tierIndex(this.nav));
+    rows.push([seg(` ${chars.length} chars`, "dim"), seg(problem ? `  ${problem}` : "", "warning")]);
+    return rows;
+  }
+
+  private confirmRows(h: number, hit: Hits): Row[] {
+    const cfg = this.host.cfg();
+    const index = this.nav.section;
+    const t = cfg.tiers[index];
+    const cur = this.nav.picker.cursor;
+    const rows: Row[] = [[seg(" Delete tier ", "error"), seg(t?.name ?? "", tierToken(index, cfg.tiers.length)), seg("?", "error")], [seg(" Its learned bias and gate are dropped. The default tier and subagent mappings that use it move to a neighbour.", "dim")], []];
+    for (const [i, label, tone] of [[0, "Cancel", "accent"], [1, "Delete tier", "error"]] as const) {
+      hit[rows.length] = { t: "entry", index: i };
+      rows.push([seg(cur === i ? " ❯ " : "   ", "accent"), seg(label, cur === i ? tone : "muted")]);
+    }
+    while (rows.length < h - 2) rows.push([]);
     return rows;
   }
 
@@ -471,8 +535,8 @@ export class ConfigUi {
   /** `Router models › Tiers › simple › Model`: where you are, so a way back is always visible. */
   private breadcrumb(): string {
     const s = this.current();
-    const name = s.kind === "tier" ? this.host.cfg().tiers[s.index]?.name ?? "tier" : (GROUPS.find((g) => g.section.kind === s.kind)?.label ?? s.kind);
-    const parts = this.nav.focus === "sections" ? ["Router models"] : this.nav.focus === "items" ? ["Router", name] : this.nav.focus === "editor" ? [name, "Criteria"] : [name, "Model"];
+    const name = s.kind === "tier" ? this.host.cfg().tiers[s.index]?.name ?? "tier" : s.kind === "add" ? "New tier" : (GROUPS.find((g) => g.section.kind === s.kind)?.label ?? s.kind);
+    const parts = this.nav.focus === "sections" ? ["Router models"] : this.nav.focus === "items" ? ["Router", name] : this.nav.focus === "editor" ? [name, { criteria: "Criteria", rename: "Rename", newTier: "Name" }[this.nav.editor.purpose]] : this.nav.focus === "confirm" ? [name, "Delete"] : [name, "Model"];
     return ` ${parts.join(" › ")} `;
   }
 
@@ -501,7 +565,9 @@ export class ConfigUi {
     }
     out.push([b(narrow ? `├${"─".repeat(W - 2)}┤` : `├${"─".repeat(lw)}┴${"─".repeat(rw)}┤`)]);
     const hints =
-      this.nav.focus === "editor"
+      this.nav.focus === "confirm"
+        ? "↑/↓ choose · ⏎ confirm · y delete · n/⎋ cancel"
+        : this.nav.focus === "editor"
         ? "type · ←/→ move · ⏎ save · ⌃U clear · ⎋ cancel"
         : this.nav.focus === "picker"
         ? "type to search · ↑/↓ · ⏎ pin · Tab add/remove fallback · ⎋ back"
