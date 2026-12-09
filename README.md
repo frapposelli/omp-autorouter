@@ -72,9 +72,11 @@ If no candidate fits, the current model is kept.
 
 | Where | Keys |
 |---|---|
-| Section list | `↑/↓` move, `⏎`/`→` edit, `⎋` close |
+| Section list | `↑/↓` move, `⏎`/`→` open, `⎋` or `q` close |
 | Settings | `↑/↓` item, `←/→` adjust, `⏎` change, `⌫` reset to default, `⎋` back |
 | Model picker (tier → Model) | type to search, `⏎` pin the model, `Tab` add or remove a fallback, `⎋` back |
+
+`⎋` always goes back exactly one level (picker → settings → section list → closed), so three presses close the editor from anywhere; `←` also backs out of a setting that has nothing to adjust, `⌫` backs out of an empty search, and `Ctrl+C` closes at once. The title bar shows where you are. Narrow terminals show one pane at a time. The navigation is a pure state machine (`configfsm.ts`) covered by seeded random key-sequence tests.
 
 Per tier you can pick the model chain (`auto`, `@role`, any authenticated model, ordered fallbacks), thinking level, `prefer`, max cost, min context and required reasoning. The settings groups cover the pool (latest only, clamp thinking, max cost, per-provider include/exclude), the judge (from the judges omp can use, plus timeout), routing policy and learning. The first edit of a tier writes all tiers to the file. Add or rename tiers by editing the file. Outside the TUI, and with `/router models list`, the command prints the ranked pool and the model each tier resolves to.
 

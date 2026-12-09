@@ -5,6 +5,8 @@
 
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import { DEFAULT_CONFIG } from "./config.ts";
+import type { Act, Env, ItemActs, Nav } from "./configfsm.ts";
+import { initialNav, parseKey, reduce, tokenize } from "./configfsm.ts";
 import type { CatalogModel, ModelFacade } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
 import type { Row, Seg } from "./report.ts";
@@ -38,29 +40,15 @@ const SAMPLES_LADDER = [1, 3, 5, 10, 20];
 const THINK_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "default"];
 const THINK_TOKEN: Record<string, string> = { off: "thinkingOff", minimal: "thinkingMinimal", low: "thinkingLow", medium: "thinkingMedium", high: "thinkingHigh", xhigh: "thinkingXhigh", max: "thinkingMax" };
 
-type Key = { name: string; char?: string };
-
-/** Raw terminal input → a key. Unknown sequences map to `other` (ignored). */
-export function parseKey(data: string): Key {
-  const named: Record<string, string> = {
-    "\x1b[A": "up", "\x1bOA": "up", "\x1b[B": "down", "\x1bOB": "down", "\x1b[C": "right", "\x1bOC": "right", "\x1b[D": "left", "\x1bOD": "left",
-    "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x1b[Z": "backtab", "\x7f": "backspace", "\b": "backspace", "\x1b[3~": "delete",
-    "\x1b[5~": "pageup", "\x1b[6~": "pagedown", "\x1b[H": "home", "\x1b[F": "end", "\x03": "ctrl-c",
-  };
-  if (named[data]) return { name: named[data] };
-  if ([...data].length === 1 && data >= " " && data !== "\x7f") return { name: "char", char: data };
-  return { name: "other" };
-}
-
-interface Item {
+interface Item extends ItemActs {
   label: string;
   value: Seg[];
   help?: string;
-  /** Enter: open a sub-view, or toggle. */
-  enter?: () => void;
-  adjust?: (dir: -1 | 1) => void;
-  reset?: () => void;
 }
+
+const change = (c: UiChange): Act => ({ type: "change", change: c });
+const setAct = (path: string, value: unknown): Act => change({ kind: "set", path, value });
+const unsetAct = (path: string): Act => change({ kind: "unset", path });
 
 type Section = { kind: "tier"; index: number } | { kind: "pool" } | { kind: "judge" } | { kind: "policy" } | { kind: "learning" };
 
@@ -91,22 +79,22 @@ function cycle<T>(list: readonly T[], cur: T, dir: -1 | 1): T {
 
 const onOff = (b: boolean): Seg => seg(b ? "● on" : "○ off", b ? "success" : "dim");
 
-interface Picker {
-  tierIndex: number;
-  query: string;
-  cursor: number;
-}
-
 export class ConfigUi {
-  private left = 0;
-  private right = 0;
-  private focus: "left" | "right" | "picker" = "left";
-  private picker: Picker | undefined;
+  private nav: Nav = initialNav();
   private judges: Array<{ id: string; api?: string }> | undefined;
   private judgesError: string | undefined;
   private judgesLoading = false;
   private message: { text: string; tone: string } | undefined;
   changes = 0;
+
+  /** What the screen offers right now: the only thing the navigation reducer sees. */
+  private readonly env: Env = {
+    sections: () => this.sections().length,
+    items: (nav) => this.itemsFor(nav.section),
+    pickerSpecs: (nav) => this.pickerEntries(nav).map((e) => e.spec),
+    chain: (nav) => this.host.cfg().tiers[nav.section]?.model ?? [],
+    tierIndex: (nav) => (this.sections()[nav.section]?.kind === "tier" ? nav.section : undefined),
+  };
 
   constructor(
     private readonly host: ConfigUiHost,
@@ -124,30 +112,27 @@ export class ConfigUi {
 
   private current(): Section {
     const s = this.sections();
-    return s[Math.min(this.left, s.length - 1)];
+    return s[Math.min(this.nav.section, s.length - 1)];
   }
 
-  private commit(change: UiChange): void {
-    const warn = this.host.apply(change);
+  private commit(c: UiChange): void {
+    const warn = this.host.apply(c);
     this.changes++;
     this.message = warn ? { text: warn, tone: "warning" } : undefined;
   }
 
-  private setPath(path: string, value: unknown): void {
-    this.commit({ kind: "set", path, value });
-  }
-
   private toggle(label: string, path: string, get: () => boolean, help?: string): Item {
-    return { label, value: [onOff(get())], help, enter: () => this.setPath(path, !get()), adjust: () => this.setPath(path, !get()), reset: () => this.commit({ kind: "unset", path }) };
+    const act = setAct(path, !get());
+    return { label, value: [onOff(get())], help, enter: act, adjust: () => act, reset: unsetAct(path) };
   }
 
   private ladder(label: string, path: string, list: readonly number[], get: () => number, fmt: (n: number) => string, help?: string): Item {
     const v = get();
-    return { label, value: [seg(fmt(v), v ? "accent" : "dim")], help, adjust: (d) => this.setPath(path, step(list, get(), d)), reset: () => this.commit({ kind: "unset", path }) };
+    return { label, value: [seg(fmt(v), v ? "accent" : "dim")], help, adjust: (d) => setAct(path, step(list, get(), d)), reset: unsetAct(path) };
   }
 
   private choice<T extends string>(label: string, path: string, options: readonly T[], get: () => T, help?: string): Item {
-    return { label, value: [seg(get(), "accent")], help, enter: () => this.setPath(path, cycle(options, get(), 1)), adjust: (d) => this.setPath(path, cycle(options, get(), d)), reset: () => this.commit({ kind: "unset", path }) };
+    return { label, value: [seg(get(), "accent")], help, enter: setAct(path, cycle(options, get(), 1)), adjust: (d) => setAct(path, cycle(options, get(), d)), reset: unsetAct(path) };
   }
 
   // ── items per section ─────────────────────────────────────────────────────
@@ -156,57 +141,56 @@ export class ConfigUi {
     const cfg = this.host.cfg();
     const t = cfg.tiers[index];
     const def = DEFAULT_CONFIG.tiers.find((d) => d.name === t.name);
-    const patchSel = (p: Partial<TierConfig["select"]>) => this.commit({ kind: "tier", index, patch: { select: p } });
+    const tierAct = (patch: { model?: string[]; thinking?: ThinkingLevel; select?: Partial<TierConfig["select"]> }): Act => change({ kind: "tier", index, patch });
+    const sel = (p: Partial<TierConfig["select"]>): Act => tierAct({ select: p });
     const chain: Seg[] = t.model.flatMap((c, i) => [...(i ? [seg(" → ", "dim")] : []), seg(c, c === "auto" ? "accent" : undefined)]);
     const lvl = t.thinking;
+    const prefers = ["position", "cheapest", "best"] as const;
     return [
       {
         label: "Model",
         value: chain,
-        help: "Enter: pick a model (pin, or add a fallback). The chain is tried in order; `auto` picks by capability rank.",
-        enter: () => {
-          this.picker = { tierIndex: index, query: "", cursor: 0 };
-          this.focus = "picker";
-        },
-        reset: () => this.commit({ kind: "tier", index, patch: { model: def?.model ?? ["auto"] } }),
+        help: "⏎ pick a model (pin, or add a fallback). The chain is tried in order; `auto` picks by capability rank.",
+        enter: { type: "openPicker" },
+        reset: tierAct({ model: def?.model ?? ["auto"] }),
       },
       {
         label: "Thinking",
         value: [seg(lvl, THINK_TOKEN[lvl] ?? "muted")],
         help: "Thinking level applied after switching; clamped to what the model supports.",
-        enter: () => this.commit({ kind: "tier", index, patch: { thinking: cycle(THINK_LEVELS, lvl, 1) } }),
-        adjust: (d) => this.commit({ kind: "tier", index, patch: { thinking: cycle(THINK_LEVELS, lvl, d) } }),
-        reset: () => def && this.commit({ kind: "tier", index, patch: { thinking: def.thinking } }),
+        enter: tierAct({ thinking: cycle(THINK_LEVELS, lvl, 1) }),
+        adjust: (d) => tierAct({ thinking: cycle(THINK_LEVELS, lvl, d) }),
+        reset: def && tierAct({ thinking: def.thinking }),
       },
       {
         label: "Prefer",
         value: [seg(t.select.prefer, "accent")],
         help: "For `auto`: position = spread tiers across the ranking, cheapest, or best of the filtered pool.",
-        enter: () => patchSel({ prefer: cycle(["position", "cheapest", "best"] as const, t.select.prefer, 1) }),
-        adjust: (d) => patchSel({ prefer: cycle(["position", "cheapest", "best"] as const, t.select.prefer, d) }),
-        reset: () => patchSel({ prefer: "position" }),
+        enter: sel({ prefer: cycle(prefers, t.select.prefer, 1) }),
+        adjust: (d) => sel({ prefer: cycle(prefers, t.select.prefer, d) }),
+        reset: sel({ prefer: "position" }),
       },
       {
         label: "Max cost",
         value: [seg(t.select.maxCost ? `$${t.select.maxCost}/Mtok` : "no cap", t.select.maxCost ? "warning" : "dim")],
         help: "Ceiling on input+output USD per 1M tokens for this tier's `auto` pick.",
-        adjust: (d) => patchSel({ maxCost: step(COST_LADDER, t.select.maxCost, d) }),
-        reset: () => patchSel({ maxCost: 0 }),
+        adjust: (d) => sel({ maxCost: step(COST_LADDER, t.select.maxCost, d) }),
+        reset: sel({ maxCost: 0 }),
       },
       {
         label: "Min context",
         value: [seg(t.select.minContext ? fmtContext(t.select.minContext) : "any", t.select.minContext ? "accent" : "dim")],
         help: "Smallest context window the `auto` pick may use.",
-        adjust: (d) => patchSel({ minContext: step(CTX_LADDER, t.select.minContext, d) }),
-        reset: () => patchSel({ minContext: 0 }),
+        adjust: (d) => sel({ minContext: step(CTX_LADDER, t.select.minContext, d) }),
+        reset: sel({ minContext: 0 }),
       },
       {
         label: "Reasoning",
         value: [seg(t.select.requireReasoning ? "required" : "any model", t.select.requireReasoning ? "accent" : "dim")],
         help: "Only consider models with reasoning support for `auto`.",
-        enter: () => patchSel({ requireReasoning: !t.select.requireReasoning }),
-        adjust: () => patchSel({ requireReasoning: !t.select.requireReasoning }),
-        reset: () => patchSel({ requireReasoning: false }),
+        enter: sel({ requireReasoning: !t.select.requireReasoning }),
+        adjust: () => sel({ requireReasoning: !t.select.requireReasoning }),
+        reset: sel({ requireReasoning: false }),
       },
     ];
   }
@@ -229,8 +213,8 @@ export class ConfigUi {
         label: `Provider ${p}`,
         value: [seg(off ? "○ excluded" : "● in pool", off ? "warning" : "success"), seg(`  ${n} model${n === 1 ? "" : "s"}`, "dim")],
         help: "Enter: include or exclude every model from this provider when `auto` picks.",
-        enter: () => this.setPath("models.exclude", next),
-        adjust: () => this.setPath("models.exclude", next),
+        enter: setAct("models.exclude", next),
+        adjust: () => setAct("models.exclude", next),
       });
     }
     return items;
@@ -244,7 +228,7 @@ export class ConfigUi {
         label: "@judge",
         value: [seg(sel.length === 1 && sel[0] === "@judge" ? "● selected" : "○", sel.length === 1 && sel[0] === "@judge" ? "success" : "dim"), seg("  omp's judge role and its fallbacks", "dim")],
         help: "Follow whatever omp's `judge` role is set to (/model → Roles).",
-        enter: () => this.commit({ kind: "unset", path: "evaluator.omp.model" }),
+        enter: unsetAct("evaluator.omp.model"),
       },
     ];
     if (this.judges === undefined) items.push({ label: this.judgesError ? "unavailable" : "loading…", value: [seg(this.judgesError ?? "asking omp for judge models", this.judgesError ? "error" : "dim")] });
@@ -254,7 +238,7 @@ export class ConfigUi {
         label: j.id,
         value: [seg(on ? "● selected" : "○", on ? "success" : "dim"), seg(j.api ? `  ${j.api}` : "", "dim")],
         help: "Enter: classify with this judge. Prepend it to the list in the config file for fallbacks.",
-        enter: () => this.setPath("evaluator.omp.model", [j.id]),
+        enter: setAct("evaluator.omp.model", [j.id]),
       });
     }
     items.push(this.ladder("Timeout", "evaluator.omp.timeoutMs", TIMEOUT_LADDER, () => e.timeoutMs, (n) => `${n}ms`, "Startup of the judge gateway counts against this."));
@@ -269,8 +253,8 @@ export class ConfigUi {
         label: "Confidence",
         value: [seg(`≥ ${r.minConfidence.toFixed(2)}`, "accent")],
         help: "Minimum judge confidence to route; below it the uncertainty policy applies.",
-        adjust: (d) => this.setPath("routing.minConfidence", Math.max(0, Math.min(1, Math.round((r.minConfidence + d * 0.05) * 100) / 100))),
-        reset: () => this.commit({ kind: "unset", path: "routing.minConfidence" }),
+        adjust: (d) => setAct("routing.minConfidence", Math.max(0, Math.min(1, Math.round((r.minConfidence + d * 0.05) * 100) / 100))),
+        reset: unsetAct("routing.minConfidence"),
       },
       this.choice("Uncertain", "routing.onUncertain", ["default", "keep", "escalate"] as const, () => r.onUncertain as "default" | "keep" | "escalate", "Below the confidence: use the default tier, keep the current model, or go one tier up."),
       this.choice("No judge", "routing.onUnavailable", ["keep", "default"] as const, () => r.onUnavailable as "keep" | "default", "When no judge answers: keep the current model or use the default tier."),
@@ -289,8 +273,9 @@ export class ConfigUi {
     ];
   }
 
-  private items(): Item[] {
-    const s = this.current();
+  private itemsFor(section: number): Item[] {
+    const all = this.sections();
+    const s = all[Math.min(section, all.length - 1)];
     switch (s.kind) {
       case "tier":
         return this.tierItems(s.index);
@@ -325,13 +310,11 @@ export class ConfigUi {
 
   // ── model picker ──────────────────────────────────────────────────────────
 
-  private pickerEntries(): Array<{ spec: string; row: Seg[]; text: string; model?: CatalogModel }> {
-    const p = this.picker;
-    if (!p) return [];
+  private pickerEntries(nav: Nav): Array<{ spec: string; row: Seg[]; text: string; model?: CatalogModel }> {
     const cfg = this.host.cfg();
     const facade = this.host.facade();
-    const chain = cfg.tiers[p.tierIndex].model;
-    const q = p.query.toLowerCase();
+    const chain = cfg.tiers[nav.section]?.model ?? [];
+    const q = nav.picker.query.toLowerCase();
     const out: Array<{ spec: string; row: Seg[]; text: string; model?: CatalogModel }> = [];
     const mark = (spec: string) => (chain.includes(spec) ? seg("● ", "success") : seg("  "));
     out.push({ spec: "auto", text: "auto by capability rank", row: [mark("auto"), seg("auto", "accent"), seg("  choose by capability rank, per the tier's filters", "dim")] });
@@ -354,125 +337,21 @@ export class ConfigUi {
     return q ? out.filter((e) => e.text.toLowerCase().includes(q)) : out;
   }
 
-  private pickerKey(k: Key): void {
-    const p = this.picker;
-    if (!p) return;
-    const entries = this.pickerEntries();
-    const chain = this.host.cfg().tiers[p.tierIndex].model;
-    const apply = (model: string[]) => this.commit({ kind: "tier", index: p.tierIndex, patch: { model } });
-    switch (k.name) {
-      case "esc":
-        this.picker = undefined;
-        this.focus = "right";
-        return;
-      case "up":
-        p.cursor = Math.max(0, p.cursor - 1);
-        return;
-      case "down":
-        p.cursor = Math.min(entries.length - 1, p.cursor + 1);
-        return;
-      case "pageup":
-        p.cursor = Math.max(0, p.cursor - 10);
-        return;
-      case "pagedown":
-        p.cursor = Math.min(entries.length - 1, p.cursor + 10);
-        return;
-      case "enter": {
-        const e = entries[p.cursor];
-        if (e) apply([e.spec]);
-        this.picker = undefined;
-        this.focus = "right";
-        return;
-      }
-      case "tab": {
-        const e = entries[p.cursor];
-        if (e && !chain.includes(e.spec)) apply([...chain, e.spec]);
-        else if (e && chain.length > 1) apply(chain.filter((c) => c !== e.spec));
-        return;
-      }
-      case "backspace":
-        p.query = p.query.slice(0, -1);
-        p.cursor = 0;
-        return;
-      case "char":
-        p.query += k.char ?? "";
-        p.cursor = 0;
-        return;
-      default:
-    }
-  }
-
   // ── input ─────────────────────────────────────────────────────────────────
 
+  /** One terminal read: possibly several keys. Every key goes through the pure reducer. */
   handleInput(data: string): void {
-    const k = parseKey(data);
-    if (k.name === "ctrl-c") return this.close();
-    this.message = this.focus === "picker" ? undefined : this.message;
-    if (this.focus === "picker") this.pickerKey(k);
-    else if (this.focus === "left") this.leftKey(k);
-    else this.rightKey(k);
+    for (const tok of tokenize(data)) {
+      const k = parseKey(tok);
+      if (this.nav.focus !== "picker") this.message = undefined;
+      const { nav, effects } = reduce(this.nav, k, this.env);
+      this.nav = nav;
+      for (const e of effects) {
+        if (e.type === "close") return this.close();
+        this.commit(e.change);
+      }
+    }
     this.requestRender();
-  }
-
-  private leftKey(k: Key): void {
-    const n = this.sections().length;
-    switch (k.name) {
-      case "up":
-        this.left = (this.left - 1 + n) % n;
-        this.right = 0;
-        return;
-      case "down":
-        this.left = (this.left + 1) % n;
-        this.right = 0;
-        return;
-      case "enter":
-      case "right":
-      case "tab":
-        this.focus = "right";
-        return;
-      case "esc":
-        return this.close();
-      case "char":
-        if (k.char === "q") this.close();
-        return;
-      default:
-    }
-  }
-
-  private rightKey(k: Key): void {
-    const items = this.items();
-    this.right = Math.min(this.right, Math.max(0, items.length - 1));
-    const it = items[this.right];
-    switch (k.name) {
-      case "up":
-        this.right = Math.max(0, this.right - 1);
-        return;
-      case "down":
-        this.right = Math.min(items.length - 1, this.right + 1);
-        return;
-      case "enter":
-        it?.enter?.();
-        return;
-      case "char":
-        if (k.char === " ") (it?.enter ?? it?.adjust?.bind(null, 1))?.call(null);
-        return;
-      case "left":
-        if (it?.adjust) it.adjust(-1);
-        else this.focus = "left";
-        return;
-      case "right":
-        it?.adjust?.(1);
-        return;
-      case "backspace":
-      case "delete":
-        it?.reset?.();
-        return;
-      case "tab":
-      case "esc":
-        this.focus = "left";
-        return;
-      default:
-    }
   }
 
   // ── rendering ─────────────────────────────────────────────────────────────
@@ -484,8 +363,8 @@ export class ConfigUi {
     const rows: Row[] = [[seg(" ✦ ", "accent"), seg("Tiers", "muted")]];
     const sections = this.sections();
     sections.forEach((s, i) => {
-      const sel = i === this.left;
-      const cursor = sel ? seg(this.focus === "left" ? " ❯ " : " › ", "accent") : seg("   ");
+      const sel = i === this.nav.section;
+      const cursor = sel ? seg(this.nav.focus === "sections" ? " ❯ " : " › ", "accent") : seg("   ");
       if (i === cfg.tiers.length) rows.push([seg(` ${"─".repeat(w - 2)}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
@@ -501,11 +380,11 @@ export class ConfigUi {
   }
 
   private rightRows(w: number, h: number): Row[] {
-    if (this.focus === "picker" && this.picker) return this.pickerRows(w, h);
+    if (this.nav.focus === "picker") return this.pickerRows(w, h);
     const cfg = this.host.cfg();
     const s = this.current();
-    const items = this.items();
-    this.right = Math.min(this.right, Math.max(0, items.length - 1));
+    const items = this.itemsFor(this.nav.section);
+    const cur = Math.min(this.nav.item, Math.max(0, items.length - 1));
     const rows: Row[] = [];
     if (s.kind === "tier") {
       const t = cfg.tiers[s.index];
@@ -522,12 +401,12 @@ export class ConfigUi {
     rows.push([]);
     const labelW = Math.max(...items.map((i) => i.label.length), 8);
     const room = Math.max(3, h - rows.length - 3);
-    const start = Math.max(0, Math.min(this.right - Math.floor(room / 2), items.length - room));
+    const start = Math.max(0, Math.min(cur - Math.floor(room / 2), items.length - room));
     items.slice(start, start + room).forEach((it, i) => {
-      const sel = start + i === this.right;
-      rows.push([seg(sel ? (this.focus === "right" ? " ❯ " : " › ") : "   ", "accent"), seg(it.label.padEnd(labelW), sel ? "accent" : "muted"), seg("  "), ...it.value]);
+      const sel = start + i === cur;
+      rows.push([seg(sel ? (this.nav.focus === "items" ? " ❯ " : " › ") : "   ", "accent"), seg(it.label.padEnd(labelW), sel ? "accent" : "muted"), seg("  "), ...it.value]);
     });
-    const help = items[this.right]?.help;
+    const help = items[cur]?.help;
     while (rows.length < h - 2) rows.push([]);
     rows.push(help ? [seg(` ${help}`, "dim")] : []);
     if (this.message) rows.push([seg(` ! ${this.message.text}`, this.message.tone)]);
@@ -543,18 +422,26 @@ export class ConfigUi {
     return [seg(" resolves to ", "dim"), seg(modelKey(m), "accent"), seg(price(m) === 0 ? "  free" : `  $${price(m)}/Mtok`, price(m) === 0 ? "success" : "muted"), seg(`  ${fmtContext(m.contextWindow)} ctx  thinking ${thinking}`, "dim")];
   }
 
-  private pickerRows(w: number, h: number): Row[] {
-    const p = this.picker as Picker;
-    const t = this.host.cfg().tiers[p.tierIndex];
-    const entries = this.pickerEntries();
-    p.cursor = Math.min(p.cursor, Math.max(0, entries.length - 1));
-    const rows: Row[] = [[seg(` Model for `, "dim"), seg(t.name, tierToken(p.tierIndex, this.host.cfg().tiers.length)), seg(`   chain: ${t.model.join(" → ")}`, "dim")], [seg(" 🔍 ", "dim"), seg(p.query || "type to search", p.query ? undefined : "dim"), seg("▏", "accent")], []];
+  private pickerRows(_w: number, h: number): Row[] {
+    const p = this.nav.picker;
+    const index = this.nav.section;
+    const t = this.host.cfg().tiers[index];
+    const entries = this.pickerEntries(this.nav);
+    const cursor = Math.min(p.cursor, Math.max(0, entries.length - 1));
+    const rows: Row[] = [[seg(" Model for ", "dim"), seg(t.name, tierToken(index, this.host.cfg().tiers.length)), seg(`   chain: ${t.model.join(" → ")}`, "dim")], [seg(" 🔍 ", "dim"), seg(p.query || "type to search", p.query ? undefined : "dim"), seg("▏", "accent")], []];
     const room = Math.max(3, h - rows.length - 1);
-    const start = Math.max(0, Math.min(p.cursor - Math.floor(room / 2), entries.length - room));
-    entries.slice(start, start + room).forEach((e, i) => rows.push([seg(start + i === p.cursor ? " ❯ " : "   ", "accent"), ...e.row]));
-    if (!entries.length) rows.push([seg("   no models match", "dim")]);
-    void w;
+    const start = Math.max(0, Math.min(cursor - Math.floor(room / 2), entries.length - room));
+    entries.slice(start, start + room).forEach((e, i) => rows.push([seg(start + i === cursor ? " ❯ " : "   ", "accent"), ...e.row]));
+    if (!entries.length) rows.push([seg("   no models match; ⌫ edits the search, ⎋ goes back", "dim")]);
     return rows;
+  }
+
+  /** `Router models › Tiers › simple › Model`: where you are, so a way back is always visible. */
+  private breadcrumb(): string {
+    const s = this.current();
+    const name = s.kind === "tier" ? this.host.cfg().tiers[s.index]?.name ?? "tier" : (GROUPS.find((g) => g.section.kind === s.kind)?.label ?? s.kind);
+    const parts = this.nav.focus === "sections" ? ["Router models"] : this.nav.focus === "items" ? ["Router", name] : [name, "Model"];
+    return ` ${parts.join(" › ")} `;
   }
 
   render(width: number): string[] {
@@ -565,11 +452,14 @@ export class ConfigUi {
     const lw = narrow ? 0 : Math.min(24, Math.floor(W * 0.28));
     const rw = W - 2 - (narrow ? 0 : lw + 1);
     const body = H - 3;
+    // A narrow terminal shows one pane at a time: the section list, or the section's contents.
     const lrows = narrow ? [] : this.leftRows(lw);
-    const rrows = this.rightRows(rw, body);
+    const rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw) : this.rightRows(rw, body);
     const b = (t: string): Seg => seg(t, "dim");
     const out: Row[] = [];
-    const title = " Router models ";
+    const room = narrow ? W - 3 : lw - 1;
+    const crumb = this.breadcrumb();
+    const title = [...crumb].length > room ? `${[...crumb].slice(0, Math.max(0, room - 1)).join("")}…` : crumb;
     out.push(narrow ? [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, W - 3 - title.length)) + "╮")] : [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, lw - 1 - title.length)) + "┬" + "─".repeat(rw) + "╮")]);
     for (let i = 0; i < body; i++) {
       const r = fitRow(rrows[i] ?? [], rw);
@@ -577,11 +467,11 @@ export class ConfigUi {
     }
     out.push([b(narrow ? `├${"─".repeat(W - 2)}┤` : `├${"─".repeat(lw)}┴${"─".repeat(rw)}┤`)]);
     const hints =
-      this.focus === "picker"
+      this.nav.focus === "picker"
         ? "type to search · ↑/↓ · ⏎ pin · Tab add/remove fallback · ⎋ back"
-        : this.focus === "right"
+        : this.nav.focus === "items"
           ? "↑/↓ item · ←/→ adjust · ⏎ change · ⌫ reset · ⎋ back"
-          : "↑/↓ section · ⏎/→ edit · ⎋ close";
+          : "↑/↓ section · ⏎/→ open · ⎋ close";
     out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2), b("│")]);
     out.push([b(`╰${"─".repeat(W - 2)}╯`)]);
     return out.map((r) => paint(fitRow(r, W), this.theme));

@@ -23,7 +23,9 @@ import type { Weave } from "../statusbar.ts";
 import type { StatusView } from "../statusview.ts";
 import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
 import { plainRows, renderRows } from "../report.ts";
-import { ConfigUi, parseKey } from "../configui.ts";
+import { ConfigUi } from "../configui.ts";
+import type { Env, Nav } from "../configfsm.ts";
+import { escapesToClose, initialNav, parseKey, reduce, tokenize } from "../configfsm.ts";
 import type { UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
@@ -585,6 +587,114 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   press("\x1b", "\x1b");
   assert.ok(closed);
 });
+// A deterministic generator so any failing key sequence reproduces from its seed.
+function lcg(seed: number): () => number {
+  let x = seed >>> 0;
+  return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+}
+const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00"];
+
+test("config navigation: tokenizer splits chunks; keys parse; modified arrows are arrows", () => {
+  assert.deepEqual(tokenize("ab\x1b[B\r\x1b"), ["a", "b", "\x1b[B", "\r", "\x1b"]);
+  assert.equal(parseKey("\x1b[1;5A").name, "up");
+  assert.equal(parseKey("\x1bOD").name, "left");
+  assert.equal(parseKey("x").char, "x");
+  assert.equal(parseKey("\x1b[?9999z").name, "other");
+});
+
+function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number): Env {
+  return {
+    sections: () => sections,
+    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 3 === 0 ? { enter: { type: "openPicker" as const } } : i % 3 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
+    pickerSpecs: (nav) => Array.from({ length: specCount(nav.picker.query) }, (_, i) => `p/m${i}`),
+    chain: () => ["auto"],
+    tierIndex: (nav) => (nav.section < 3 ? nav.section : undefined),
+  };
+}
+
+test("config navigation: from any reachable state, at most three Esc presses close the editor", () => {
+  for (let seed = 1; seed <= 400; seed++) {
+    const rnd = lcg(seed);
+    const env = stubEnv(1 + Math.floor(rnd() * 7), [0, 1, 7, 3], (q) => (q.length > 2 ? 0 : 12));
+    let nav: Nav = initialNav();
+    const trace: string[] = [];
+    let closed = false;
+    for (let i = 0; i < 60 && !closed; i++) {
+      const key = ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)];
+      trace.push(JSON.stringify(key));
+      for (const tok of tokenize(key)) {
+        const r = reduce(nav, parseKey(tok), env);
+        nav = r.nav;
+        closed = closed || r.effects.some((e) => e.type === "close");
+        const items = env.items(nav).length;
+        assert.ok(nav.section >= 0 && nav.section < env.sections(), `section out of range (seed ${seed}: ${trace.join(" ")})`);
+        assert.ok(nav.item >= 0 && nav.item < Math.max(1, items), `item out of range (seed ${seed}: ${trace.join(" ")})`);
+        assert.ok(nav.picker.cursor >= 0 && nav.picker.cursor < Math.max(1, env.pickerSpecs(nav).length), `picker cursor out of range (seed ${seed}: ${trace.join(" ")})`);
+      }
+    }
+    if (closed) continue;
+    const budget = escapesToClose(nav);
+    assert.ok(budget <= 3);
+    let presses = 0;
+    while (!closed && presses < 3) {
+      closed = reduce(nav, { name: "esc" }, env).effects.some((e) => e.type === "close");
+      nav = reduce(nav, { name: "esc" }, env).nav;
+      presses++;
+    }
+    assert.ok(closed && presses === budget, `Esc did not close within ${budget} presses (seed ${seed}: ${trace.join(" ")})`);
+  }
+});
+
+test("config navigation: Esc pops exactly one level; ← backs out when nothing adjusts; Ctrl+C closes anywhere", () => {
+  const env = stubEnv(4, [3], () => 5);
+  const press = (nav: Nav, name: string, char?: string) => reduce(nav, { name, char }, env);
+  let nav = initialNav();
+  nav = press(nav, "enter").nav;
+  assert.equal(nav.focus, "items");
+  nav = press(nav, "enter").nav; // item 0 opens the picker
+  assert.equal(nav.focus, "picker");
+  nav = press(nav, "char", "z").nav;
+  assert.equal(nav.picker.query, "z");
+  nav = press(nav, "left").nav; // query not empty: ← does nothing, backspace edits
+  assert.equal(nav.focus, "picker");
+  nav = press(nav, "backspace").nav;
+  nav = press(nav, "backspace").nav; // empty query: ⌫ goes back
+  assert.equal(nav.focus, "items");
+  nav = press(nav, "down").nav;
+  nav = press(nav, "down").nav; // item 2 has no actions
+  nav = press(nav, "left").nav;
+  assert.equal(nav.focus, "sections");
+  assert.ok(press(nav, "esc").effects.some((e) => e.type === "close"));
+  const deep = reduce(reduce(reduce(initialNav(), { name: "enter" }, env).nav, { name: "enter" }, env).nav, { name: "ctrl-c" }, env);
+  assert.deepEqual(deep.effects, [{ type: "close" }]);
+});
+
+test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
+  const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
+  for (let seed = 1; seed <= 60; seed++) {
+    const rnd = lcg(seed * 7919);
+    let closed = false;
+    const ui = new ConfigUi(
+      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [{ id: "typesafe/jev-1" }], judgeStatus: () => ({}), apply: () => undefined },
+      { fg: (_t: string, s: string) => s },
+      () => ({ columns: 100, rows: 30 }),
+      () => {},
+      () => {
+        closed = true;
+      },
+    );
+    const width = [24, 50, 64, 100][seed % 4];
+    for (let i = 0; i < 80 && !closed; i++) {
+      ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
+      for (const line of ui.render(width)) assert.ok([...line].length <= width, `row too wide at ${width} (seed ${seed})`);
+    }
+    for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");
+    assert.ok(closed, `editor did not close (seed ${seed})`);
+  }
+});
+
 test("woven layout: status sits after model in the active preset, keeping its segments and options", () => {
   const presets = {
     default: { leftSegments: ["pi", "vim", "model", "mode", "path"], rightSegments: ["session_name"], segmentOptions: { model: { showThinkingLevel: true } } },
