@@ -17,7 +17,7 @@ export interface Key {
 }
 
 const NAMED: Record<string, string> = {
-  "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x7f": "backspace", "\b": "backspace", "\x03": "ctrl-c", "\x15": "ctrl-u",
+  "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x7f": "backspace", "\b": "backspace", "\x03": "ctrl-c", "\x15": "ctrl-u", "\x1a": "ctrl-z",
 };
 const LETTER_KEYS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", Z: "backtab" };
 const TILDE_KEYS: Record<number, string> = { 1: "home", 3: "delete", 4: "end", 5: "pageup", 6: "pagedown", 7: "home", 8: "end" };
@@ -56,7 +56,7 @@ export function parseKey(tok: string): Key {
     if (code === 9 && mods & 1) return { name: "backtab" };
     const byCode = CODE_KEYS[code];
     if (byCode) return { name: byCode };
-    if (mods & CTRL) return code === 99 ? { name: "ctrl-c" } : code === 117 ? { name: "ctrl-u" } : { name: "other" };
+    if (mods & CTRL) return code === 99 ? { name: "ctrl-c" } : code === 117 ? { name: "ctrl-u" } : code === 122 ? { name: "ctrl-z" } : { name: "other" };
     if (code >= 32 && code < 0x110000 && !(code >= 0xe000 && code <= 0xf8ff)) {
       const ch = String.fromCodePoint(code);
       return { name: "char", char: mods & 1 ? ch.toUpperCase() : ch };
@@ -86,7 +86,7 @@ export interface Nav {
   editor: { text: string; cursor: number; purpose: EditorPurpose };
 }
 
-export type Effect = { type: "close" } | { type: "change"; change: UiChange };
+export type Effect = { type: "close" } | { type: "undo" } | { type: "change"; change: UiChange };
 
 /** What the screen offers right now; the reducer never looks at anything else. */
 export interface Env {
@@ -125,6 +125,10 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     }
   };
   if (key.name === "ctrl-c") return { nav, effects: [{ type: "close" }] };
+  // Undo works everywhere (⌃Z), and as plain `u` where letters are not text input.
+  if (key.name === "ctrl-z" || (key.name === "char" && key.char === "u" && (nav.focus === "sections" || nav.focus === "items"))) {
+    return { nav: { ...nav, focus: nav.focus === "sections" ? "sections" : "items" }, effects: [{ type: "undo" }] };
+  }
 
   if (nav.focus === "sections") {
     switch (key.name) {
@@ -346,7 +350,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
 export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" || nav.focus === "confirm" ? 3 : nav.focus === "items" ? 2 : 1);
 
 /** What a mouse report landed on, as laid out by the last render. */
-export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "back" };
+export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "back" } | { t: "undo" };
 
 /**
  * A mouse press. Left click: open a section, change an item (toggle, cycle, open its picker/editor, or
@@ -361,6 +365,7 @@ export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, e
   }
   const target = ev.target;
   if (!target || (ev.button !== "left" && ev.button !== "right")) return none;
+  if (target.t === "undo") return ev.button === "left" ? { nav, effects: [{ type: "undo" }] } : none;
   if (target.t === "back") return nav.focus === "sections" ? none : reduce(nav, { name: "esc" }, env);
   if (target.t === "section") {
     if (ev.button !== "left" || target.index < 0 || target.index >= env.sections()) return none;

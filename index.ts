@@ -548,6 +548,7 @@ export class Autorouter {
   applyChange(change: UiChange): string[] {
     const file = configPath();
     const user = readUserConfig(file);
+    const snapshot = this.history && { label: describeChange(change, this.cfg.tiers.map((t) => t.name)), user: structuredClone(user), learning: structuredClone(this.learning) };
     let scope: string;
     if (change.kind === "set") {
       setPath(user, change.path, change.value);
@@ -574,8 +575,35 @@ export class Autorouter {
     }
     const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
     writeUserConfig(file, user);
+    if (snapshot) this.history?.push(snapshot);
     this.reload();
     return warnings.filter((w) => w.startsWith(scope.split(".")[0]));
+  }
+
+  /** Changes made while the editor is open, newest last; undefined outside the editor. */
+  private history: Array<{ label: string; user: Record<string, unknown>; learning: LearningState }> | undefined;
+
+  beginHistory(): void {
+    this.history = [];
+  }
+
+  endHistory(): void {
+    this.history = undefined;
+  }
+
+  undoDepth(): number {
+    return this.history?.length ?? 0;
+  }
+
+  /** Put back the config file and learned stats as they were before the latest editor change. */
+  undoChange(): string | undefined {
+    const snap = this.history?.pop();
+    if (!snap) return undefined;
+    writeUserConfig(configPath(), snap.user);
+    this.learning = snap.learning;
+    this.saveLearning();
+    this.reload();
+    return snap.label;
   }
 
   /**
@@ -646,8 +674,11 @@ export class Autorouter {
       judges: () => this.client.listJudges(),
       judgeStatus: () => ({ answeredBy: this.lastDecision?.evaluatorModel ?? undefined, error: this.lastClassifierError }),
       apply: (c) => this.applyChange(c)[0],
+      undo: () => this.undoChange(),
+      undoDepth: () => this.undoDepth(),
     };
     let changes = 0;
+    this.beginHistory();
     // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
     const nodes = await import("./configview.tsx").catch(() => undefined);
     await ctx.ui.custom<undefined>(
@@ -665,6 +696,7 @@ export class Autorouter {
       },
       { overlay: true, mouse: "click" },
     );
+    this.endHistory();
     this.updateStatus(ctx);
     return changes;
   }
@@ -893,6 +925,26 @@ function safeSessionId(ctx: ExtensionContext): string {
     return ctx.sessionManager.getSessionId() ?? "";
   } catch {
     return "";
+  }
+}
+
+/** Short human label of a config edit, for \"undid: …\" messages. */
+function describeChange(c: UiChange, tierNames: readonly string[]): string {
+  switch (c.kind) {
+    case "set":
+      return `${c.path} = ${JSON.stringify(c.value)}`;
+    case "unset":
+      return `reset ${c.path}`;
+    case "tier":
+      return `${tierNames[c.index] ?? "tier"}: ${Object.entries(c.patch).flatMap(([k, v]) => (k === "select" && v && typeof v === "object" ? Object.keys(v) : [k])).join(", ")}`;
+    case "addTier":
+      return `new tier ${c.name}`;
+    case "renameTier":
+      return `rename ${tierNames[c.index] ?? "tier"} → ${c.name}`;
+    case "deleteTier":
+      return `delete tier ${tierNames[c.index] ?? ""}`;
+    case "moveTier":
+      return `move ${tierNames[c.index] ?? "tier"} ${c.dir > 0 ? "up" : "down"}`;
   }
 }
 

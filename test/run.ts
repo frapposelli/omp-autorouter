@@ -553,7 +553,7 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
       facade: () => facade,
       currentKey: () => "local/qwen",
       judges: async () => [{ id: "typesafe/jev-1", api: "typesafe" }],
-      judgeStatus: () => ({}),
+      judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0,
       apply: (c) => {
         changes.push(c);
         return undefined;
@@ -592,7 +592,7 @@ function lcg(seed: number): () => number {
   let x = seed >>> 0;
   return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 }
-const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00", "\x15"];
+const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00", "\x15", "\x1a", "u", "\x1b[122;5u"];
 
 test("config navigation: tokenizer splits chunks; keys parse; modified arrows are arrows", () => {
   assert.deepEqual(tokenize("ab\x1b[B\r\x1b"), ["a", "b", "\x1b[B", "\r", "\x1b"]);
@@ -628,7 +628,7 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
   for (const [name, k] of Object.entries(encodings)) {
     let closed = false;
     const ui = new ConfigUi(
-      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), apply: () => undefined },
+      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: () => undefined },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
       () => {},
@@ -754,7 +754,7 @@ function mouseUi() {
   const changes: UiChange[] = [];
   const state = { closed: false, width: 100 };
   const ui = new ConfigUi(
-    { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), apply: (c) => (changes.push(c), undefined) },
+    { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: (c) => (changes.push(c), undefined) },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: state.width, rows: 40 }),
     () => {},
@@ -904,7 +904,7 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const names = () => router.cfg.tiers.map((x) => x.name);
   const ui = new ConfigUi(
-    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), apply: (c) => router.applyChange(c)[0] },
+    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: (c) => router.applyChange(c)[0] },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
     () => {},
@@ -952,6 +952,91 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
   assert.match(crumb(), /Router models/, "back on the section list after a delete");
 });
 
+test("undo: restores the config file, tier names, default tier and learned stats, newest change first", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { defaultTier: "standard", minConfidence: 0.6 } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
+  router.learning = emptyLearning();
+  router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
+  router.saveLearning();
+  assert.equal(router.undoChange(), undefined, "no history outside the editor");
+  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.9 });
+  assert.equal(router.undoDepth(), 0, "changes outside the editor are not recorded");
+  router.beginHistory();
+  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
+  router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
+  router.applyChange({ kind: "deleteTier", index: 0 });
+  assert.match(router.applyChange({ kind: "deleteTier", index: 0 })[0] ?? "", /at least 2/);
+  assert.equal(router.undoDepth(), 3, "refused changes are not recorded");
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["medium", "complex"]);
+  assert.equal(router.undoChange(), "delete tier simple");
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "medium", "complex"]);
+  assert.equal(router.undoChange(), "rename standard → medium");
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"]);
+  assert.equal(router.cfg.routing.defaultTier, "standard");
+  assert.equal(router.learning.tiers.standard?.n, 4, "learned stats are back under the old name");
+  assert.equal(router.learning.tiers.medium, undefined);
+  assert.equal(router.undoChange(), "routing.minConfidence = 0.7");
+  assert.equal(file().routing.minConfidence, 0.9);
+  assert.equal(router.undoChange(), undefined, "nothing left to undo");
+  router.endHistory();
+});
+test("config navigation: ⌃Z undoes everywhere, plain u only where letters are not text", () => {
+  const env = stubEnv(4, [4], () => 3);
+  const undo = [{ type: "undo" }];
+  for (const focus of ["sections", "items"] as const) {
+    assert.deepEqual(reduce({ ...initialNav(), focus }, { name: "char", char: "u" }, env).effects, undo);
+    assert.deepEqual(reduce({ ...initialNav(), focus }, { name: "ctrl-z" }, env).effects, undo);
+  }
+  for (const focus of ["picker", "editor", "confirm"] as const) {
+    const nav: Nav = { ...initialNav(), focus };
+    assert.deepEqual(reduce(nav, { name: "char", char: "u" }, env).effects, [], `u is text in ${focus}`);
+    const r = reduce(nav, { name: "ctrl-z" }, env);
+    assert.deepEqual([r.effects, r.nav.focus], [undo, "items"], `⌃Z leaves ${focus}`);
+  }
+  assert.equal(parseKey("\x1a").name, "ctrl-z");
+  assert.equal(parseKey("\x1b[122;5u").name, "ctrl-z");
+  assert.deepEqual(reduceMouse(initialNav(), { button: "left", target: { t: "undo" } }, env).effects, undo);
+});
+test("config UI: u and the footer button undo the last change; the cursor survives structural undo", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.beginHistory();
+  const ui = new ConfigUi(
+    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => {},
+    () => {},
+  );
+  const screen = () => ui.render(100);
+  const type = (s: string) => ui.handleInput(s);
+  assert.ok(!screen().some((r) => r.includes("undo (")), "no undo button before any change");
+  type("\r\x1b[B\x1b[B\x1b[C"); // simple › Thinking → next level
+  const thinking = router.cfg.tiers[0].thinking;
+  assert.notEqual(thinking, DEFAULT_CONFIG.tiers[0].thinking);
+  assert.ok(screen().some((r) => r.includes("↶ undo (1)")));
+  type("u");
+  assert.equal(router.cfg.tiers[0].thinking, DEFAULT_CONFIG.tiers[0].thinking);
+  assert.ok(screen().some((r) => r.includes("undid: simple: thinking")));
+  type("u"); // nothing left
+  assert.ok(screen().some((r) => r.includes("nothing to undo")));
+  // create a tier, then undo it with the footer button: the cursor falls back to a valid section
+  type("\x1b\x1b[B\x1b[B\x1b[B\r\r");
+  type("extra\r");
+  assert.equal(router.cfg.tiers.length, 4);
+  const rows = screen();
+  const row = rows.findIndex((r) => r.includes("↶ undo"));
+  assert.ok(row > 0);
+  ui.handleMouse({ row, col: rows[row].indexOf("↶"), button: "left", action: "press" });
+  assert.equal(router.cfg.tiers.length, 3);
+  assert.match(screen()[0], /Router models/, "back on the section list: the new tier's page no longer exists");
+  assert.ok(screen().every((r) => [...r].length <= 100));
+  router.endHistory();
+});
+
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
@@ -960,7 +1045,7 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     const rnd = lcg(seed * 7919);
     let closed = false;
     const ui = new ConfigUi(
-      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [{ id: "typesafe/jev-1" }], judgeStatus: () => ({}), apply: () => undefined },
+      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [{ id: "typesafe/jev-1" }], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: () => undefined },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
       () => {},

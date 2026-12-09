@@ -35,6 +35,10 @@ export interface ConfigUiHost {
   judgeStatus(): { answeredBy?: string; error?: string };
   /** Persist + reload. Returns a message to show (validation warning) or undefined. */
   apply(change: UiChange): string | undefined;
+  /** Revert the latest change made in this editor; returns what was undone, or undefined when nothing was. */
+  undo(): string | undefined;
+  /** How many changes can still be undone. */
+  undoDepth(): number;
 }
 
 const COST_LADDER = [0, 1, 5, 10, 30, 60];
@@ -94,7 +98,7 @@ export class ConfigUi {
   private judgesLoading = false;
   private message: { text: string; tone: string } | undefined;
   /** Hit map of the last render: which target each panel row holds. */
-  private layout: { lw: number; left: Hits; right: Hits; body: number } | undefined;
+  private layout: { lw: number; left: Hits; right: Hits; body: number; undo?: { row: number; c0: number; c1: number } } | undefined;
   changes = 0;
 
   /** What the screen offers right now: the only thing the navigation reducer sees. */
@@ -132,6 +136,19 @@ export class ConfigUi {
     if (!warn) this.followTierChange(c, before);
     this.changes++;
     this.message = warn ? { text: warn, tone: "warning" } : undefined;
+  }
+
+  private undo(): void {
+    const kindBefore = this.current().kind;
+    const what = this.host.undo();
+    this.message = what ? { text: `undid: ${what}`, tone: "success" } : { text: "nothing to undo", tone: "dim" };
+    if (!what) return;
+    this.changes = Math.max(0, this.changes - 1);
+    // The undone change may have removed the section or item the cursor was on.
+    const sections = this.sections().length;
+    const section = Math.min(this.nav.section, sections - 1);
+    const items = this.itemsFor(section).length;
+    this.nav = { ...this.nav, section, item: Math.max(0, Math.min(this.nav.item, items - 1)), focus: section !== this.nav.section || this.sections()[section]?.kind !== kindBefore ? "sections" : this.nav.focus };
   }
 
   /** Keep the cursor on the tier an edit created, moved or removed. */
@@ -461,7 +478,7 @@ export class ConfigUi {
     const help = items[cur]?.help;
     while (rows.length < h - 2) rows.push([]);
     rows.push(help ? [seg(` ${help}`, "dim")] : []);
-    if (this.message) rows.push([seg(` ! ${this.message.text}`, this.message.tone)]);
+    if (this.message) rows.push([seg(this.message.tone === "success" ? " ✓ " : " ! ", this.message.tone), seg(this.message.text, this.message.tone)]);
     return rows;
   }
 
@@ -554,6 +571,7 @@ export class ConfigUi {
     const lrows = narrow ? [] : this.leftRows(lw, leftHits);
     const rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw, rightHits) : this.rightRows(rw, body, rightHits);
     const b = (t: string): Seg => seg(t, "dim");
+    let undoSpan: { row: number; c0: number; c1: number } | undefined;
     const out: Row[] = [];
     const room = narrow ? W - 3 : lw - 1;
     const crumb = this.breadcrumb();
@@ -572,11 +590,15 @@ export class ConfigUi {
         : this.nav.focus === "picker"
         ? "type to search · ↑/↓ · ⏎ pin · Tab add/remove fallback · ⎋ back"
         : this.nav.focus === "items"
-          ? "↑/↓ item · ←/→ adjust · ⏎ change · ⌫ reset · ⎋ or click title: back"
-          : "↑/↓ or click · ⏎/→ open · ⎋ close";
-    out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2), b("│")]);
+          ? "↑/↓ ←/→ ⏎ change · ⌫ reset · u undo · ⎋ back"
+          : "↑/↓ or click · ⏎/→ open · u undo · ⎋ close";
+    const depth = this.host.undoDepth();
+    const undoLabel = depth ? ` ↶ undo (${depth}) ` : "";
+    const undoW = [...undoLabel].length;
+    out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2 - undoW), ...(undoLabel ? [seg(undoLabel, "accent")] : []), b("│")]);
+    undoSpan = undoLabel ? { row: body + 2, c0: W - 1 - undoW, c1: W - 2 } : undefined;
     out.push([b(`╰${"─".repeat(W - 2)}╯`)]);
-    this.layout = { lw: narrow ? 0 : lw, left: leftHits, right: rightHits, body };
+    this.layout = { lw: narrow ? 0 : lw, left: leftHits, right: rightHits, body, undo: undoSpan };
     return out.map((r) => paint(fitRow(r, W), this.theme));
   }
 
@@ -592,9 +614,10 @@ export class ConfigUi {
   /** A mouse report; `row`/`col` are zero-based inside the panel as drawn by the last `render`. */
   handleMouse(ev: { row: number; col: number; button: string; action: string }): void {
     if (ev.action !== "press" || !this.layout) return;
-    const { lw, left, right, body } = this.layout;
+    const { lw, left, right, body, undo } = this.layout;
     let target: Target | undefined;
     if (ev.row === 0) target = { t: "back" };
+    else if (undo && ev.row === undo.row && ev.col >= undo.c0 && ev.col <= undo.c1) target = { t: "undo" };
     else if (ev.row >= 1 && ev.row <= body) {
       const r = ev.row - 1;
       if (lw && ev.col >= 1 && ev.col <= lw) target = left[r];
@@ -611,7 +634,8 @@ export class ConfigUi {
         this.close();
         return true;
       }
-      this.commit(e.change);
+      if (e.type === "undo") this.undo();
+      else this.commit(e.change);
     }
     return false;
   }
