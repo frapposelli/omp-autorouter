@@ -68,7 +68,15 @@ Candidates are also checked against the turn itself. A model is skipped, and the
 
 If no candidate fits, the current model is kept.
 
-`/router models` shows the ranked pool and the model each tier resolves to right now.
+`/router models` opens an interactive editor in the TUI, laid out like omp's `/model` selector: tiers and settings groups on the left, the selected group's settings on the right. Every change is written to your config file at once and takes effect immediately.
+
+| Where | Keys |
+|---|---|
+| Section list | `↑/↓` move, `⏎`/`→` edit, `⎋` close |
+| Settings | `↑/↓` item, `←/→` adjust, `⏎` change, `⌫` reset to default, `⎋` back |
+| Model picker (tier → Model) | type to search, `⏎` pin the model, `Tab` add or remove a fallback, `⎋` back |
+
+Per tier you can pick the model chain (`auto`, `@role`, any authenticated model, ordered fallbacks), thinking level, `prefer`, max cost, min context and required reasoning. The settings groups cover the pool (latest only, clamp thinking, max cost, per-provider include/exclude), the judge (from the judges omp can use, plus timeout), routing policy and learning. The first edit of a tier writes all tiers to the file. Add or rename tiers by editing the file. Outside the TUI, and with `/router models list`, the command prints the ranked pool and the model each tier resolves to.
 
 > With the default all-`auto` tiers, `complex` resolves to the most expensive reasoning model you have authenticated.
 >
@@ -164,7 +172,7 @@ Reports are written to the state dir as markdown.
 
 ```
 /router                      status report: evaluator, session model, tiers with learned bias/gate, policy, last decision
-/router models               model pool ranking + tier assignments
+/router models [list]        interactive model & settings editor (TUI); `list` prints the pool ranking + tier assignments
 /router judges               omp judge models usable as the classifier
 /router on|off               toggle routing for this session
 /router reload               re-read config + learning state

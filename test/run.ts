@@ -22,6 +22,10 @@ import { buildState } from "../state.ts";
 import type { Weave } from "../statusbar.ts";
 import type { StatusView } from "../statusview.ts";
 import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
+import { plainRows, renderRows } from "../report.ts";
+import { ConfigUi, parseKey } from "../configui.ts";
+import type { UiChange } from "../configui.ts";
+import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
 import { fitText, redact, textCost } from "../textutil.ts";
 
@@ -341,7 +345,7 @@ test("integration: input routes to tier model + thinking; dedupes before_agent_s
   assert.equal(m.host.entries.length, 2);
 
   const fb = router.feedback(false, "too weak");
-  assert.match(fb, /−1 for simple/);
+  assert.match(plainRows(fb), /−1 for simple/);
   assert.equal(d2?.selectedTier, "simple");
 });
 test("integration: classifier failure keeps the current model; factory wires handlers + command", async () => {
@@ -360,7 +364,7 @@ test("integration: classifier failure keeps the current model; factory wires han
   await m.commands.router.handler("help", m.ctx);
   assert.match(JSON.stringify(m.host.messages.at(-1)), /backtest/);
   await m.commands.router.handler("models", m.ctx);
-  assert.match(JSON.stringify(m.host.messages.at(-1)), /cloud\/top[^"]*← complex/);
+  assert.match(JSON.stringify(m.host.messages.at(-1)), /cloud\/top[^"]*◈ complex/);
   await m.commands.router.handler("config set routing.minConfidence 0.6", m.ctx);
   assert.equal(JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8")).routing.minConfidence, 0.6);
 });
@@ -519,10 +523,67 @@ test("status view: sections, tier colors, learning highlights, truncation, plain
   assert.match(colored, /<warning>−0\.30<\/>.*<warning>0\.10<\/>.*<warning> \(4↓\)<\/>/, "negative bias, raised gate, negatives flagged");
   assert.match(colored, /<success>●<\/><success> on<\/>/);
   const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
-  for (const row of renderStatusRows(view, tag, 60)) assert.ok(strip(row).length <= 60, `row too wide: ${strip(row)}`);
+  for (const w of [60, 24]) for (const row of renderStatusRows(view, tag, w)) assert.ok([...strip(row)].length <= w, `row too wide at ${w}: ${strip(row)}`);
   const plain = renderStatusPlain(view);
   assert.ok(!/<|\u001b/.test(plain) && plain.includes("◈ autorouter  ● on"));
   assert.match(renderStatusPlain({ ...view, state: "off-config", last: undefined, warnings: [] }), /disabled in config/);
+});
+test("reports never exceed the terminal width, even at 20 columns", () => {
+  const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
+  const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
+  const rows = [
+    ...helpRows(),
+    ...logRows([{ ts: 0, id: "a", tier: "simple", tierRank: 0, classified: "simple", confidence: 0.9, action: "switch", target: "local/qwen4-35b-a3b", reason: "classified", latencyMs: 5, reward: 1 }], 3, "/very/long/path/decisions.jsonl"),
+    ...modelsRows({ pool: [{ key: "provider/some-very-long-model-name", price: 12, efforts: "low/high", tiers: [{ name: "complex", rank: 2 }] }], totalAvailable: 1, filters: { include: [], exclude: [], maxCost: 0, latestOnly: true }, tiers: [] }),
+  ];
+  for (const w of [20, 40]) for (const r of renderRows(rows, tag, w)) assert.ok([...strip(r)].length <= w, `row too wide at ${w}: ${strip(r)}`);
+});
+test("config UI: keys edit tiers, pool and policy through the host and stay within width", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
+  const changes: UiChange[] = [];
+  const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
+  let closed = false;
+  const ui = new ConfigUi(
+    {
+      cfg: () => cfg,
+      catalog: () => CATALOG,
+      facade: () => facade,
+      currentKey: () => "local/qwen",
+      judges: async () => [{ id: "typesafe/jev-1", api: "typesafe" }],
+      judgeStatus: () => ({}),
+      apply: (c) => {
+        changes.push(c);
+        return undefined;
+      },
+    },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => {},
+    () => {
+      closed = true;
+    },
+  );
+  const press = (...keys: string[]) => keys.forEach((k) => ui.handleInput(k));
+  assert.equal(parseKey("\x1b[B").name, "down");
+  assert.equal(parseKey("x").char, "x");
+  // tier 0, right pane, Thinking row (2nd), → cycles the level
+  press("\r", "\x1b[B", "\x1b[C");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { thinking: "minimal" } });
+  // Model row: Enter opens the picker; type to filter; Enter pins the highlighted model
+  press("\x1b[A", "\r", ..."local/q", "\r");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["local/qwen"] } });
+  // Tab in the picker appends a fallback; Backspace on the Model row resets to the default chain
+  press("\r", ..."local/q", "\t");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto", "local/qwen"] } });
+  press("\x1b", "\x7f");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto"] } });
+  for (const w of [30, 64, 100]) for (const line of ui.render(w)) assert.ok([...line].length <= w, `ui row too wide at ${w}`);
+  // Esc returns to the section list; the Policy group steps minConfidence
+  press("\x1b", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[C");
+  assert.deepEqual(changes.at(-1), { kind: "set", path: "routing.minConfidence", value: 0.55 });
+  press("\x1b", "\x1b");
+  assert.ok(closed);
 });
 test("woven layout: status sits after model in the active preset, keeping its segments and options", () => {
   const presets = {
@@ -690,7 +751,7 @@ export async function run(): Promise<{ passed: number; failed: number; output: s
       out.push(`ok   ${name}`);
     } catch (err) {
       failed++;
-      out.push(`FAIL ${name}\n     ${(err as Error)?.stack?.split("\n").slice(0, 4).join("\n     ")}`);
+      out.push(`FAIL ${name}\n     ${(err as Error)?.stack?.split("\n").slice(0, 14).join("\n     ")}`);
     }
   }
   out.push(`\n${passed} passed, ${failed} failed`);

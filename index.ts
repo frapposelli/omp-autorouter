@@ -5,6 +5,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayTransport } from "./gateway.ts";
 import { StdioGateway, defaultGatewayCommand } from "./gateway.ts";
+import type { LiveReport } from "./backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, renderLive, renderOffline } from "./backtest.ts";
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import {
@@ -24,7 +25,7 @@ import {
 } from "./config.ts";
 import { ClassifierError, SystemOneClient } from "./evaluator.ts";
 import type { LearningState } from "./learning.ts";
-import { applyReward, emptyLearning, formatLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
+import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
 import type { CatalogModel, SwitchNeeds } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
 import { select } from "./policy.ts";
@@ -32,8 +33,14 @@ import type { BranchEntryLike } from "./state.ts";
 import { buildState, contentText } from "./state.ts";
 import type { ChipState, ChipTheme, PresetLayout } from "./statusbar.ts";
 import { renderChip, wovenLayout } from "./statusbar.ts";
+import type { Row } from "./report.ts";
+import { BLANK, jsonRows, kv, outcome, plainRows, renderRows, seg } from "./report.ts";
+import type { LogEntry, TierView } from "./reports.ts";
+import { backtestRows, configChangeRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
 import type { StatusView } from "./statusview.ts";
-import { renderStatusPlain, renderStatusRows } from "./statusview.ts";
+import { statusRows } from "./statusview.ts";
+import type { ConfigUiHost, UiChange } from "./configui.ts";
+import { ConfigUi } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
 import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
@@ -41,7 +48,6 @@ import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemO
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
 const REPORT_TYPE = "omp-autorouter.report";
-const STATUS_TYPE = "omp-autorouter.status";
 
 interface Pending {
   decisionId: string;
@@ -365,26 +371,16 @@ export class Autorouter {
     return this.cfg.evaluator.omp.stateChars;
   }
 
-  evaluatorLabel(): string {
-    const e = this.cfg.evaluator.omp;
-    return `omp judge ${e.model.join(",")} (via omp auth-gateway, timeout ${e.timeoutMs}ms)`;
-  }
-
-  async judgesText(): Promise<string> {
-    const e = this.cfg.evaluator;
-    const lines: string[] = [];
+  async judgesView(): Promise<Row[]> {
+    let judges: Array<{ id: string; api?: string }> | undefined;
+    let listError: string | undefined;
     try {
-      const judges = await this.client.listJudges();
-      lines.push(`judge models omp holds credentials for (${judges.length}):`);
-      for (const j of judges) lines.push(`  ${j.id}${j.api ? `  (${j.api})` : ""}`);
-      if (!judges.length) lines.push("  none: /login to a judge provider (e.g. typesafe), or declare one in models.yml");
+      judges = await this.client.listJudges();
     } catch (err) {
-      lines.push(`cannot list omp judge models: ${(err as Error).message}`);
+      listError = (err as Error).message;
     }
-    lines.push(`evaluator.omp.model: ${JSON.stringify(e.omp.model)} (omp --model selectors: provider/id, @role, comma fallbacks)`);
-    lines.push(`evaluator: ${this.evaluatorLabel()}`);
-    if (this.lastClassifierError) lines.push(`last classifier error: ${this.lastClassifierError}`);
-    return lines.join("\n");
+    const e = this.cfg.evaluator.omp;
+    return judgesRows({ judges, listError, selectors: e.model, answeredBy: this.lastDecision?.evaluatorModel ?? undefined, lastError: this.lastClassifierError, timeoutMs: e.timeoutMs });
   }
 
   // ── learning signals ─────────────────────────────────────────────────────
@@ -469,14 +465,36 @@ export class Autorouter {
       });
   }
 
-  feedback(good: boolean, note?: string): string {
+  feedback(good: boolean, note?: string): Row[] {
     const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision").pop();
-    if (!d) return "no routing decision to rate yet";
+    if (!d) return [outcome("warn", "no routing decision to rate yet")];
     const tier = d.selectedTier ?? d.classified;
-    if (!tier) return `last decision (${d.id}) had no tier; nothing to learn`;
+    if (!tier) return [outcome("warn", `last decision (${d.id}) had no tier; nothing to learn`)];
     this.reward(d.id, tier, good ? 1 : -1, "explicit", note);
     if (this.pending?.decisionId === d.id) this.pending.penalized = !good || this.pending.penalized;
-    return `recorded ${good ? "+1" : "−1"} for ${tier} (decision ${d.id})\n${formatLearning(this.learning, this.cfg)}`;
+    return feedbackRows({ good, tier, rank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === tier)), count: this.cfg.tiers.length, decisionId: d.id, learn: this.learnTiers(), ...this.learnMeta() });
+  }
+
+  private learnMeta(): { enabled: boolean; minSamples: number; lr: number } {
+    const l = this.cfg.learning;
+    return { enabled: l.enabled, minSamples: l.minSamples, lr: l.lr };
+  }
+
+  /** Per-tier learning stats without model resolution. */
+  private learnTiers(): TierView[] {
+    return this.cfg.tiers.map((t, i) => {
+      const st = this.learning.tiers[t.name];
+      return { name: t.name, rank: i, candidates: t.model, thinking: t.thinking, bias: st?.bias ?? 0, gate: st?.gate ?? 0, n: st?.n ?? 0, positive: st?.positive ?? 0, negative: st?.negative ?? 0 };
+    });
+  }
+
+  tierViews(ctx: ExtensionContext): TierView[] {
+    const pool = buildPool(ctx.models.list(), this.cfg.models);
+    return this.learnTiers().map((v, i) => {
+      const t = this.cfg.tiers[i];
+      const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
+      return { ...v, model: m ? modelKey(m) : undefined, thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking, price: m ? price(m) : undefined };
+    });
   }
 
   // ── subagents ────────────────────────────────────────────────────────────
@@ -510,47 +528,88 @@ export class Autorouter {
     return { model: raw, note: `autorouter: mapped → ${raw}` };
   }
 
-  /** "name  [candidates] → provider/id (via) thinking=x" for one tier against the live pool. */
-  private tierLine(t: TierConfig, ctx: ExtensionContext, pool: readonly CatalogModel[]): string {
-    const res = resolveTier(t, this.cfg.tiers.indexOf(t), this.cfg, ctx.models, pool);
-    const m = res.model;
-    const thinking = m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking;
-    const target = m ? `${modelKey(m)} (${res.via}, $${price(m)}/Mtok)` : "UNRESOLVED";
-    return `  ${t.name.padEnd(12)} [${t.model.join(", ")}] → ${target} thinking=${thinking}`;
+
+  modelsView(ctx: ExtensionContext): Row[] {
+    const all = ctx.models.list();
+    const pool = buildPool(all, this.cfg.models);
+    const tiers = this.tierViews(ctx);
+    const assigned = new Map<string, Array<{ name: string; rank: number }>>();
+    for (const t of tiers) if (t.model) assigned.set(t.model, [...(assigned.get(t.model) ?? []), { name: t.name, rank: t.rank }]);
+    return modelsRows({
+      pool: pool.map((m) => ({ key: modelKey(m), price: price(m), contextWindow: m.contextWindow, efforts: m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "-"), tiers: assigned.get(modelKey(m)) ?? [] })),
+      totalAvailable: all.length,
+      filters: this.cfg.models,
+      tiers,
+    });
   }
 
-  modelsText(ctx: ExtensionContext): string {
-    const pool = buildPool(ctx.models.list(), this.cfg.models);
-    const assigned = new Map<string, string[]>();
-    for (const [i, t] of this.cfg.tiers.entries()) {
-      const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
-      if (m) assigned.set(modelKey(m), [...(assigned.get(modelKey(m)) ?? []), t.name]);
+  /** Persist one edit to the user config file and reload. Returns validation warnings for the edited section. */
+  applyChange(change: UiChange): string[] {
+    const file = configPath();
+    const user = readUserConfig(file);
+    let scope: string;
+    if (change.kind === "set") {
+      setPath(user, change.path, change.value);
+      scope = change.path;
+    } else if (change.kind === "unset") {
+      unsetPath(user, change.path);
+      scope = change.path;
+    } else {
+      const tiers = structuredClone(this.cfg.tiers);
+      const t = tiers[change.index];
+      const p = change.patch;
+      if (p.model) t.model = p.model;
+      if (p.thinking) t.thinking = p.thinking;
+      if (p.select) t.select = { ...t.select, ...p.select };
+      user.tiers = tiers;
+      scope = "tiers";
     }
-    const mp = this.cfg.models;
-    return [
-      `pool: ${pool.length} of ${ctx.models.list().length} available models (include=${JSON.stringify(mp.include)} exclude=${JSON.stringify(mp.exclude)} maxCost=${mp.maxCost || "∞"} latestOnly=${mp.latestOnly})`,
-      "ranked low → high capability ($ = input+output per 1M tokens):",
-      ...pool.map((m, i) => {
-        const tiers = assigned.get(modelKey(m));
-        const efforts = m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "-");
-        return `  ${String(i).padStart(2)}. ${modelKey(m).padEnd(42)} $${String(price(m)).padEnd(6)} ctx=${m.contextWindow ?? "?"} thinking=${efforts}${tiers ? `  ← ${tiers.join(", ")}` : ""}`;
-      }),
-      "tiers:",
-      ...this.cfg.tiers.map((t) => this.tierLine(t, ctx, pool)),
-    ].join("\n");
+    const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
+    writeUserConfig(file, user);
+    this.reload();
+    return warnings.filter((w) => w.startsWith(scope.split(".")[0]));
+  }
+
+  /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */
+  async configure(ctx: ExtensionContext): Promise<number> {
+    const host: ConfigUiHost = {
+      cfg: () => this.cfg,
+      catalog: () => ctx.models.list(),
+      facade: () => ctx.models,
+      currentKey: () => modelKey(ctx.models.current()),
+      judges: () => this.client.listJudges(),
+      judgeStatus: () => ({ answeredBy: this.lastDecision?.evaluatorModel ?? undefined, error: this.lastClassifierError }),
+      apply: (c) => this.applyChange(c)[0],
+    };
+    let changes = 0;
+    await ctx.ui.custom<undefined>(
+      (tui, theme, _kb, done) => {
+        const view = new ConfigUi(host, theme, () => tui.size(), () => tui.requestRender(), () => {
+          changes = view.changes;
+          done(undefined);
+        });
+        return { render: (w: number) => view.render(w), handleInput: (d: string) => view.handleInput(d) };
+      },
+      { overlay: true },
+    );
+    this.updateStatus(ctx);
+    return changes;
   }
 
   // ── /router command ──────────────────────────────────────────────────────
 
-  async command(args: string, ctx: ExtensionContext): Promise<string | CommandOutput> {
+  async command(args: string, ctx: ExtensionContext): Promise<Row[] | string> {
     const [sub = "status", ...rest] = args.trim().split(/\s+/).filter(Boolean);
     switch (sub) {
       case "status":
-        return { text: renderStatusPlain(this.statusView(ctx)), details: this.statusView(ctx) };
-      case "models":
-        return this.modelsText(ctx);
+        return statusRows(this.statusView(ctx));
+      case "models": {
+        if (rest[0] === "list" || ctx.mode !== "tui" || !ctx.hasUI) return this.modelsView(ctx);
+        const n = await this.configure(ctx);
+        return n ? `autorouter: ${n} setting${n === 1 ? "" : "s"} saved to ${configPath()}` : "";
+      }
       case "judges":
-        return this.judgesText();
+        return this.judgesView();
       case "on":
       case "off": {
         this.sessionEnabled = sub === "on";
@@ -561,18 +620,18 @@ export class Autorouter {
       case "reload":
         this.reload();
         this.updateStatus(ctx);
-        return `reloaded ${configPath()}${this.warnings.length ? `\nwarnings:\n- ${this.warnings.join("\n- ")}` : ""}`;
+        return reloadRows(configPath(), this.warnings);
       case "config":
         return this.configCommand(rest);
       case "test":
         return this.testCommand(rest.join(" "), ctx);
       case "log":
-        return this.logText(Number.parseInt(rest[0] ?? "10", 10) || 10);
+        return this.logView(Number.parseInt(rest[0] ?? "10", 10) || 10);
       case "feedback":
       case "good":
       case "bad": {
         const verdict = sub === "feedback" ? rest.shift() : sub;
-        if (verdict !== "good" && verdict !== "bad") return "usage: /router feedback good|bad [note]";
+        if (verdict !== "good" && verdict !== "bad") return [outcome("warn", "usage: /router feedback good|bad [note]")];
         return this.feedback(verdict === "good", rest.join(" ") || undefined);
       }
       case "learn":
@@ -580,38 +639,21 @@ export class Autorouter {
       case "backtest":
         return this.backtestCommand(rest);
       case "help":
-        return HELP;
+        return helpRows();
       default:
-        return `unknown subcommand "${sub}"\n\n${HELP}`;
+        return helpRows(outcome("warn", `unknown subcommand "${sub}"`));
     }
   }
 
   /** Data behind `/router status`; rendered with colors in the TUI and as text elsewhere. */
   statusView(ctx: ExtensionContext): StatusView {
-    const pool = buildPool(ctx.models.list(), this.cfg.models);
     const d = this.lastDecision;
     const e = this.cfg.evaluator.omp;
     return {
       state: this.active ? "on" : this.cfg.enabled ? "off-session" : "off-config",
       evaluator: { selectors: e.model, timeoutMs: e.timeoutMs, answeredBy: d?.evaluatorModel ?? undefined, error: this.lastClassifierError },
       current: { model: modelKey(ctx.models.current()), thinking: String(this.pi.getThinkingLevel() ?? "–") },
-      tiers: this.cfg.tiers.map((t, i) => {
-        const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
-        const st = this.learning.tiers[t.name];
-        return {
-          name: t.name,
-          rank: i,
-          candidates: t.model,
-          model: m ? modelKey(m) : undefined,
-          thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking,
-          price: m ? price(m) : undefined,
-          bias: st?.bias ?? 0,
-          gate: st?.gate ?? 0,
-          n: st?.n ?? 0,
-          positive: st?.positive ?? 0,
-          negative: st?.negative ?? 0,
-        };
-      }),
+      tiers: this.tierViews(ctx),
       routing: {
         minConfidence: this.cfg.routing.minConfidence,
         onUncertain: this.cfg.routing.onUncertain,
@@ -633,81 +675,94 @@ export class Autorouter {
     };
   }
 
-  configCommand(rest: string[]): string {
+  configCommand(rest: string[]): Row[] {
     const [op = "show", p, ...v] = rest;
     const file = configPath();
-    if (op === "show") {
-      const val = p ? getPath(this.cfg, p) : this.cfg;
-      return `${file}\n${JSON.stringify(val, null, 2)}`;
-    }
-    if (op === "path") return file;
-    if (op !== "set" && op !== "unset") return "usage: /router config show [path] | set <path> <value> | unset <path> | path";
-    if (!p) return `usage: /router config ${op} <dotted.path>${op === "set" ? " <json|value>" : ""}`;
-    const user = readUserConfig(file);
+    const usage = (t: string): Row[] => [outcome("warn", `usage: /router config ${t}`)];
+    if (op === "show") return [kv("file", seg(file, "dim")), BLANK, ...jsonRows(p ? getPath(this.cfg, p) : this.cfg)];
+    if (op === "path") return [kv("file", seg(file, "dim"))];
+    if (op !== "set" && op !== "unset") return usage("show [path] | set <path> <value> | unset <path> | path");
+    if (!p) return usage(op === "set" ? "set <dotted.path> <json|value>" : "unset <dotted.path>");
     if (op === "set") {
-      if (!v.length) return "usage: /router config set <dotted.path> <json|value>";
-      setPath(user, p, parseCliValue(v.join(" ")));
-    } else if (!unsetPath(user, p)) {
-      return `${p} is not set in ${file}`;
+      if (!v.length) return usage("set <dotted.path> <json|value>");
+      const warnings = this.applyChange({ kind: "set", path: p, value: parseCliValue(v.join(" ")) });
+      return configChangeRows({ op, path: p, value: getPath(this.cfg, p), file, warnings });
     }
-    const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
-    const fatal = warnings.filter((w) => w.startsWith(p.split(".")[0]));
-    writeUserConfig(file, user);
-    this.reload();
-    return `${op === "set" ? `set ${p} = ${JSON.stringify(getPath(this.cfg, p))}` : `unset ${p}`} (${file})${fatal.length ? `\nwarnings:\n- ${fatal.join("\n- ")}` : ""}`;
+    if (getPath(readUserConfig(file), p) === undefined) return [outcome("warn", `${p} is not set in ${file}`)];
+    return configChangeRows({ op, path: p, file, warnings: this.applyChange({ kind: "unset", path: p }) });
   }
 
-  async testCommand(prompt: string, ctx: ExtensionContext): Promise<string> {
-    if (!prompt) return "usage: /router test <prompt>   (classifies without switching)";
+  async testCommand(prompt: string, ctx: ExtensionContext): Promise<Row[]> {
+    if (!prompt) return [outcome("warn", "usage: /router test <prompt>   (classifies without switching)")];
     const state = buildState({ prompt, branch: [], historyMessages: 0, stateChars: this.stateChars() });
+    const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
     try {
       const c = await this.client.classify(state, this.cfg, { noCache: true });
       const sel = select(c, this.cfg, tierParams(this.learning, this.cfg), Math.random, false);
       const tier = this.tier(sel.tier);
-      const probs = c.probabilities ? Object.entries(c.probabilities).map(([k, p]) => `${k}=${p.toFixed(3)}`).join(" ") : "(judge returned no distribution)";
-      return [
-        `classifier (${c.source}, ${c.latencyMs}ms): ${c.choice} @ ${c.confidence.toFixed(3)}`,
-        `probabilities: ${probs}`,
-        `after learning: ${sel.adjustedChoice} @ ${sel.adjustedConfidence.toFixed(3)} (gate ${sel.gate.toFixed(3)})`,
-        `decision: ${sel.reason} → ${tier ? this.tierLine(tier, ctx, buildPool(ctx.models.list(), this.cfg.models)).trim() : "keep current model"}`,
-      ].join("\n");
+      const res = tier ? resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models) : undefined;
+      return testRows({
+        prompt,
+        tiers,
+        result: {
+          judge: c.source,
+          latencyMs: c.latencyMs,
+          choice: c.choice,
+          confidence: c.confidence,
+          probabilities: c.probabilities ?? null,
+          adjustedChoice: sel.adjustedChoice,
+          adjustedConfidence: sel.adjustedConfidence,
+          gate: sel.gate,
+          reason: sel.reason,
+          target: res?.model ? modelKey(res.model) : undefined,
+          thinking: tier && res?.model ? (this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, res.model) : tier.thinking) : undefined,
+        },
+      });
     } catch (err) {
-      return `classifier failed: ${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}`;
+      return testRows({ prompt, tiers, error: `${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}` });
     }
   }
 
-  logText(n: number): string {
+  logView(n: number): Row[] {
     const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, Math.max(1, n) * 3);
     const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision").slice(-n);
-    if (!decisions.length) return `no decisions logged yet (${this.store.file(DECISIONS_FILE)})`;
     const outcomes = new Map<string, number>();
     for (const r of recs) if (r.kind === "outcome") outcomes.set(r.id, (outcomes.get(r.id) ?? 0) + r.reward);
-    return decisions
-      .map((d) => {
-        const r = outcomes.get(d.id);
-        return `${new Date(d.ts).toISOString().slice(5, 19)} ${d.id} ${describe(d)} [${d.reason}]${r !== undefined ? ` reward=${r.toFixed(2)}` : ""}`;
-      })
-      .join("\n");
+    const entries: LogEntry[] = decisions.map((d) => ({
+      ts: d.ts,
+      id: d.id,
+      tier: d.selectedTier,
+      tierRank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === d.selectedTier)),
+      classified: d.classified,
+      confidence: d.confidence,
+      action: d.action,
+      target: d.targetModelId,
+      reason: d.reason,
+      latencyMs: d.latencyMs,
+      reward: outcomes.get(d.id),
+    }));
+    return logRows(entries, this.cfg.tiers.length, this.store.file(DECISIONS_FILE));
   }
 
-  learnCommand(rest: string[]): string {
+  learnCommand(rest: string[]): Row[] {
     const op = rest[0] ?? "show";
-    if (op === "show") return formatLearning(this.learning, this.cfg);
+    const show = (message?: Row): Row[] => learnRows({ tiers: this.learnTiers(), ...this.learnMeta(), message });
+    if (op === "show") return show();
     if (op === "reset") {
       this.learning = emptyLearning();
       this.saveLearning();
-      return `learning state reset\n${formatLearning(this.learning, this.cfg)}`;
+      return show(outcome("ok", "learning state reset"));
     }
     if (op === "rebuild") {
       const outcomes = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE).filter((r): r is OutcomeRecord => r.kind === "outcome");
       this.learning = replayOutcomes(outcomes, this.cfg);
       this.saveLearning();
-      return `rebuilt from ${outcomes.length} outcomes\n${formatLearning(this.learning, this.cfg)}`;
+      return show(outcome("ok", `rebuilt from ${outcomes.length} outcomes`));
     }
-    return "usage: /router learn [show|reset|rebuild]";
+    return [outcome("warn", "usage: /router learn [show|reset|rebuild]")];
   }
 
-  async backtestCommand(rest: string[]): Promise<string> {
+  async backtestCommand(rest: string[]): Promise<Row[]> {
     const live = rest.includes("--live");
     const corpus = rest.includes("--corpus");
     const li = rest.indexOf("--limit");
@@ -720,22 +775,32 @@ export class Autorouter {
     const classify = (s: SystemOneState) => this.client.classify(s, this.cfg);
 
     const sections = [`# autorouter backtest ${new Date().toISOString()}`, ""];
-    const off = offlineBacktest(decisions, outcomes, this.cfg, tierParams(this.learning, this.cfg));
-    sections.push(renderOffline(off, this.cfg), "");
-    let summary = `offline: ${off.agree}/${off.replayable} unchanged, ${off.changed.length} would change (neg-fixed ${off.negativeChanged}/${off.negativeTotal}, pos-changed ${off.positiveChanged}/${off.positiveTotal})`;
+    const offline = offlineBacktest(decisions, outcomes, this.cfg, tierParams(this.learning, this.cfg));
+    sections.push(renderOffline(offline, this.cfg), "");
+    let liveReport: LiveReport | undefined;
     if (live) {
-      const r = await liveBacktest(decisions, this.cfg, classify);
-      sections.push(renderLive("Live re-classification of logged excerpts", r, tiers), "");
-      summary += `\nlive: ${r.agree}/${r.ok} agree, ${r.errors} errors${r.attempted ? "" : " (no excerpts: enable logging.promptExcerpts)"}`;
+      liveReport = await liveBacktest(decisions, this.cfg, classify);
+      sections.push(renderLive("Live re-classification of logged excerpts", liveReport, tiers), "");
     }
+    let corpusReport: Awaited<ReturnType<typeof corpusBacktest>> | undefined;
+    let corpusItems = 0;
     if (corpus) {
       const items = this.store.readJsonl<CorpusItem>(CORPUS_FILE);
-      const r = await corpusBacktest(items, this.cfg, classify);
-      sections.push(renderLive(`Corpus (${this.store.file(CORPUS_FILE)})`, r, tiers, r.labeled), "");
-      summary += `\ncorpus: ${r.agree}/${r.labeled} labeled correct, ${r.errors} errors${items.length ? "" : ` (empty: add {"prompt","expected"} lines to ${this.store.file(CORPUS_FILE)})`}`;
+      corpusItems = items.length;
+      corpusReport = await corpusBacktest(items, this.cfg, classify);
+      sections.push(renderLive(`Corpus (${this.store.file(CORPUS_FILE)})`, corpusReport, tiers, corpusReport.labeled), "");
     }
-    const file = this.store.writeText(`backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`, sections.join("\n"));
-    return `${summary}\nreport: ${file}`;
+    const reportFile = this.store.writeText(`backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`, sections.join("\n"));
+    return backtestRows({
+      offline,
+      live: liveReport,
+      corpus: corpusReport,
+      tiers,
+      corpusFile: this.store.file(CORPUS_FILE),
+      corpusEmpty: corpus && !corpusItems,
+      liveNeedsExcerpts: !!liveReport && !liveReport.attempted,
+      reportFile,
+    });
   }
 }
 
@@ -818,25 +883,6 @@ async function weaveStatusSegment(pi: ExtensionAPI): Promise<void> {
   if (hookFooter.get(scope) !== false) hookFooter.override(scope, false);
 }
 
-/** A command result that also carries structured data for a themed renderer. */
-export interface CommandOutput {
-  text: string;
-  details: StatusView;
-}
-
-export const HELP = `/router                      status
-/router models               model pool ranking + which model each tier resolves to
-/router judges               omp judge models usable as the classifier (evaluator.omp.model)
-/router on|off               toggle routing for this session
-/router reload               re-read config + learning state
-/router config show [path]   effective config (or one dotted path)
-/router config set <path> <json|value> / unset <path>   edit the user config file
-/router test <prompt>        classify a prompt without switching
-/router log [n]              last n routing decisions
-/router good|bad [note]      rate the last routing decision (also: feedback good|bad)
-/router learn [show|reset|rebuild]   learned per-tier bias/gates
-/router backtest [--live] [--corpus] [--limit N]   replay decisions under current config`;
-
 export default async function autorouter(pi: ExtensionAPI): Promise<void> {
   if (loadConfig(configPath()).config.enabled) await weaveStatusSegment(pi);
   registerAutorouter(pi);
@@ -852,10 +898,11 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
 
   pi.setLabel?.("Autorouter");
 
-  pi.registerMessageRenderer?.(STATUS_TYPE, (message: { details?: StatusView }, _opts: unknown, theme: ChipTheme) => {
-    const view = message.details;
-    if (!view || !Array.isArray(view.tiers)) return undefined;
-    return { render: (width: number) => renderStatusRows(view, theme, Math.max(40, width - 2)).map((r) => ` ${r}`) };
+  pi.registerMessageRenderer?.(REPORT_TYPE, (message: { details?: { rows?: Row[] } }, _opts: unknown, theme: ChipTheme) => {
+    const rows = message.details?.rows;
+    if (!Array.isArray(rows)) return undefined;
+    // One leading space; the rows themselves never exceed the remaining width.
+    return { render: (width: number) => renderRows(rows, theme, Math.max(1, width - 1)).map((r) => ` ${r}`) };
   });
 
   pi.on("session_start", async (_event, ctx) => {
@@ -930,23 +977,18 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   pi.registerCommand("router", {
     description: "Auto model router: status, config, test, feedback, learning, backtest",
     handler: async (args, ctx) => {
-      let result: string | CommandOutput;
+      let result: Row[] | string;
       try {
         result = await get().command(args ?? "", ctx);
       } catch (err) {
         result = `autorouter error: ${(err as Error)?.message ?? err}`;
       }
-      if (typeof result !== "string") {
-        // Plain text is the fallback for hosts without the renderer; the TUI draws `details` with colors.
-        pi.sendMessage({ customType: STATUS_TYPE, content: `\`\`\`\n${result.text}\n\`\`\``, details: result.details, display: true, excludeFromContext: true });
+      if (typeof result === "string") {
+        if (result) ctx.ui.notify(result, "info");
         return;
       }
-      const out = result;
-      if (out.includes("\n")) {
-        pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${out}\n\`\`\``, display: true, excludeFromContext: true });
-      } else {
-        ctx.ui.notify(out, "info");
-      }
+      // Plain text is the fallback for hosts without the renderer; the TUI draws the rows with colors.
+      pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${plainRows(result)}\n\`\`\``, details: { rows: result }, display: true, excludeFromContext: true });
     },
   });
 }
