@@ -25,7 +25,7 @@ import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
 import { plainRows, renderRows } from "../report.ts";
 import { ConfigUi } from "../configui.ts";
 import type { Env, Nav } from "../configfsm.ts";
-import { escapesToClose, initialNav, parseKey, reduce, tokenize } from "../configfsm.ts";
+import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../configfsm.ts";
 import type { UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
@@ -746,6 +746,98 @@ test("config navigation: criteria editor edits in place, saves on Enter, cancels
   assert.deepEqual([cancelled.effects, cancelled.nav.focus], [[], "items"]);
   assert.equal(escapesToClose(nav), 3);
 });
+function mouseUi() {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
+  const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
+  const changes: UiChange[] = [];
+  const state = { closed: false, width: 100 };
+  const ui = new ConfigUi(
+    { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), apply: (c) => (changes.push(c), undefined) },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: state.width, rows: 40 }),
+    () => {},
+    () => {
+      state.closed = true;
+    },
+  );
+  const screen = () => ui.render(state.width);
+  /** Press the mouse on the first panel row (below the title) that contains `text`. */
+  const click = (text: string, button = "left") => {
+    const rows = screen();
+    const row = rows.findIndex((r, i) => i > 0 && r.includes(text));
+    assert.ok(row > 0, `no row with "${text}" in:\n${rows.join("\n")}`);
+    ui.handleMouse({ row, col: [...rows[row].slice(0, rows[row].indexOf(text))].length, button, action: "press" });
+  };
+  const crumb = () => screen()[0];
+  return { ui, changes, state, screen, click, crumb };
+}
+test("config mouse: click a tier, step and cycle settings, right-click steps back, wheel scrolls", () => {
+  const { ui, changes, click, crumb, screen } = mouseUi();
+  click("standard");
+  assert.match(crumb(), /Router › standard/);
+  click("Thinking"); // enter-able: cycles the level
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 1, patch: { thinking: "medium" } });
+  click("Max cost"); // adjust-only: steps up
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 1, patch: { select: { maxCost: 1 } } });
+  click("Max cost", "right");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 1, patch: { select: { maxCost: 0 } } });
+  const n = changes.length;
+  click("Model ", "right"); // nothing to step down: no change, no back-out
+  assert.equal(changes.length, n);
+  assert.match(crumb(), /Router › standard/);
+  ui.handleMouse({ row: 5, col: 40, button: "wheel-down", action: "press" });
+  assert.ok(screen().some((r) => r.includes("❯ Criteria")), "wheel moved the cursor down one item");
+  ui.handleMouse({ row: 5, col: 40, button: "left", action: "release" });
+  assert.equal(changes.length, n, "releases are ignored");
+  click("Policy"); // another section: left pane switches
+  assert.match(crumb(), /Router › Policy/);
+});
+test("config mouse: picker entries pin on click; clicking a section or the title leaves picker and editor", () => {
+  const { changes, click, crumb } = mouseUi();
+  click("simple");
+  click("Model ");
+  assert.match(crumb(), /simple › Model/);
+  click("local/qwen ");
+  assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["local/qwen"] } });
+  assert.match(crumb(), /Router › simple/);
+  click("Criteria");
+  assert.match(crumb(), /simple › Criteria/);
+  click("complex"); // a section click cancels the editor
+  assert.match(crumb(), /Router › complex/);
+  click("Model ");
+  click("standard"); // leaves the picker via the section list
+  assert.match(crumb(), /Router › standard/);
+});
+test("config mouse: title click goes back one level and is a no-op on the section list; narrow layout works", () => {
+  const { ui, click, crumb, state, screen } = mouseUi();
+  const title = () => ui.handleMouse({ row: 0, col: 4, button: "left", action: "press" });
+  title();
+  assert.match(crumb(), /Router models/);
+  assert.equal(state.closed, false, "title click never closes");
+  click("simple");
+  click("Model ");
+  title();
+  assert.match(crumb(), /Router › simple/);
+  title();
+  assert.match(crumb(), /Router models/);
+  state.width = 40; // one pane at a time
+  assert.ok(screen().some((r) => r.includes("Model pool")), "narrow shows the section list first");
+  click("complex");
+  assert.match(crumb(), /Router › complex/);
+  for (const row of screen()) assert.ok([...row].length <= 40);
+});
+test("config mouse: reducer ignores out-of-range targets and unknown buttons", () => {
+  const env = stubEnv(4, [3], () => 2);
+  const nav = initialNav();
+  for (const target of [{ t: "section" as const, index: 9 }, { t: "item" as const, index: 9 }, { t: "entry" as const, index: 0 }, undefined]) {
+    const r = reduceMouse(nav, { button: "left", target }, env);
+    assert.deepEqual(r.effects, []);
+    assert.equal(r.nav.focus === "picker" || r.nav.focus === "editor", false);
+  }
+  assert.deepEqual(reduceMouse(nav, { button: "middle", target: { t: "section", index: 1 } }, env).nav, nav);
+});
+
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
@@ -764,7 +856,8 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     );
     const width = [24, 50, 64, 100][seed % 4];
     for (let i = 0; i < 80 && !closed; i++) {
-      ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
+      if (rnd() < 0.3) ui.handleMouse({ row: Math.floor(rnd() * 28), col: Math.floor(rnd() * 100), button: ["left", "right", "wheel-up", "wheel-down", "middle"][Math.floor(rnd() * 5)], action: rnd() < 0.8 ? "press" : "release" });
+      else ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
       for (const line of ui.render(width)) assert.ok([...line].length <= width, `row too wide at ${width} (seed ${seed})`);
     }
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");

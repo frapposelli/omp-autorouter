@@ -5,8 +5,8 @@
 
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import { DEFAULT_CONFIG } from "./config.ts";
-import type { Act, Env, ItemActs, Nav } from "./configfsm.ts";
-import { initialNav, parseKey, reduce, tokenize } from "./configfsm.ts";
+import type { Act, Effect, Env, ItemActs, Nav, Target } from "./configfsm.ts";
+import { initialNav, parseKey, reduce, reduceMouse, tokenize } from "./configfsm.ts";
 import type { CatalogModel, ModelFacade } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
 import type { Row, Seg } from "./report.ts";
@@ -50,6 +50,9 @@ const change = (c: UiChange): Act => ({ type: "change", change: c });
 const setAct = (path: string, value: unknown): Act => change({ kind: "set", path, value });
 const unsetAct = (path: string): Act => change({ kind: "unset", path });
 
+/** Per-row click targets of a pane, indexed by row inside the pane. */
+type Hits = Array<Target | undefined>;
+
 type Section = { kind: "tier"; index: number } | { kind: "pool" } | { kind: "judge" } | { kind: "policy" } | { kind: "learning" };
 
 const GROUPS: Array<{ section: Section; label: string; glyph: string }> = [
@@ -85,6 +88,8 @@ export class ConfigUi {
   private judgesError: string | undefined;
   private judgesLoading = false;
   private message: { text: string; tone: string } | undefined;
+  /** Hit map of the last render: which target each panel row holds. */
+  private layout: { lw: number; left: Hits; right: Hits; body: number } | undefined;
   changes = 0;
 
   /** What the screen offers right now: the only thing the navigation reducer sees. */
@@ -351,19 +356,14 @@ export class ConfigUi {
     for (const tok of tokenize(data)) {
       const k = parseKey(tok);
       if (this.nav.focus !== "picker") this.message = undefined;
-      const { nav, effects } = reduce(this.nav, k, this.env);
-      this.nav = nav;
-      for (const e of effects) {
-        if (e.type === "close") return this.close();
-        this.commit(e.change);
-      }
+      if (this.apply(reduce(this.nav, k, this.env))) return;
     }
     this.requestRender();
   }
 
   // ── rendering ─────────────────────────────────────────────────────────────
 
-  private leftRows(w: number): Row[] {
+  private leftRows(w: number, hit: Hits): Row[] {
     const cfg = this.host.cfg();
     const facade = this.host.facade();
     const pool = buildPool(facade.list(), cfg.models);
@@ -372,7 +372,8 @@ export class ConfigUi {
     sections.forEach((s, i) => {
       const sel = i === this.nav.section;
       const cursor = sel ? seg(this.nav.focus === "sections" ? " ❯ " : " › ", "accent") : seg("   ");
-      if (i === cfg.tiers.length) rows.push([seg(` ${"─".repeat(w - 2)}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
+      if (i === cfg.tiers.length) rows.push([seg(` ${"─".repeat(Math.max(0, w - 2))}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
+      hit[rows.length] = { t: "section", index: i };
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
         const tone = tierToken(s.index, cfg.tiers.length);
@@ -386,8 +387,8 @@ export class ConfigUi {
     return rows;
   }
 
-  private rightRows(w: number, h: number): Row[] {
-    if (this.nav.focus === "picker") return this.pickerRows(w, h);
+  private rightRows(w: number, h: number, hit: Hits): Row[] {
+    if (this.nav.focus === "picker") return this.pickerRows(w, h, hit);
     if (this.nav.focus === "editor") return this.editorRows(w, h);
     const cfg = this.host.cfg();
     const s = this.current();
@@ -412,6 +413,7 @@ export class ConfigUi {
     const start = Math.max(0, Math.min(cur - Math.floor(room / 2), items.length - room));
     items.slice(start, start + room).forEach((it, i) => {
       const sel = start + i === cur;
+      hit[rows.length] = { t: "item", index: start + i };
       rows.push([seg(sel ? (this.nav.focus === "items" ? " ❯ " : " › ") : "   ", "accent"), seg(it.label.padEnd(labelW), sel ? "accent" : "muted"), seg("  "), ...it.value]);
     });
     const help = items[cur]?.help;
@@ -449,7 +451,7 @@ export class ConfigUi {
     return rows;
   }
 
-  private pickerRows(_w: number, h: number): Row[] {
+  private pickerRows(_w: number, h: number, hit: Hits): Row[] {
     const p = this.nav.picker;
     const index = this.nav.section;
     const t = this.host.cfg().tiers[index];
@@ -458,7 +460,10 @@ export class ConfigUi {
     const rows: Row[] = [[seg(" Model for ", "dim"), seg(t.name, tierToken(index, this.host.cfg().tiers.length)), seg(`   chain: ${t.model.join(" → ")}`, "dim")], [seg(" 🔍 ", "dim"), seg(p.query || "type to search", p.query ? undefined : "dim"), seg("▏", "accent")], []];
     const room = Math.max(3, h - rows.length - 1);
     const start = Math.max(0, Math.min(cursor - Math.floor(room / 2), entries.length - room));
-    entries.slice(start, start + room).forEach((e, i) => rows.push([seg(start + i === cursor ? " ❯ " : "   ", "accent"), ...e.row]));
+    entries.slice(start, start + room).forEach((e, i) => {
+      hit[rows.length] = { t: "entry", index: start + i };
+      rows.push([seg(start + i === cursor ? " ❯ " : "   ", "accent"), ...e.row]);
+    });
     if (!entries.length) rows.push([seg("   no models match; ⌫ edits the search, ⎋ goes back", "dim")]);
     return rows;
   }
@@ -480,8 +485,10 @@ export class ConfigUi {
     const rw = W - 2 - (narrow ? 0 : lw + 1);
     const body = H - 3;
     // A narrow terminal shows one pane at a time: the section list, or the section's contents.
-    const lrows = narrow ? [] : this.leftRows(lw);
-    const rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw) : this.rightRows(rw, body);
+    const leftHits: Hits = [];
+    const rightHits: Hits = [];
+    const lrows = narrow ? [] : this.leftRows(lw, leftHits);
+    const rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw, rightHits) : this.rightRows(rw, body, rightHits);
     const b = (t: string): Seg => seg(t, "dim");
     const out: Row[] = [];
     const room = narrow ? W - 3 : lw - 1;
@@ -499,10 +506,47 @@ export class ConfigUi {
         : this.nav.focus === "picker"
         ? "type to search · ↑/↓ · ⏎ pin · Tab add/remove fallback · ⎋ back"
         : this.nav.focus === "items"
-          ? "↑/↓ item · ←/→ adjust · ⏎ change · ⌫ reset · ⎋ back"
-          : "↑/↓ section · ⏎/→ open · ⎋ close";
+          ? "↑/↓ item · ←/→ adjust · ⏎ change · ⌫ reset · ⎋ or click title: back"
+          : "↑/↓ or click · ⏎/→ open · ⎋ close";
     out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2), b("│")]);
     out.push([b(`╰${"─".repeat(W - 2)}╯`)]);
+    this.layout = { lw: narrow ? 0 : lw, left: leftHits, right: rightHits, body };
     return out.map((r) => paint(fitRow(r, W), this.theme));
+  }
+
+  /** Pasted text: typed into the search box or text editor; newlines become spaces; ignored elsewhere. */
+  paste(text: string): void {
+    if (this.nav.focus !== "picker" && this.nav.focus !== "editor") return;
+    for (const ch of text.replace(/[\r\n]+/g, " ")) if (ch >= " " && ch !== "\x7f") this.apply(reduce(this.nav, { name: "char", char: ch }, this.env));
+    this.requestRender();
+  }
+
+  // ── mouse ─────────────────────────────────────────────────────────────────
+
+  /** A mouse report; `row`/`col` are zero-based inside the panel as drawn by the last `render`. */
+  handleMouse(ev: { row: number; col: number; button: string; action: string }): void {
+    if (ev.action !== "press" || !this.layout) return;
+    const { lw, left, right, body } = this.layout;
+    let target: Target | undefined;
+    if (ev.row === 0) target = { t: "back" };
+    else if (ev.row >= 1 && ev.row <= body) {
+      const r = ev.row - 1;
+      if (lw && ev.col >= 1 && ev.col <= lw) target = left[r];
+      else if (ev.col >= (lw ? lw + 2 : 1)) target = right[r];
+    }
+    if (!this.apply(reduceMouse(this.nav, { button: ev.button, target }, this.env))) this.requestRender();
+  }
+
+  /** Run a reducer result; true when the editor closed. */
+  private apply(res: { nav: Nav; effects: Effect[] }): boolean {
+    this.nav = res.nav;
+    for (const e of res.effects) {
+      if (e.type === "close") {
+        this.close();
+        return true;
+      }
+      this.commit(e.change);
+    }
+    return false;
   }
 }

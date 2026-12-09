@@ -583,15 +583,22 @@ export class Autorouter {
       apply: (c) => this.applyChange(c)[0],
     };
     let changes = 0;
+    // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
+    const nodes = await import("./configview.tsx").catch(() => undefined);
     await ctx.ui.custom<undefined>(
       (tui, theme, _kb, done) => {
-        const view = new ConfigUi(host, theme, () => tui.size(), () => tui.requestRender(), () => {
-          changes = view.changes;
-          done(undefined);
-        });
+        const make = (requestRender: () => void) => {
+          const view: ConfigUi = new ConfigUi(host, theme, () => tui.size(), requestRender, () => {
+            changes = view.changes;
+            done(undefined);
+          });
+          return view;
+        };
+        if (nodes) return nodes.configNode(make);
+        const view = make(() => tui.requestRender());
         return { render: (w: number) => view.render(w), handleInput: (d: string) => view.handleInput(d) };
       },
-      { overlay: true },
+      { overlay: true, mouse: "click" },
     );
     this.updateStatus(ctx);
     return changes;

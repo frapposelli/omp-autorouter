@@ -306,3 +306,39 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
 
 /** Number of ⎋ presses that close the editor from this state. */
 export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" ? 3 : nav.focus === "items" ? 2 : 1);
+
+/** What a mouse report landed on, as laid out by the last render. */
+export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "back" };
+
+/**
+ * A mouse press. Left click: open a section, change an item (toggle, cycle, open its picker/editor, or
+ * step it up), pin a picker entry; the title bar goes back one level. Right click steps an adjustable
+ * item down. The wheel moves the cursor like ↑/↓. Clicking a section always leaves a picker or editor
+ * (cancelling it), so a click never traps you either.
+ */
+export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, env: Env): { nav: Nav; effects: Effect[] } {
+  const none = { nav, effects: [] as Effect[] };
+  if (ev.button === "wheel-up" || ev.button === "wheel-down") {
+    return nav.focus === "editor" ? none : reduce(nav, { name: ev.button === "wheel-up" ? "up" : "down" }, env);
+  }
+  const target = ev.target;
+  if (!target || (ev.button !== "left" && ev.button !== "right")) return none;
+  if (target.t === "back") return nav.focus === "sections" ? none : reduce(nav, { name: "esc" }, env);
+  if (target.t === "section") {
+    if (ev.button !== "left" || target.index < 0 || target.index >= env.sections()) return none;
+    return { nav: { ...nav, focus: "items", section: target.index, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0 } }, effects: [] };
+  }
+  if (target.t === "entry") {
+    if (nav.focus !== "picker" || ev.button !== "left") return none;
+    const specs = env.pickerSpecs(nav);
+    if (target.index < 0 || target.index >= specs.length) return none;
+    return reduce({ ...nav, picker: { ...nav.picker, cursor: target.index } }, { name: "enter" }, env);
+  }
+  if (nav.focus === "picker" || nav.focus === "editor") return none;
+  const items = env.items(nav);
+  const it = items[target.index];
+  if (!it) return none;
+  const at: Nav = { ...nav, focus: "items", item: target.index };
+  if (ev.button === "right") return it.adjust ? reduce(at, { name: "left" }, env) : { nav: at, effects: [] };
+  return reduce(at, { name: "enter" }, env);
+}
