@@ -132,7 +132,14 @@ export class ConfigUi {
 
   private commit(c: UiChange): void {
     const before = this.host.cfg().tiers.length;
-    const warn = this.host.apply(c);
+    let warn: string | undefined;
+    try {
+      warn = this.host.apply(c);
+    } catch (err) {
+      // The config file could not be read or written (hand-edited into invalid JSON, read-only, disk full).
+      this.message = { text: `not saved: ${(err as Error)?.message ?? err}`, tone: "error" };
+      return;
+    }
     if (!warn) this.followTierChange(c, before);
     this.changes++;
     this.message = warn ? { text: warn, tone: "warning" } : undefined;
@@ -140,7 +147,13 @@ export class ConfigUi {
 
   private undo(): void {
     const kindBefore = this.current().kind;
-    const what = this.host.undo();
+    let what: string | undefined;
+    try {
+      what = this.host.undo();
+    } catch (err) {
+      this.message = { text: `not undone: ${(err as Error)?.message ?? err}`, tone: "error" };
+      return;
+    }
     this.message = what ? { text: `undid: ${what}`, tone: "success" } : { text: "nothing to undo", tone: "dim" };
     if (!what) return;
     this.changes = Math.max(0, this.changes - 1);
@@ -295,7 +308,8 @@ export class ConfigUi {
         enter: unsetAct("evaluator.omp.model"),
       },
     ];
-    if (this.judges === undefined) items.push({ label: this.judgesError ? "unavailable" : "loading…", value: [seg(this.judgesError ?? "asking omp for judge models", this.judgesError ? "error" : "dim")] });
+    if (this.judgesError !== undefined) items.push({ label: "unavailable", value: [seg(this.judgesError, "error")], help: "omp could not list its judge models. ⏎ asks again.", enter: { type: "reloadJudges" } });
+    else if (this.judges === undefined) items.push({ label: "loading…", value: [seg("asking omp for judge models", "dim")] });
     for (const j of this.judges ?? []) {
       const on = sel.includes(j.id);
       items.push({
@@ -349,7 +363,8 @@ export class ConfigUi {
       case "pool":
         return this.poolItems();
       case "judge":
-        if (this.judges === undefined && !this.judgesLoading) this.loadJudges();
+        // Once per editor: a failed listing is shown and retried only on request, never on repaint.
+        if (this.judges === undefined && this.judgesError === undefined && !this.judgesLoading) this.loadJudges();
         return this.judgeItems();
       case "policy":
         return this.policyItems();
@@ -359,9 +374,11 @@ export class ConfigUi {
   }
 
   private loadJudges(): void {
+    if (this.judgesLoading) return;
     this.judgesLoading = true;
-    this.host
-      .judges()
+    this.judgesError = undefined;
+    Promise.resolve()
+      .then(() => this.host.judges())
       .then((j) => {
         this.judges = j;
       })
@@ -636,8 +653,42 @@ export class ConfigUi {
         return true;
       }
       if (e.type === "undo") this.undo();
+      else if (e.type === "reloadJudges") this.loadJudges();
       else this.commit(e.change);
     }
     return false;
   }
+}
+
+/** The editor's entry points as the host calls them. */
+export interface GuardedView {
+  render(width: number): string[];
+  handleInput(data: string): void;
+  paste(text: string): void;
+  handleMouse(ev: { row: number; col: number; button: string; action: string }): void;
+}
+
+/**
+ * Last line of defence between the editor and the host: an exception from any entry point is reported
+ * once through `onError` (which closes the editor) and never reaches omp's input or paint loop. After
+ * that the view is inert, so a broken editor cannot trap the keyboard.
+ */
+export function guardView(view: GuardedView, onError: (err: unknown) => void): GuardedView {
+  let dead = false;
+  const run = <T>(fn: () => T, fallback: T): T => {
+    if (dead) return fallback;
+    try {
+      return fn();
+    } catch (err) {
+      dead = true;
+      onError(err);
+      return fallback;
+    }
+  };
+  return {
+    render: (width) => run(() => view.render(width), []),
+    handleInput: (data) => run(() => view.handleInput(data), undefined),
+    paste: (text) => run(() => view.paste(text), undefined),
+    handleMouse: (ev) => run(() => view.handleMouse(ev), undefined),
+  };
 }

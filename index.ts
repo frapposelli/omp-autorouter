@@ -41,8 +41,8 @@ import type { ExplainView, LogEntry, TierView } from "./reports.ts";
 import { backtestRows, breakerRows, configChangeRows, dryRunRows, explainRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
 import type { StatusView } from "./statusview.ts";
 import { statusRows } from "./statusview.ts";
-import type { ConfigUiHost, UiChange } from "./configui.ts";
-import { ConfigUi } from "./configui.ts";
+import type { ConfigUiHost, GuardedView, UiChange } from "./configui.ts";
+import { ConfigUi, guardView } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
 import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
@@ -63,6 +63,11 @@ interface Pending {
   failed: boolean;
   /** Redacted, bounded prompt kept in memory only for judge scoring. */
   prompt?: string;
+}
+
+/** What configview.tsx provides: the editor mounted as a node that also receives mouse reports and pastes. */
+interface ViewModule {
+  configNode(make: (requestRender: () => void) => GuardedView): unknown;
 }
 
 /** One undoable editor change: the config file before it, and the learned stats it moved or dropped. */
@@ -800,7 +805,7 @@ export class Autorouter {
   }
 
   /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */
-  async configure(ctx: ExtensionContext): Promise<number> {
+  async configure(ctx: ExtensionContext, loadView: () => Promise<ViewModule | undefined> = () => import("./configview.tsx")): Promise<number> {
     const host: ConfigUiHost = {
       cfg: () => this.cfg,
       catalog: () => ctx.models.list(),
@@ -813,26 +818,42 @@ export class Autorouter {
       undoDepth: () => this.undoDepth(),
     };
     let changes = 0;
+    let failure: unknown;
     this.beginHistory();
-    // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
-    const nodes = await import("./configview.tsx").catch(() => undefined);
-    await ctx.ui.custom<undefined>(
-      (tui, theme, _kb, done) => {
-        const make = (requestRender: () => void) => {
-          const view: ConfigUi = new ConfigUi(host, theme, () => tui.size(), requestRender, () => {
-            changes = view.changes;
-            done(undefined);
-          });
-          return view;
-        };
-        if (nodes) return nodes.configNode(make);
-        const view = make(() => tui.requestRender());
-        return { render: (w: number) => view.render(w), handleInput: (d: string) => view.handleInput(d) };
-      },
-      { overlay: true, mouse: "click" },
-    );
-    this.endHistory();
-    this.updateStatus(ctx);
+    try {
+      // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
+      const nodes = await loadView().catch(() => undefined);
+      await ctx.ui.custom<undefined>(
+        (tui, theme, _kb, done) => {
+          const make = (requestRender: () => void): GuardedView => {
+            const view: ConfigUi = new ConfigUi(host, theme, () => tui.size(), requestRender, () => {
+              changes = view.changes;
+              done(undefined);
+            });
+            return guardView(view, (err) => {
+              failure = err;
+              changes = view.changes;
+              done(undefined);
+            });
+          };
+          if (nodes) {
+            try {
+              return nodes.configNode(make);
+            } catch {
+              // Fall through to the plain rows object.
+            }
+          }
+          const view = make(() => tui.requestRender());
+          return { render: (w: number) => view.render(w), handleInput: (d: string) => view.handleInput(d) };
+        },
+        { overlay: true, mouse: "click" },
+      );
+      if (failure !== undefined) throw new Error(`the editor closed after an error: ${(failure as Error)?.message ?? failure}${changes ? ` (${changes} earlier change${changes === 1 ? " is" : "s are"} saved)` : ""}`);
+    } finally {
+      // Whatever happened to the overlay, the undo history must not outlive it.
+      this.endHistory();
+      this.updateStatus(ctx);
+    }
     return changes;
   }
 

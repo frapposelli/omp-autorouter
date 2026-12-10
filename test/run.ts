@@ -26,10 +26,10 @@ import type { Weave } from "../statusbar.ts";
 import type { StatusView } from "../statusview.ts";
 import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
 import { plainRows, renderRows } from "../report.ts";
-import { ConfigUi } from "../configui.ts";
+import { ConfigUi, guardView } from "../configui.ts";
 import type { Env, Nav } from "../configfsm.ts";
 import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../configfsm.ts";
-import type { UiChange } from "../configui.ts";
+import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
 import { fitText, redact, textCost } from "../textutil.ts";
@@ -1432,6 +1432,207 @@ test("/router explain: one decision in full, in the style of the other reports",
   const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
   for (const w of [24, 60]) for (const r of renderRows(router.explainView(), tag, w)) assert.ok([...strip(r)].length <= w, `explain row too wide at ${w}`);
   assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning>  ·  dry run<\/>/);
+});
+
+/** An editor over the default config with a stub host; `over` replaces host members. */
+function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => void = () => {}) {
+  const cfg = cfgWith({});
+  const state = { closed: false };
+  const host: ConfigUiHost = {
+    cfg: () => cfg,
+    catalog: () => CATALOG,
+    facade: () => facade(),
+    currentKey: () => "local/qwen",
+    judges: async () => [],
+    judgeStatus: () => ({}),
+    apply: () => undefined,
+    undo: () => undefined,
+    undoDepth: () => 0,
+    ...over,
+  };
+  const ui: ConfigUi = new ConfigUi(host, { fg: (_t: string, s: string) => s }, () => ({ columns: 100, rows: 40 }), () => onRender(ui), () => {
+    state.closed = true;
+  });
+  return { ui, state, screen: () => ui.render(100).join("\n") };
+}
+const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+
+test("editor: a failed judge listing is asked for once, shown, and retried only on Enter", async () => {
+  let calls = 0;
+  let fail = true;
+  // The host repaints whenever asked, as omp does; with a load triggered from render that is an endless loop.
+  const { ui, screen } = editorWith(
+    {
+      judges: async () => {
+        calls++;
+        if (fail) throw new Error("gateway down");
+        return [{ id: "typesafe/jev-1", api: "typesafe" }];
+      },
+    },
+    (view) => view.render(100),
+  );
+  ui.handleInput("\x1b[B".repeat(5)); // rest the cursor on Judge: the right pane shows it
+  assert.match(screen(), /Judge/);
+  await tick();
+  for (let i = 0; i < 50; i++) screen();
+  await tick();
+  assert.equal(calls, 1, "repaints must not ask again");
+  assert.match(screen(), /unavailable\s+gateway down/);
+  ui.handleInput("\r\x1b[B"); // into the section, onto the "unavailable" row
+  assert.match(screen(), /❯ unavailable/);
+  ui.handleInput("\r");
+  await tick();
+  assert.equal(calls, 2, "Enter on the row asks again");
+  assert.match(screen(), /unavailable\s+gateway down/);
+  fail = false;
+  ui.handleInput("\r");
+  await tick();
+  assert.equal(calls, 3);
+  assert.match(screen(), /typesafe\/jev-1/);
+  assert.doesNotMatch(screen(), /unavailable/);
+  for (let i = 0; i < 20; i++) screen();
+  await tick();
+  assert.equal(calls, 3, "a loaded list is not fetched again");
+  // a host that throws instead of rejecting is handled the same way
+  let syncCalls = 0;
+  const sync = editorWith({
+    judges: () => {
+      syncCalls++;
+      throw new Error("no gateway");
+    },
+  });
+  sync.ui.handleInput("\x1b[B".repeat(5));
+  sync.screen();
+  await tick();
+  assert.match(sync.screen(), /unavailable\s+no gateway/);
+  assert.equal(syncCalls, 1);
+});
+test("editor: a change or undo that cannot be saved is reported in the panel, not thrown at the host", () => {
+  let broken = true;
+  const applied: UiChange[] = [];
+  const { ui, state, screen } = editorWith({
+    apply: (c) => {
+      if (broken) throw new SyntaxError("JSON Parse error: Property name must be a string literal");
+      applied.push(c);
+      return undefined;
+    },
+    undo: () => {
+      throw new Error("EROFS: read-only file system");
+    },
+    undoDepth: () => 1,
+  });
+  ui.handleInput("\x1b[B\x1b[B\r"); // complex tier
+  ui.handleInput("\x1b[B\x1b[B"); // Thinking
+  assert.doesNotThrow(() => ui.handleInput("\x1b[C"));
+  assert.match(screen(), /not saved: JSON Parse error/);
+  assert.doesNotMatch(screen(), /1 saved/, "a failed change is not counted as saved");
+  assert.doesNotThrow(() => ui.handleInput("u"));
+  assert.match(screen(), /not undone: EROFS/);
+  assert.doesNotThrow(() => ui.handleMouse({ row: 0, col: 3, button: "left", action: "press" }));
+  // the editor still works once the file is fixed, and still closes
+  broken = false;
+  ui.handleInput("\r\x1b[C"); // back into the tier; the cursor is still on Thinking
+  assert.deepEqual(applied, [{ kind: "tier", index: 2, patch: { thinking: "xhigh" } }]);
+  assert.match(screen(), /1 saved/);
+  ui.handleInput("\x1b\x1b");
+  assert.equal(state.closed, true);
+});
+test("editor: guardView reports the first exception from any entry point once and goes inert", () => {
+  const errors: unknown[] = [];
+  let explode = false;
+  const calls: string[] = [];
+  const inner: GuardedView = {
+    render: (w) => {
+      if (explode) throw new Error("render blew up");
+      return [`w=${w}`];
+    },
+    handleInput: (d) => void calls.push(`key:${d}`),
+    paste: (text) => void calls.push(`paste:${text}`),
+    handleMouse: () => {
+      throw new Error("mouse blew up");
+    },
+  };
+  const view = guardView(inner, (err) => errors.push(err));
+  assert.deepEqual(view.render(7), ["w=7"]);
+  view.handleInput("a");
+  view.paste("b");
+  assert.deepEqual(calls, ["key:a", "paste:b"]);
+  explode = true;
+  assert.deepEqual(view.render(7), [], "a throwing paint draws nothing");
+  assert.equal((errors[0] as Error).message, "render blew up");
+  view.handleInput("c");
+  view.handleMouse({ row: 0, col: 0, button: "left", action: "press" });
+  explode = false;
+  assert.deepEqual(view.render(7), []);
+  assert.deepEqual(calls, ["key:a", "paste:b"], "nothing reaches a view that failed");
+  assert.equal(errors.length, 1, "reported once");
+  const mouse = guardView(inner, (err) => errors.push(err));
+  assert.doesNotThrow(() => mouse.handleMouse({ row: 0, col: 0, button: "left", action: "press" }));
+  assert.equal((errors[1] as Error).message, "mouse blew up");
+});
+test("editor: configure() always ends the undo history, falls back when the node view fails, and closes on an editor error", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  type Plain = { render(w: number): string[]; handleInput(d: string): void };
+  const tui = { size: () => ({ columns: 100, rows: 40 }), requestRender() {} };
+  const theme = { fg: (_t: string, s: string) => s };
+  const withCustom = (custom: (factory: (...a: unknown[]) => unknown) => Promise<unknown>, models = m.ctx.models) =>
+    ({ ...(m.ctx as object), mode: "tui", models, ui: { ...(m.ctx.ui as object), custom } }) as unknown as ExtensionContext;
+  /** A host that mounts the view and runs `drive` against it; resolves when the view calls done. */
+  const mount = (drive: (view: Plain) => void) => (factory: (...a: unknown[]) => unknown) => {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    drive(factory(tui, theme, {}, resolve) as Plain);
+    return promise;
+  };
+  const noNode = async () => undefined;
+
+  // 1. the host rejects the dialog: the error surfaces, and later changes are not recorded as undoable
+  await assert.rejects(router.configure(withCustom(async () => Promise.reject(new Error("dialog aborted"))), noNode), /dialog aborted/);
+  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
+  assert.equal(router.undoDepth(), 0, "history ended although the dialog failed");
+
+  // 2. the node view throws while mounting: the plain keys-only view is used instead
+  let frames = 0;
+  const saved = await router.configure(
+    withCustom(
+      mount((view) => {
+        frames = view.render(100).length;
+        view.handleInput("\x1b[B\x1b[B\r\x1b[B\x1b[B\x1b[C"); // complex › Thinking → next
+        view.handleInput("\x1b\x1b");
+      }),
+    ),
+    async () => ({
+      configNode: () => {
+        throw new Error("jsx runtime mismatch");
+      },
+    }),
+  );
+  assert.ok(frames > 10, "the fallback view rendered");
+  assert.equal(saved, 1);
+  assert.equal(router.cfg.tiers[2].thinking, "xhigh");
+  assert.equal(router.undoDepth(), 0);
+
+  // 3. the editor itself throws (model catalog unavailable mid-session): it closes, says why, and cleans up
+  let afterError: string[] = ["not rendered"];
+  const brokenModels = { ...m.ctx.models, list: () => { throw new Error("catalog unavailable"); } } as typeof m.ctx.models;
+  await assert.rejects(
+    router.configure(
+      withCustom(
+        mount((view) => {
+          assert.doesNotThrow(() => view.render(100));
+          assert.doesNotThrow(() => view.handleInput("\r"));
+          afterError = view.render(100);
+        }),
+        brokenModels,
+      ),
+      noNode,
+    ),
+    /the editor closed after an error: catalog unavailable/,
+  );
+  assert.deepEqual(afterError, [], "the failed view draws nothing and takes no more input");
+  router.applyChange({ kind: "unset", path: "routing.minConfidence" });
+  assert.equal(router.undoDepth(), 0);
 });
 
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {

@@ -30,6 +30,11 @@ All notable changes to this project are documented here. The format follows
 - A tier named `constructor`, `toString` or similar corrupted the learning state; such names are now refused.
   A corpus line with `"expected": "__proto__"` could modify `Object.prototype` for the whole omp process; labels
   that are not configured tiers are now scored as unlabeled and reported, and count tables only use own keys.
+- `/router models`: when listing judges failed, the Judge section asked again on every repaint (hundreds of
+  requests a second). It now asks once, shows the error, and retries when you press Enter on it.
+- `/router models`: an edit or undo that could not be saved (config file hand-edited into invalid JSON, read-only,
+  disk full) threw into omp's input loop. The panel now shows `not saved: …`. Any other exception in the editor
+  closes it with a message instead of reaching the host, and the undo history always ends with the editor.
 - Exceptions in the `retry_fallback_applied` and `session_shutdown` handlers, and in `/router` output, are contained.
 
 ## [0.2.0] - 2026-12-10

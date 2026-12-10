@@ -4,9 +4,9 @@
 // pi-tui JSX runtime exists only inside the omp host; without it the editor falls back to keys only.
 
 import { signal } from "@oh-my-pi/pi-tui";
-import type { ConfigUi } from "./configui.ts";
+import type { GuardedView } from "./configui.ts";
 
-export function configNode(make: (requestRender: () => void) => ConfigUi) {
+export function configNode(make: (requestRender: () => void) => GuardedView) {
   const rev = signal(0);
   const view = make(() => rev.set(rev() + 1));
   return (
