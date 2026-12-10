@@ -9,6 +9,14 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - `routing.routeSubagents.byAgentName` never matched: omp's `before_subagent_spawn` event carries the agent name as a
   string, and the router read it as an object. Mappings by agent name now apply; `byRole` was unaffected.
+- A `learning.json` that is not valid JSON was read as empty and overwritten by the next update. It is now moved to
+  `learning.json.corrupt`, a config warning says so, and learning starts fresh.
+- An error while recording a provider retry or the end of a turn was discarded. Every handler the router registers
+  with omp now logs its failures under the event's name (omp's log) and still never throws into omp.
+- Only a missing file is treated as missing. A log rotation that fails, a salt file that cannot be read, or a config
+  path that cannot be resolved (for example a symlink loop) is now an error instead of being handled as "no file yet".
+- When the editor's mouse-capable view cannot be loaded or mounted, the reason is logged; the keys-only panel is still
+  used.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type

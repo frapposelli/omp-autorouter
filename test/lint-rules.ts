@@ -55,6 +55,18 @@ const cases: Case[] = [
     code: 'import { configNode } from "./configview.tsx";\nimport type { configNode as T } from "./configview.tsx";\nexport const load = () => import("./configview.tsx");\nexport const x: T = configNode;\n',
     errors: [/needs omp's JSX runtime.*dynamic `import\(\)`/s],
   },
+  {
+    name: "host handlers: a bare handler, inline or by name, is refused and the message shows the wrapped form",
+    file: "index.ts",
+    code: 'declare const pi: { on(e: string, h: unknown): void };\ndeclare const handler: () => void;\npi.on("agent_end", () => {\n  try {\n    handler();\n  } catch {}\n});\npi.on("input", handler);\n',
+    errors: [/guarded\(pi, "event", handler\).*never an empty one/s, /guarded\(pi, "event", handler\)/],
+  },
+  {
+    name: "host handlers: a guarded handler is fine",
+    file: "index.ts",
+    code: 'declare const pi: { on(e: string, h: unknown): void };\ndeclare function guarded(pi: unknown, e: string, h: () => void): () => void;\npi.on("agent_end", guarded(pi, "agent_end", () => {}));\n',
+    errors: [],
+  },
 ];
 
 const eslint = new ESLint({

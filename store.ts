@@ -1,9 +1,22 @@
 // Persistent state: append-only JSONL logs + atomic JSON documents under the state dir.
-// Pure module (node:fs / node:path only).
 
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { errorCode, errorMessage } from "./textutil.ts";
+
+/** A JSON document that did not parse. It was moved aside, so it is neither lost nor read again. */
+export class CorruptFileError extends Error {
+  constructor(
+    file: string,
+    /** Where the unparsable file was moved to. */
+    readonly keptAs: string,
+    why: string,
+  ) {
+    super(`${path.basename(file)} is not valid JSON (${why}); kept as ${keptAs}`);
+    this.name = "CorruptFileError";
+  }
+}
 
 /** Records of one JSONL file, oldest first; with a limit only the tail of the file is read. */
 function readRecords<T>(file: string, limit?: number): T[] {
@@ -11,7 +24,7 @@ function readRecords<T>(file: string, limit?: number): T[] {
   try {
     fd = fs.openSync(file, "r");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (errorCode(err) === "ENOENT") return [];
     throw err;
   }
   try {
@@ -54,7 +67,7 @@ function acquireLock(lock: string): boolean {
       fs.closeSync(fs.openSync(lock, "wx", 0o600));
       return true;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+      if (errorCode(err) !== "EEXIST") return false;
     }
     try {
       if (Date.now() - fs.statSync(lock).mtimeMs > STALE_LOCK_MS) {
@@ -99,8 +112,8 @@ export class Store {
     const file = this.file(name);
     try {
       if (fs.statSync(file).size >= maxBytes) fs.renameSync(file, `${file}.1`);
-    } catch {
-      // No file yet.
+    } catch (err) {
+      if (errorCode(err) !== "ENOENT") throw err;
     }
     fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
   }
@@ -112,8 +125,8 @@ export class Store {
     try {
       const s = fs.readFileSync(file, "utf8").trim();
       if (s.length >= 16) return s;
-    } catch {
-      // Created below.
+    } catch (err) {
+      if (errorCode(err) !== "ENOENT") throw err;
     }
     const s = randomBytes(24).toString("hex");
     try {
@@ -144,13 +157,26 @@ export class Store {
     return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
   }
 
+  /**
+   * The parsed document, or undefined when there is none. A file that is not valid JSON is moved to
+   * `<name>.corrupt` and reported with a CorruptFileError: the next read starts clean, and what was in
+   * the file can still be recovered by hand.
+   */
   readJson<T>(name: string): T | undefined {
+    const file = this.file(name);
+    let text: string;
     try {
-      return JSON.parse(fs.readFileSync(this.file(name), "utf8")) as T;
+      text = fs.readFileSync(file, "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      if (err instanceof SyntaxError) return undefined;
+      if (errorCode(err) === "ENOENT") return undefined;
       throw err;
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch (err) {
+      const keptAs = `${file}.corrupt`;
+      fs.renameSync(file, keptAs);
+      throw new CorruptFileError(file, keptAs, errorMessage(err));
     }
   }
 

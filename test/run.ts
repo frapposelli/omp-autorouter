@@ -689,7 +689,8 @@ class FakeGateway implements GatewayTransport {
 }
 // ── extension integration (mock host) ───────────────────────────────────────
 function mockHost(classifierChoice: () => string | Error) {
-  const handlers: Record<string, Function> = {};
+  type Handler = (event: unknown, ctx: unknown) => unknown;
+  const handlers: Record<string, Handler> = {};
   const commands: Record<string, { handler: Function }> = {};
   type FakeModel = CatalogModel;
   const models = facade();
@@ -699,11 +700,12 @@ function mockHost(classifierChoice: () => string | Error) {
     setModelCalls: [] as FakeModel[],
     entries: [] as unknown[],
     notifications: [] as string[],
+    logs: [] as string[],
     status: "",
     messages: [] as unknown[],
   };
   const pi = {
-    on: (ev: string, h: Function) => (handlers[ev] = h),
+    on: (ev: string, h: Handler) => (handlers[ev] = h),
     registerCommand: (n: string, def: { handler: Function }) => (commands[n] = def),
     setLabel: () => {},
     setModel: async (m: FakeModel) => {
@@ -715,7 +717,7 @@ function mockHost(classifierChoice: () => string | Error) {
     setThinkingLevel: (l: string) => (host.thinking = l),
     appendEntry: (_t: string, d: unknown) => host.entries.push(d),
     sendMessage: (m: unknown) => host.messages.push(m),
-    logger: { warn() {}, error() {} },
+    logger: { warn: (m: string) => host.logs.push(`warn ${m}`), error: (m: string) => host.logs.push(`error ${m}`) },
   };
   const ctx = {
     hasUI: true,
@@ -945,7 +947,7 @@ test("before_subagent_spawn: the event omp emits (agent is the definition name) 
       { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] },
       m.ctx,
     );
-  assert.equal(emitSpawn("explore")?.model, "local/qwen");
+  assert.partialDeepStrictEqual(emitSpawn("explore"), { model: "local/qwen" });
   assert.equal(emitSpawn("other"), undefined);
 });
 
@@ -2154,6 +2156,73 @@ test("handlers never throw: a broken config still registers /router, and a hosti
     await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
   await assert.doesNotReject(async () => m.commands.router.handler("status", hostile));
 });
+test("host handlers: a failure is logged under the event's name; none throws and none is silent", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  registerAutorouter(m.pi, { gateway: m.gateway });
+  const broken = new Proxy(m.ctx, {
+    get() {
+      throw new Error("ctx exploded");
+    },
+  });
+  const events: Array<[string, unknown]> = [
+    ["session_start", {}],
+    ["input", { text: "a prompt that needs routing", source: "interactive" }],
+    ["before_agent_start", { prompt: "another prompt that needs routing" }],
+    ["auto_retry_start", {}],
+    ["retry_fallback_applied", {}],
+    ["agent_end", { messages: [] }],
+  ];
+  for (const [name, event] of events) {
+    assert.equal(await m.handlers[name](event, broken), undefined, `${name} answers undefined`);
+    assert.ok(
+      m.host.logs.includes(`error autorouter ${name}: ctx exploded`),
+      `${name} logged its failure: ${m.host.logs.join(" | ")}`,
+    );
+  }
+});
+test("store and config files: only a missing file is treated as missing; other failures surface", () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "narrow-"));
+  const store = new Store(dir);
+  // The rotation target is a non-empty directory, so the rename fails: the append must not go ahead as if nothing happened.
+  fs.writeFileSync(path.join(dir, "log.jsonl"), "x".repeat(64));
+  fs.mkdirSync(path.join(dir, "log.jsonl.1", "occupied"), { recursive: true });
+  assert.throws(() => store.appendJsonl("log.jsonl", { a: 1 }, 32));
+  assert.equal(fs.readFileSync(path.join(dir, "log.jsonl"), "utf8"), "x".repeat(64));
+  // No file yet is still fine.
+  store.appendJsonl("fresh.jsonl", { a: 1 }, 32);
+  assert.deepEqual(store.readJsonl("fresh.jsonl"), [{ a: 1 }]);
+  // A config path that cannot be resolved (a symlink loop) is an error, not "a new file" written over the link.
+  const loop = path.join(dir, "loop.json");
+  fs.symlinkSync(loop, loop);
+  assert.throws(() => writeUserConfig(loop, { enabled: false }), /ELOOP/);
+  assert.ok(fs.lstatSync(loop).isSymbolicLink(), "the link was left alone");
+});
+test("learning state that is not valid JSON is kept aside and reported, never overwritten in silence", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
+  const file = path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+  fs.writeFileSync(file, '{"v":1,"tiers":{"simple":{"bias":0.4');
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  assert.ok(
+    router.warnings.some((w) => /learning state unreadable \(learning\.json is not valid JSON/.test(w)),
+    router.warnings.join(" | "),
+  );
+  assert.equal(
+    fs.readFileSync(`${file}.corrupt`, "utf8"),
+    '{"v":1,"tiers":{"simple":{"bias":0.4',
+    "the damaged file is kept",
+  );
+  assert.equal(fs.existsSync(file), false);
+  // The next update starts from a clean state and is saved.
+  router.reward("d1", "simple", -1, "explicit");
+  assert.equal(parseLearning(JSON.parse(fs.readFileSync(file, "utf8"))).tiers.simple.n, 1);
+  fs.rmSync(`${file}.corrupt`);
+  if (before === undefined) fs.rmSync(file);
+  else fs.writeFileSync(file, before);
+});
 test("config paths: list containers are made from the next segment; unset closes gaps and ignores inherited keys", () => {
   const o: Record<string, unknown> = {};
   setPath(o, "tiers.0.thinking", "high");
@@ -3109,6 +3178,10 @@ test("editor: configure() always ends the undo history, falls back when the node
     }),
   );
   assert.ok(frames > 10, "the fallback view rendered");
+  assert.ok(
+    m.host.logs.some((l) => /^warn autorouter: the editor's node view did not mount \(jsx runtime mismatch\)/.test(l)),
+    "the reason the node view was not used is logged",
+  );
   assert.equal(saved, 1);
   assert.equal(router.cfg.tiers[2].thinking, "xhigh");
   assert.equal(router.undoDepth(), 0);

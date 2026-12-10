@@ -58,7 +58,7 @@ import { statusRows } from "./statusview.ts";
 import type { ConfigUiHost, GuardedView, UiChange } from "./configui.ts";
 import { ConfigUi, guardView } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
-import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
+import { errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
 import type {
   Classification,
   CorpusItem,
@@ -1113,7 +1113,13 @@ export class Autorouter {
     this.beginHistory();
     try {
       // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
-      const nodes = await loadView().catch(() => undefined);
+      const fallback = (what: string, err: unknown): undefined => {
+        this.pi.logger?.warn?.(
+          `autorouter: the editor's node view ${what} (${errorMessage(err)}); using the keys-only panel`,
+        );
+        return undefined;
+      };
+      const nodes = await loadView().catch((err: unknown) => fallback("did not load", err));
       await ctx.ui.custom<undefined>(
         (tui, theme, _kb, done) => {
           const make = (requestRender: () => void): GuardedView => {
@@ -1136,8 +1142,8 @@ export class Autorouter {
           if (nodes) {
             try {
               return nodes.configNode(make);
-            } catch {
-              // Fall through to the plain rows object.
+            } catch (err) {
+              fallback("did not mount", err);
             }
           }
           const view = make(() => tui.requestRender());
@@ -1539,6 +1545,29 @@ export default async function autorouter(pi: ExtensionAPI): Promise<void> {
   registerAutorouter(pi);
 }
 
+/**
+ * A handler omp can call without risk: a failure, thrown or rejected, is logged under the event's name
+ * and the handler answers `undefined` (no opinion) instead of throwing into omp's event loop.
+ */
+function guarded<A extends unknown[], R>(
+  pi: ExtensionAPI,
+  event: string,
+  handler: (...args: A) => R | Promise<R>,
+): (...args: A) => R | undefined | Promise<R | undefined> {
+  const report = (err: unknown): undefined => {
+    pi.logger?.error?.(`autorouter ${event}: ${errorMessage(err)}`);
+    return undefined;
+  };
+  return (...args) => {
+    try {
+      const result = handler(...args);
+      return result instanceof Promise ? result.catch(report) : result;
+    } catch (err) {
+      return report(err);
+    }
+  };
+}
+
 /** Wires the router into the host; `opts` is the test seam for the classifier transport. */
 export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTransport } = {}): void {
   let router: Autorouter | undefined;
@@ -1559,8 +1588,9 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
     },
   );
 
-  pi.on("session_start", (_event, ctx) => {
-    try {
+  pi.on(
+    "session_start",
+    guarded(pi, "session_start", (_event, ctx) => {
       const r = get();
       if (ctx.agent?.kind !== "main") return;
       r.syncSession(ctx);
@@ -1568,13 +1598,12 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
       r.warmEvaluator();
       if (r.warnings.length && ctx.hasUI)
         ctx.ui.notify(`autorouter config warnings:\n- ${r.warnings.join("\n- ")}`, "warning");
-    } catch (err) {
-      pi.logger?.error?.(`autorouter session_start: ${(err as Error)?.message}`);
-    }
-  });
+    }),
+  );
 
-  pi.on("input", async (event, ctx) => {
-    try {
+  pi.on(
+    "input",
+    guarded(pi, "input", async (event, ctx) => {
       const r = get();
       if (ctx.agent?.kind !== "main") return undefined;
       r.syncSession(ctx);
@@ -1583,59 +1612,49 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
         return undefined;
       }
       await r.route(event.text ?? "", ctx, `input:${event.source ?? "?"}`, (event.images?.length ?? 0) > 0);
-    } catch (err) {
-      pi.logger?.error?.(`autorouter input: ${(err as Error)?.message}`);
-    }
-    return undefined;
-  });
+      return undefined;
+    }),
+  );
 
   // Print/ACP prompts bypass `input`; this catches them (dedupe skips prompts `input` already routed).
-  pi.on("before_agent_start", async (event, ctx) => {
-    try {
+  pi.on(
+    "before_agent_start",
+    guarded(pi, "before_agent_start", async (event, ctx) => {
       if (event.reason === "revive") return undefined;
       await get().route(event.prompt ?? "", ctx, "before_agent_start", (event.images?.length ?? 0) > 0);
-    } catch (err) {
-      pi.logger?.error?.(`autorouter before_agent_start: ${(err as Error)?.message}`);
-    }
-    return undefined;
-  });
-
-  pi.on("before_subagent_spawn", (event, ctx) => {
-    try {
-      return get().subagentModel(event, ctx);
-    } catch (err) {
-      pi.logger?.error?.(`autorouter before_subagent_spawn: ${(err as Error)?.message}`);
       return undefined;
-    }
-  });
+    }),
+  );
 
-  pi.on("auto_retry_start", (_event, ctx) => {
-    if (ctx.agent?.kind !== "main") return;
-    try {
-      get().onRetry(modelKey(ctx.models.current()), ctx);
-    } catch {}
-  });
-  pi.on("retry_fallback_applied", (event, ctx) => {
-    if (ctx.agent?.kind !== "main") return;
-    try {
-      get().onFallback(ctx, event);
-    } catch (err) {
-      pi.logger?.error?.(`autorouter retry_fallback_applied: ${(err as Error)?.message}`);
-    }
-  });
-  pi.on("agent_end", (event, ctx) => {
-    if (ctx.agent?.kind !== "main") return;
-    try {
-      get().onAgentEnd(event.messages, modelKey(ctx.models.current()), ctx);
-    } catch {}
-  });
-  pi.on("session_shutdown", async () => {
-    try {
+  pi.on(
+    "before_subagent_spawn",
+    guarded(pi, "before_subagent_spawn", (event, ctx) => get().subagentModel(event, ctx)),
+  );
+
+  pi.on(
+    "auto_retry_start",
+    guarded(pi, "auto_retry_start", (_event, ctx) => {
+      if (ctx.agent?.kind === "main") get().onRetry(modelKey(ctx.models.current()), ctx);
+    }),
+  );
+  pi.on(
+    "retry_fallback_applied",
+    guarded(pi, "retry_fallback_applied", (event, ctx) => {
+      if (ctx.agent?.kind === "main") get().onFallback(ctx, event);
+    }),
+  );
+  pi.on(
+    "agent_end",
+    guarded(pi, "agent_end", (event, ctx) => {
+      if (ctx.agent?.kind === "main") get().onAgentEnd(event.messages, modelKey(ctx.models.current()), ctx);
+    }),
+  );
+  pi.on(
+    "session_shutdown",
+    guarded(pi, "session_shutdown", async () => {
       await router?.shutdown();
-    } catch (err) {
-      pi.logger?.error?.(`autorouter session_shutdown: ${(err as Error)?.message}`);
-    }
-  });
+    }),
+  );
 
   pi.registerCommand("router", {
     description: "Auto model router: status, config, test, feedback, learning, backtest",

@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { isRecord } from "./textutil.ts";
+import { errorCode, isRecord } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
 
 /** Per-tier constraints applied to the model pool before an `auto` pick. */
@@ -463,7 +463,7 @@ export function readUserConfig(file: string): Record<string, unknown> {
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if (errorCode(err) === "ENOENT") return {};
     throw err;
   }
   const parsed: unknown = JSON.parse(text);
@@ -478,8 +478,8 @@ export function writeUserConfig(file: string, data: Record<string, unknown>): vo
   try {
     target = fs.realpathSync(file);
     mode = fs.statSync(target).mode & 0o777;
-  } catch {
-    // New file.
+  } catch (err) {
+    if (errorCode(err) !== "ENOENT") throw err;
   }
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const tmp = `${target}.${process.pid}.tmp`;

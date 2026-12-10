@@ -33,6 +33,15 @@ export const boundaries = [
           ],
         },
       ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            'CallExpression[callee.object.name="pi"][callee.property.name="on"][arguments.1.callee.name!="guarded"]',
+          message:
+            'A handler registered with omp must never throw into omp\'s event loop, and its failures must be logged. Register it as `pi.on("event", guarded(pi, "event", handler))` (see registerAutorouter in index.ts) and let the handler throw: do not add a try/catch of your own, and never an empty one.',
+        },
+      ],
     },
   },
   {

@@ -8,6 +8,16 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+/** The `code` of a Node system error (ENOENT, EEXIST, …); undefined for anything else. */
+export function errorCode(err: unknown): string | undefined {
+  return isRecord(err) && typeof err.code === "string" ? err.code : undefined;
+}
+
+/** What to show for a caught value: its message when it has one, otherwise the value as text. */
+export function errorMessage(err: unknown): string {
+  return isRecord(err) && typeof err.message === "string" ? err.message : String(err);
+}
+
 /** Credentials recognisable by their own shape, wherever they appear. */
 const TOKEN_PATTERNS: Array<[RegExp, string]> = [
   [/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted:key]"],
