@@ -91,6 +91,28 @@ const cases: Case[] = [
     code: "export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));\n",
     errors: [],
   },
+  {
+    name: "terminal cells: padEnd/padStart and widths from .length are refused in a view; pad, padLeft and cells are fine",
+    file: "reports.ts",
+    code: 'declare function pad(t: string, w: number): string;\ndeclare function padLeft(t: string, w: number): string;\ndeclare function cells(t: string): number;\ndeclare const rows: Array<{ name: string }>;\nexport const w1 = Math.max(...rows.map((r) => r.name.length));\nexport const a = rows[0].name.padEnd(w1) + String(3).padStart(4);\nexport const w2 = Math.max(...rows.map((r) => cells(r.name)));\nexport const b = pad(rows[0].name, w2) + padLeft(String(3), 4) + "█".repeat(rows.length);\n',
+    errors: [
+      /terminal cells.*cells\(text\)/s,
+      /String\.padEnd\/padStart misalign rows.*pad\(text, width\).*padLeft/s,
+      /padEnd\/padStart/,
+    ],
+  },
+  {
+    name: "terminal cells: the same forms outside a view are not this rule's business",
+    file: "learning.ts",
+    code: 'export const id = String(7).padStart(3, "0");\nexport const longest = Math.max(...["a", "bb"].map((s) => s.length));\n',
+    errors: [],
+  },
+  {
+    name: "terminal cells: a view keeps the rules that apply everywhere",
+    file: "configui.ts",
+    code: "declare const i: number, n: number;\nexport const a = Math.max(0, Math.min(n - 1, i));\n",
+    errors: [/clamp\(value, min, max\)/],
+  },
 ];
 
 const eslint = new ESLint({

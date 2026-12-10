@@ -11,7 +11,7 @@ import type { CatalogModel, ModelFacade } from "./models.ts";
 import { buildPool, modelKey, price, resolveTier, tierThinking } from "./models.ts";
 import { clamp, clampIndex } from "./numbers.ts";
 import type { Row, Seg } from "./report.ts";
-import { cells, clip, fitRow, graphemes, glyphWidth, pad, paint, seg, tierToken } from "./report.ts";
+import { cells, clip, fitRow, graphemes, glyphWidth, pad, padLeft, paint, priceSeg, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
 import type { ChipTheme } from "./statusbar.ts";
 import { errorMessage } from "./textutil.ts";
@@ -613,8 +613,8 @@ export class ConfigUi {
         row: [
           mark(key),
           seg(pad(clip(key, keyW), keyW), key === this.host.currentKey() ? "accent" : undefined),
-          price(m) === 0 ? seg("  free      ", "success") : seg(`  $${price(m)}`.padEnd(12), "muted"),
-          seg(`${fmtContext(m.contextWindow).padStart(5)}  `, "dim"),
+          priceSeg(price(m)),
+          seg(`${padLeft(fmtContext(m.contextWindow), 5)}  `, "dim"),
           seg(efforts, "muted"),
         ],
       });
@@ -735,7 +735,7 @@ export class ConfigUi {
     return [
       seg(" resolves to ", "dim"),
       seg(modelKey(m), "accent"),
-      seg(price(m) === 0 ? "  free" : `  $${price(m)}/Mtok`, price(m) === 0 ? "success" : "muted"),
+      priceSeg(price(m), true, 0),
       seg(`  ${fmtContext(m.contextWindow)} ctx  thinking ${thinking}`, "dim"),
     ];
   }

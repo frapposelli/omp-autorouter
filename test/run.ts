@@ -59,7 +59,7 @@ import { ConfigUi, guardView } from "../configui.ts";
 import type { Env, Nav } from "../configfsm.ts";
 import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../configfsm.ts";
 import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
-import { helpRows, logRows, modelsRows } from "../reports.ts";
+import { helpRows, logRows, modelsRows, tierRows } from "../reports.ts";
 import { litCells, renderChip, wovenLayout } from "../statusbar.ts";
 import { clamp, clampIndex, percent } from "../numbers.ts";
 import {
@@ -233,6 +233,27 @@ test("confidence meter: the chip and the reports light the same cells for the sa
     );
     assert.equal([...chip].filter((g) => g === "▰").length, lit, `chip at ${confidence}`);
   }
+});
+test("report columns are sized in terminal cells: a wide-glyph model id is shown whole and the next column lines up", () => {
+  const view = (name: string, model: string, thinking: string) => ({
+    name,
+    rank: 0,
+    candidates: [],
+    model,
+    thinking,
+    price: 3,
+    bias: 0,
+    gate: 0,
+    n: 0,
+    positive: 0,
+    negative: 0,
+  });
+  const rows = plainRows(tierRows([view("a", "p/模型模型", "low"), view("b", "p/plain", "high")], false)).split("\n");
+  assert.ok(rows[0].includes("p/模型模型"), rows[0]);
+  const column = (row: string, word: string) => cells(row.slice(0, row.indexOf(word)));
+  assert.equal(column(rows[0], "low"), column(rows[1], "high"));
+  // Prices share one cell format wherever they are shown.
+  assert.ok(rows[0].includes("$3/Mtok") && rows[1].includes("$3/Mtok"));
 });
 test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () => {
   const f = path.join(tmp, "broken.json");

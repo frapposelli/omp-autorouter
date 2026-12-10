@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
   path that cannot be resolved (for example a symlink loop) is now an error instead of being handled as "no file yet".
 - When the editor's mouse-capable view cannot be loaded or mounted, the reason is logged; the keys-only panel is still
   used.
+- Report columns (`/router status`, `models list`, `log`, `backtest`, `help`) are sized and padded in terminal cells
+  everywhere. A model id or tier name with wide glyphs (CJK, emoji) was measured in UTF-16 units in several tables, so
+  it was cut short although there was room.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type

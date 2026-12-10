@@ -8,6 +8,16 @@ import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 const SOURCES = ["**/*.ts", "**/*.tsx"];
+/** Modules that draw terminal rows. */
+const VIEWS = [
+  "report.ts",
+  "reports.ts",
+  "statusview.ts",
+  "statusbar.ts",
+  "configui.ts",
+  "configfsm.ts",
+  "configview.tsx",
+];
 
 /**
  * Banned forms, by name. ESLint replaces a rule's options when a later block sets the same rule, so a
@@ -38,11 +48,31 @@ const BANNED_SYNTAX = {
   },
 };
 
-/** The `no-restricted-syntax` setting with every banned form except the named ones. */
-function syntax(...except) {
+/** Banned only where terminal rows are drawn. */
+const BANNED_IN_VIEWS = {
+  stringPad: {
+    selector: "CallExpression[callee.property.name=/^pad(End|Start)$/]",
+    message:
+      "A terminal cell is not a character: CJK and emoji take two cells and combining marks none, so String.padEnd/padStart misalign rows. Use pad(text, width) or padLeft(text, width) from report.ts, which count cells; repeat a fill glyph with `.repeat()`.",
+  },
+  lengthAsWidth: {
+    selector:
+      'CallExpression[callee.object.name="Math"][callee.property.name="max"] > SpreadElement > CallExpression[callee.property.name="map"] > ArrowFunctionExpression > MemberExpression.body[property.name="length"]',
+    message:
+      "A column is as wide as its widest text in terminal cells, not in UTF-16 units: `.length` is wrong for CJK, emoji and combining marks. Measure with cells(text) from report.ts: `Math.max(...items.map((x) => cells(x.name)))`.",
+  },
+};
+
+/**
+ * The `no-restricted-syntax` setting for `forms`, leaving out the named ones.
+ * @param {Record<string, { selector: string; message: string }>} forms
+ * @param {string[]} except
+ * @returns {import("eslint").Linter.RuleEntry}
+ */
+function syntax(forms, ...except) {
   return [
     "error",
-    ...Object.entries(BANNED_SYNTAX)
+    ...Object.entries(forms)
       .filter(([name]) => !except.includes(name))
       .map(([, form]) => form),
   ];
@@ -72,8 +102,12 @@ export const boundaries = [
           ],
         },
       ],
-      "no-restricted-syntax": syntax(),
+      "no-restricted-syntax": syntax(BANNED_SYNTAX),
     },
+  },
+  {
+    files: VIEWS,
+    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_VIEWS }) },
   },
   {
     // The one module that runs only inside omp: it is reached through import() and may use the JSX runtime.
@@ -83,7 +117,7 @@ export const boundaries = [
   {
     // Where clamp itself is written.
     files: ["numbers.ts"],
-    rules: { "no-restricted-syntax": syntax("inlineClamp") },
+    rules: { "no-restricted-syntax": syntax(BANNED_SYNTAX, "inlineClamp") },
   },
 ];
 

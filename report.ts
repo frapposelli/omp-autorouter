@@ -29,8 +29,9 @@ export function kv(label: string, ...rest: Seg[]): Row {
   return [seg(`  ${pad(label, 11)}`, "muted"), ...rest];
 }
 
-function signed(n: number): string {
-  return `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(2)}`;
+/** `n` with an explicit sign (a true minus, not a hyphen) and `digits` decimals. */
+export function signed(n: number, digits = 2): string {
+  return `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(digits)}`;
 }
 
 export function meter(confidence: number): string {
@@ -40,6 +41,21 @@ export function meter(confidence: number): string {
 
 export function biasSeg(bias: number): Seg {
   return seg(signed(bias), Math.abs(bias) < 0.005 ? "dim" : bias > 0 ? "success" : "warning");
+}
+
+/** A reward as a signed, colored cell. */
+export function rewardSeg(reward: number): Seg {
+  return seg(`  ${signed(reward)}`, reward > 0 ? "success" : reward < 0 ? "error" : "dim");
+}
+
+/**
+ * A price cell: `free` (also for an unknown price) or `$N`, with `/Mtok` when `perMtok`, padded to
+ * `width` cells (0: no padding).
+ */
+export function priceSeg(price: number | undefined, perMtok = false, width = 12): Seg {
+  return price
+    ? seg(pad(`  $${price}${perMtok ? "/Mtok" : ""}`, width), "muted")
+    : seg(pad("  free", width), "success");
 }
 
 // ── display width ───────────────────────────────────────────────────────────
@@ -94,6 +110,11 @@ export function clip(text: string, max: number): string {
 /** Pad with spaces to `width` cells (never cuts). */
 export function pad(text: string, width: number): string {
   return text + " ".repeat(Math.max(0, width - cells(text)));
+}
+
+/** Pad on the left to `width` cells (right-aligns numbers in a column). */
+export function padLeft(text: string, width: number): string {
+  return " ".repeat(Math.max(0, width - cells(text))) + text;
 }
 
 /**
