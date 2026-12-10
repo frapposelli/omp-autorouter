@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
   catches multi-line imports; `test/lint-rules.ts` tests the repository's rules. Violations that predate a rule are
   listed in `eslint-suppressions.json` and counted by `bun run lint:debt` (78 at introduction, 76 of them in the
   test file).
+- Unused exports, files and dependencies now fail the build (`bun run unused`, knip). What it found is removed:
+  `formatLearning` and `padLeft` (no callers), 21 exports only their own file used, and the one-member `Backend`
+  type left over from an earlier multi-backend design.
 
 ## [0.3.0] - 2026-12-10
 

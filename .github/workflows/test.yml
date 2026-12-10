@@ -29,6 +29,8 @@ jobs:
         run: bun run typecheck
       - name: Lint
         run: bun run lint
+      - name: Unused code
+        run: bun run unused
       - name: Format check
         run: bun run format:check
       - name: Lint rule tests

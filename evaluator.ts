@@ -9,8 +9,8 @@ import { GatewayUnavailableError } from "./gateway.ts";
 import { cleanText, hash64, isRecord } from "./textutil.ts";
 import type { Classification, Questions, SystemOneState } from "./types.ts";
 
-/** How long `omp` is skipped after it could not answer at all (no judge, credential or gateway). */
-export const OMP_BACKOFF_MS = 5 * 60_000;
+/** How long the judge is skipped after it could not answer at all (no judge, credential or gateway). */
+export const JUDGE_BACKOFF_MS = 5 * 60_000;
 
 export type Verdict = "adequate" | "insufficient" | "overkill";
 
@@ -51,7 +51,7 @@ function isProb(v: unknown): v is number {
 }
 
 /** System One contract: choice + confidence (a distribution is optional). */
-export function validateJevAnswer(payload: unknown, tiers: readonly string[]): { choice: string; confidence: number } {
+function validateJevAnswer(payload: unknown, tiers: readonly string[]): { choice: string; confidence: number } {
   const a = isRecord(payload) && isRecord(payload.answers) ? payload.answers.tier : undefined;
   if (!isRecord(a) || typeof a.choice !== "string" || !tiers.includes(a.choice) || !isProb(a.confidence))
     throw new ClassifierError("invalid", "invalid classifier response");
@@ -84,7 +84,7 @@ interface CacheEntry {
 
 export interface ClientOptions {
   now?: () => number;
-  /** Transport to omp's judge models; without one the `omp` backend is unavailable. */
+  /** Transport to omp's judge models; without one no classification is possible. */
   gateway?: GatewayTransport;
 }
 
@@ -94,10 +94,10 @@ export class SystemOneClient {
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inflight = new Map<string, Promise<Classification>>();
   /** While omp cannot answer at all (no judge/credential, no gateway), skip it until this time. */
-  private ompBackoffUntil = 0;
-  private ompBackoffReason = "";
+  private backoffUntil = 0;
+  private backoffReason = "";
   /** An omp judge answered at least once in this process: worth keeping the gateway warm. */
-  ompAnswered = false;
+  judgeAnswered = false;
 
   constructor(opts: ClientOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -107,7 +107,7 @@ export class SystemOneClient {
   /** Drops cached answers and the omp backoff (config reload, `/router reload`). */
   clearCache(): void {
     this.cache.clear();
-    this.ompBackoffUntil = 0;
+    this.backoffUntil = 0;
   }
 
   /** Classify with the omp judge; cached and coalesced by (selectors, rubric, tiers, state). */
@@ -166,11 +166,11 @@ export class SystemOneClient {
     signal?: AbortSignal,
   ): Promise<{ body: unknown; model?: string }> {
     if (!this.gateway) throw new ClassifierError("unavailable", "omp judge transport not configured");
-    const left = this.ompBackoffUntil - this.now();
+    const left = this.backoffUntil - this.now();
     if (left > 0)
       throw new ClassifierError(
         "unavailable",
-        `${this.ompBackoffReason} (retry in ${Math.ceil(left / 1000)}s or /router reload)`,
+        `${this.backoffReason} (retry in ${Math.ceil(left / 1000)}s or /router reload)`,
       );
     let res: { status: number; body: unknown };
     try {
@@ -181,7 +181,7 @@ export class SystemOneClient {
       throw new ClassifierError("timeout", `omp judge timed out after ${cfg.evaluator.omp.timeoutMs}ms`);
     }
     if (res.status === 200) {
-      this.ompAnswered = true;
+      this.judgeAnswered = true;
       const model =
         isRecord(res.body) && typeof res.body.model === "string"
           ? cleanText(res.body.model, 80) || undefined
@@ -190,7 +190,7 @@ export class SystemOneClient {
     }
     const err = isRecord(res.body) && isRecord(res.body.error) ? res.body.error : undefined;
     const msg = `omp judge ${cfg.evaluator.omp.model.join(",")}: ${typeof err?.message === "string" ? cleanText(err.message) : `HTTP ${res.status}`}`;
-    // No credential (401/403) or no matching judge model (404): this backend cannot answer at all.
+    // No credential (401/403) or no matching judge model (404): omp cannot answer at all.
     if (res.status === 401 || res.status === 403 || res.status === 404)
       throw this.backOff(new ClassifierError("config", msg, res.status));
     throw new ClassifierError("http", msg, res.status);
@@ -198,15 +198,15 @@ export class SystemOneClient {
 
   /** omp cannot answer at all: release the ~300 MB gateway and stop asking for a while. */
   private backOff(err: ClassifierError): ClassifierError {
-    this.ompBackoffUntil = this.now() + OMP_BACKOFF_MS;
-    this.ompBackoffReason = err.message;
+    this.backoffUntil = this.now() + JUDGE_BACKOFF_MS;
+    this.backoffReason = err.message;
     this.gateway?.close();
     return err;
   }
 
   /**
    * Ask the omp judge whether a routed turn's answer fit the task and the tier that handled it.
-   * Omp backend only (needs the gateway); throws ClassifierError like classify().
+   * Throws ClassifierError like classify().
    */
   async scoreAnswer(
     cfg: AutorouterConfig,
@@ -267,7 +267,7 @@ export class SystemOneClient {
     } finally {
       // Listing may be the only thing that ever started the ~300 MB child (/router judges, the editor): do not
       // keep it for a router that has never classified anything, and never cut off a classification in flight.
-      if (!this.ompAnswered && !this.inflight.size) this.gateway.close();
+      if (!this.judgeAnswered && !this.inflight.size) this.gateway.close();
     }
   }
 }

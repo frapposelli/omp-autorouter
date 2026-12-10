@@ -44,7 +44,7 @@ function bump(m: Record<string, number>, k: string): void {
 }
 
 /** Net reward per decision id (sum of all its outcomes). */
-export function rewardsById(outcomes: readonly OutcomeRecord[]): Map<string, number> {
+function rewardsById(outcomes: readonly OutcomeRecord[]): Map<string, number> {
   const m = new Map<string, number>();
   for (const o of outcomes) m.set(o.id, (m.get(o.id) ?? 0) + o.reward);
   return m;

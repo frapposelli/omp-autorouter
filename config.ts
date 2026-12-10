@@ -288,7 +288,6 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
   };
 }
 
-/** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
 /**
  * A section that must be an object but is not (`"routing": null`, `"evaluator": 5`) goes back to its
  * defaults with a warning, so the checks below can read every setting.
@@ -305,6 +304,7 @@ function repairSections(target: object, schema: object, where: string, warnings:
   }
 }
 
+/** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
 export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: string[] } {
   const w: string[] = unknownKeyWarnings(raw);
   const d = DEFAULT_CONFIG;

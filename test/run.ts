@@ -27,7 +27,13 @@ import {
   writeUserConfig,
 } from "../config.ts";
 import { CircuitBreaker } from "../breaker.ts";
-import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
+import {
+  ClassifierError,
+  JUDGE_BACKOFF_MS,
+  SystemOneClient,
+  buildQuestions,
+  validateJudgeAnswer,
+} from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
 import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
 import {
@@ -934,13 +940,13 @@ test("before_subagent_spawn: the event omp emits (agent is the definition name) 
   const m = mockHost(() => "simple");
   registerAutorouter(m.pi, { gateway: m.gateway });
   // The event as omp's structured-subagent dispatch builds it.
-  const spawn = (agent: string) =>
+  const emitSpawn = (agent: string) =>
     m.handlers.before_subagent_spawn(
       { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] },
       m.ctx,
     );
-  assert.equal(spawn("explore")?.model, "local/qwen");
-  assert.equal(spawn("other"), undefined);
+  assert.equal(emitSpawn("explore")?.model, "local/qwen");
+  assert.equal(emitSpawn("other"), undefined);
 });
 
 // ── omp judge models through `omp auth-gateway stdio` ───────────────────────
@@ -952,7 +958,7 @@ const judgeReply = (choice: string, extra: Record<string, unknown> = {}): Gatewa
     usage: { input_tokens: 1, output_tokens: 1 },
   },
 });
-test("omp backend sends the System One body through omp's gateway with the configured selectors", async () => {
+test("the classifier sends the System One body through omp's gateway with the configured selectors", async () => {
   const gw = new FakeGateway(() =>
     judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }),
   );
@@ -1070,13 +1076,13 @@ test("omp without a usable judge is backed off and its gateway released until re
   assert.equal(gw.closed, true, "gateway child released");
   await assert.rejects(c.classify(state, cfg), /retry in \d+s or \/router reload/);
   assert.equal(gw.calls.length, 1, "not asked again while backed off");
-  now += OMP_BACKOFF_MS + 1;
+  now += JUDGE_BACKOFF_MS + 1;
   await assert.rejects(c.classify(state, cfg));
   assert.equal(gw.calls.length, 2, "retried after the backoff");
   c.clearCache();
   await assert.rejects(c.classify(state, cfg));
   assert.equal(gw.calls.length, 3, "reload retries immediately");
-  assert.equal(c.ompAnswered, false);
+  assert.equal(c.judgeAnswered, false);
 });
 /** A fake `omp auth-gateway stdio`: echoes requests, with behaviours selected by `body.model`. */
 function fakeGatewayScript(name: string): string {

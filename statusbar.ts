@@ -84,7 +84,7 @@ export interface PresetLayout {
 }
 
 /** A layout as the `custom` settings take it. */
-export interface CustomLayout {
+interface CustomLayout {
   leftSegments: string[];
   rightSegments: string[];
   segmentOptions: Record<string, Record<string, unknown>>;

@@ -23,7 +23,7 @@ export interface Selection {
  * Some judges return only choice+confidence: spread the remainder uniformly so bias can act on it.
  * A full distribution is used as-is.
  */
-export function distribution(
+function distribution(
   c: Pick<Classification, "choice" | "confidence" | "probabilities">,
   tiers: readonly string[],
 ): Record<string, number> {
@@ -33,7 +33,7 @@ export function distribution(
 }
 
 /** softmax(log p + bias): bias shifts odds multiplicatively by e^bias. */
-export function adjust(
+function adjust(
   dist: Record<string, number>,
   bias: Record<string, number>,
   tiers: readonly string[],

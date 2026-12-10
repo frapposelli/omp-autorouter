@@ -29,13 +29,13 @@ export function contentText(content: unknown): { text: string; toolCalls: number
   return { text: parts.join("\n").trim(), toolCalls };
 }
 
-export interface Transcript {
+interface Transcript {
   messages: RecentMessage[];
   messageCount: number;
   toolCount: number;
 }
 
-export function readTranscript(branch: readonly BranchEntryLike[] | undefined): Transcript {
+function readTranscript(branch: readonly BranchEntryLike[] | undefined): Transcript {
   const messages: RecentMessage[] = [];
   let messageCount = 0;
   let toolCount = 0;

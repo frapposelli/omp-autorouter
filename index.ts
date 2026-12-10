@@ -177,7 +177,7 @@ export class Autorouter {
    * process (e.g. after /new): judge-less setups never pay its ~300 MB just for a 401.
    */
   warmEvaluator(): void {
-    if (this.active && this.client.ompAnswered && this.gateway instanceof StdioGateway) this.gateway.warm();
+    if (this.active && this.client.judgeAnswered && this.gateway instanceof StdioGateway) this.gateway.warm();
   }
 
   async shutdown(): Promise<void> {
@@ -209,11 +209,15 @@ export class Autorouter {
     return this.cfg.enabled && this.sessionEnabled;
   }
 
+  private warn(ctx: ExtensionContext | undefined, msg: string): void {
+    this.pi.logger?.warn?.(`autorouter: ${msg}`);
+    if (ctx?.hasUI) ctx.ui.notify(`autorouter: ${msg}`, "warning");
+  }
+
   private warnOnce(ctx: ExtensionContext | undefined, key: string, msg: string): void {
     if (this.warnedOnce.has(key)) return;
     this.warnedOnce.add(key);
-    this.pi.logger?.warn?.(`autorouter: ${msg}`);
-    if (ctx?.hasUI) ctx.ui.notify(`autorouter: ${msg}`, "warning");
+    this.warn(ctx, msg);
   }
 
   private tier(name: string | null): TierConfig | undefined {
@@ -701,12 +705,11 @@ export class Autorouter {
     }
   }
 
-  /** A model the router chose failed: count it against its circuit. Notifies once when the circuit opens. */
+  /** A model the router chose failed: count it against its circuit. Notifies each time the circuit opens. */
   private noteFailure(ctx: ExtensionContext | undefined, key: string, why: string): void {
     if (!this.breaker.failure(key, why)) return;
-    this.warnOnce(
+    this.warn(
       ctx,
-      `circuit:${key}:${Date.now()}`,
       `circuit open for ${key} (${why}); routing avoids it for ${Math.round(this.cfg.circuitBreaker.cooldownMs / 1000)}s`,
     );
   }
@@ -1406,9 +1409,8 @@ export class Autorouter {
   }
 }
 
-/** Text of the last assistant message in an agent_end `messages` array. */
 /** The turn's last assistant message stopped with an error (not a user abort, not a length cut-off). */
-export function endedInError(messages: readonly unknown[] | undefined): boolean {
+function endedInError(messages: readonly unknown[] | undefined): boolean {
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages?.[i];
     if (isRecord(m) && m.role === "assistant") return m.stopReason === "error";
@@ -1426,7 +1428,8 @@ function sameModelRef(from: string, key: string): boolean {
   return f === k || f === k.slice(k.indexOf("/") + 1);
 }
 
-export function lastAssistantText(messages: readonly unknown[] | undefined): string {
+/** Text of the last assistant message in an agent_end `messages` array. */
+function lastAssistantText(messages: readonly unknown[] | undefined): string {
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages?.[i];
     if (!isRecord(m) || m.role !== "assistant") continue;

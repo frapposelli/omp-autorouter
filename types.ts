@@ -7,8 +7,6 @@ export interface ModelRef {
   id: string;
 }
 
-export type Backend = "omp";
-
 export type ThinkingLevel = "default" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto";
 
 export interface RecentMessage {
@@ -27,7 +25,7 @@ export interface SystemOneState {
   context_is_excerpt: boolean;
 }
 
-export interface QuestionChoice {
+interface QuestionChoice {
   type: "choice";
   instructions: string;
   criteria: Record<string, string>;
@@ -36,14 +34,15 @@ export interface QuestionChoice {
 export type Questions = Record<string, QuestionChoice>;
 
 export interface Classification {
-  source: Backend;
+  /** Who classified: always omp's judge. Kept because decision logs record it. */
+  source: "omp";
   choice: string;
   confidence: number;
   /** The judge's full distribution when it returned one that sums to 1; null for choice+confidence only. */
   probabilities: Record<string, number> | null;
   latencyMs: number;
   cached?: boolean;
-  /** Model that answered, when the backend reports it (omp judges). */
+  /** Model that answered, when the judge reports it. */
   model?: string;
 }
 
@@ -56,8 +55,9 @@ export interface DecisionRecord {
   trigger: string;
   promptHash: string;
   excerpt?: string;
-  evaluator: Backend | "none";
-  /** Judge model that answered (omp backend), e.g. "jev-1.14.0". */
+  /** "omp" when a judge answered, "none" when it could not. */
+  evaluator: "omp" | "none";
+  /** Judge model that answered, e.g. "jev-1.14.0". */
   evaluatorModel: string | null;
   classified: string | null;
   confidence: number | null;

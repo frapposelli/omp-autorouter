@@ -35,7 +35,7 @@ export interface SwitchNeeds {
 const CONTEXT_HEADROOM = 0.75;
 
 /** Can `m` take this turn without compacting history or dropping attachments? Unknown metadata passes. */
-export function fits(m: CatalogModel, needs: SwitchNeeds | undefined): boolean {
+function fits(m: CatalogModel, needs: SwitchNeeds | undefined): boolean {
   if (!needs) return true;
   const staying = needs.currentKey !== undefined && modelKey(m) === needs.currentKey;
   if (!staying && m.contextWindow && needs.contextTokens > m.contextWindow * CONTEXT_HEADROOM) return false;
@@ -167,7 +167,7 @@ function applySelect<M extends CatalogModel>(pool: readonly M[], s: TierSelect):
  * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
  * takes the nearest model that also passes the tier's own filters.
  */
-export function autoPick<M extends CatalogModel>(
+function autoPick<M extends CatalogModel>(
   pool: readonly M[],
   index: number,
   count: number,

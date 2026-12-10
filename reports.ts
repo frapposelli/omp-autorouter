@@ -148,7 +148,7 @@ export function judgesRows(v: {
 }
 
 /** Per-tier probability bars; the judge's pick is marked. Shared by `test` and `explain`. */
-export function distributionRows(
+function distributionRows(
   tiers: ReadonlyArray<{ name: string; rank: number }>,
   probabilities: Record<string, number> | null,
   choice: string,
@@ -244,7 +244,7 @@ export interface BreakerView {
   retryInMs: number;
 }
 
-export function fmtDuration(ms: number): string {
+function fmtDuration(ms: number): string {
   const s = Math.ceil(ms / 1000);
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
@@ -637,7 +637,7 @@ export interface ExplainView {
 }
 
 /** The policy's reason code in words. */
-export function reasonText(v: Pick<ExplainView, "reason" | "learned" | "policy" | "selectedTier">): string {
+function reasonText(v: Pick<ExplainView, "reason" | "learned" | "policy" | "selectedTier">): string {
   const r = v.reason;
   const p = v.policy;
   const gate = v.learned

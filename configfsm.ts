@@ -120,7 +120,7 @@ export function parseKey(tok: string): Key {
   return { name: "other" };
 }
 
-export type EditorPurpose = "criteria" | "rename" | "newTier";
+type EditorPurpose = "criteria" | "rename" | "newTier";
 
 export type Act =
   | { type: "change"; change: UiChange }
@@ -173,7 +173,7 @@ function undoNav(nav: Nav, env: Env): { nav: Nav; effects: Effect[] } {
 }
 
 /** Longest text each editor accepts: criteria go to the judge with every classification; a name is a short token. */
-export const EDITOR_LIMITS: Record<EditorPurpose, number> = { criteria: MAX_CRITERIA_CHARS, rename: 24, newTier: 24 };
+const EDITOR_LIMITS: Record<EditorPurpose, number> = { criteria: MAX_CRITERIA_CHARS, rename: 24, newTier: 24 };
 const SEARCH_LIMIT = 200;
 
 /** Text made safe to insert into a one-line field: line breaks and tabs become spaces, other control characters go. */

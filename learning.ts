@@ -62,7 +62,7 @@ function stats(s: LearningState, tier: string): TierStats {
  * that the tier was wrong (the circuit breaker deals with a failing model); as a penalty it would
  * arrive on a fixed share of the busiest tier's turns and push that tier's bias and gate one way.
  */
-export const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
+const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
 
 /**
  * A clean turn. It never moves bias: it says nothing about whether another tier would have done
@@ -71,7 +71,7 @@ export const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
  * penalties (overrides, `/router bad`) that raise gates: without it a gate could only ever go up
  * unless the user remembered to run `/router good`.
  */
-export const CLEAN_TURN_SOURCE = "turn_ok";
+const CLEAN_TURN_SOURCE = "turn_ok";
 
 /**
  * Apply one reward (−1…+1) to the tier a decision routed to.
@@ -162,16 +162,4 @@ export function replayOutcomes(outcomes: readonly OutcomeRecord[], cfg: Autorout
   const s = emptyLearning();
   for (const o of outcomes) applyReward(s, cfg, o.tier, o.reward, o.source, o.ts);
   return s;
-}
-
-export function formatLearning(s: LearningState, cfg: AutorouterConfig): string {
-  const rows = cfg.tiers.map(({ name }) => {
-    const t = s.tiers[name];
-    if (!t) return `  ${name.padEnd(12)} bias +0.000  gate 0.000  n=0`;
-    const sign = t.bias >= 0 ? "+" : "";
-    const avg = t.n ? (t.rewardSum / t.n).toFixed(2) : "–";
-    return `  ${name.padEnd(12)} bias ${sign}${t.bias.toFixed(3)}  gate ${t.gate.toFixed(3)}  n=${t.n} (+${t.positive}/−${t.negative}, avg ${avg})`;
-  });
-  const status = cfg.learning.enabled ? `on (minSamples ${cfg.learning.minSamples}, lr ${cfg.learning.lr})` : "off";
-  return [`learning: ${status}`, ...rows].join("\n");
 }

@@ -28,7 +28,7 @@ export function kv(label: string, ...rest: Seg[]): Row {
   return [seg(`  ${pad(label, 11)}`, "muted"), ...rest];
 }
 
-export function signed(n: number): string {
+function signed(n: number): string {
   return `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(2)}`;
 }
 
@@ -95,11 +95,6 @@ export function pad(text: string, width: number): string {
   return text + " ".repeat(Math.max(0, width - cells(text)));
 }
 
-/** Pad on the left to `width` cells. */
-export function padLeft(text: string, width: number): string {
-  return " ".repeat(Math.max(0, width - cells(text))) + text;
-}
-
 /**
  * What is safe to put on a terminal row: control characters (ESC, which would start an escape sequence;
  * newlines and tabs, which would end or stretch the row) become spaces. Rows hold text from logs, model
@@ -109,7 +104,7 @@ export function visible(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
 }
 
-export function plainLength(row: Row): number {
+function plainLength(row: Row): number {
   return row.reduce((n, s) => n + (s.fill ? 0 : cells(visible(s.t))), 0);
 }
 
