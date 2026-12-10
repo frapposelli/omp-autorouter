@@ -244,10 +244,11 @@ Reports are written to the state dir as markdown.
 ## Tests
 
 ```
-BUN_BE_BUN=1 omp test/run.ts
+bun test/run.ts                 # with Bun
+BUN_BE_BUN=1 omp test/run.ts    # with the omp binary acting as Bun
 ```
 
-The omp binary runs as Bun here. The tests cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, and the extension wiring against a mock host.
+The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. GitHub Actions runs them on every push and pull request (`.github/workflows/test.yml`).
 
 ## License
 

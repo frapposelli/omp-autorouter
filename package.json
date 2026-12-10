@@ -17,7 +17,7 @@
     "omp": ">=19.4.0"
   },
   "scripts": {
-    "test": "BUN_BE_BUN=1 omp test/run.ts"
+    "test": "bun test/run.ts"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": "*",
