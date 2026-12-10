@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { errorCode, errorMessage, isRecord } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
+import { isThinkingLevel } from "./types.ts";
 
 /** Per-tier constraints applied to the model pool before an `auto` pick. */
 export interface TierSelect {
@@ -129,6 +130,11 @@ export interface AutorouterConfig {
 /** Bump when the classifier rubric/question shape changes; part of cache keys + decision logs. */
 export const RUBRIC_VERSION = 1;
 
+/** A tier's `select` when the file says nothing: no filters, spread by position. */
+export function defaultSelect(): TierSelect {
+  return { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: false, prefer: "position" };
+}
+
 export const DEFAULT_CONFIG: AutorouterConfig = {
   enabled: true,
   evaluator: {
@@ -140,7 +146,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     {
       name: "simple",
       model: ["auto"],
-      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: false, prefer: "position" },
+      select: defaultSelect(),
       thinking: "off",
       criteria:
         "Mechanical, low-risk work with an obvious path: typo/format/rename edits, single-file lookups, " +
@@ -149,7 +155,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     {
       name: "standard",
       model: ["auto"],
-      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: false, prefer: "position" },
+      select: defaultSelect(),
       thinking: "low",
       criteria:
         "Bounded engineering work with a clear goal: implementing a scoped feature, writing or fixing tests, " +
@@ -158,7 +164,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     {
       name: "complex",
       model: ["auto"],
-      select: { include: [], exclude: [], minContext: 0, maxCost: 0, requireReasoning: true, prefer: "position" },
+      select: { ...defaultSelect(), requireReasoning: true },
       thinking: "high",
       criteria:
         "Open-ended or high-stakes reasoning: unknown root causes, concurrency/race analysis or proofs, " +
@@ -198,18 +204,6 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
   circuitBreaker: { enabled: true, failureThreshold: 3, cooldownMs: 120_000 },
   logging: { decisions: true, promptExcerpts: false, excerptChars: 400, maxBytes: 20_000_000 },
   backtest: { maxLive: 200, concurrency: 2 },
-};
-
-const THINKING: Record<string, true> = {
-  default: true,
-  off: true,
-  minimal: true,
-  low: true,
-  medium: true,
-  high: true,
-  xhigh: true,
-  max: true,
-  auto: true,
 };
 
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -274,17 +268,21 @@ function boundedCriteria(warnings: string[], index: number, raw: unknown, name: 
 function validateSelect(warnings: string[], where: string, v: unknown): TierSelect {
   const s = isRecord(v) ? v : {};
   if (v !== undefined && !isRecord(v)) warnings.push(`${where}: expected an object, ignored`);
-  const prefer = s.prefer === undefined ? "position" : s.prefer;
+  const d = defaultSelect();
+  const prefer = s.prefer === undefined ? d.prefer : s.prefer;
   if (prefer !== "position" && prefer !== "cheapest" && prefer !== "best")
-    warnings.push(`${where}.prefer: unknown ${JSON.stringify(prefer)}, using "position"`);
+    warnings.push(`${where}.prefer: unknown ${JSON.stringify(prefer)}, using "${d.prefer}"`);
   return {
     include: stringList(warnings, `${where}.include`, s.include),
     exclude: stringList(warnings, `${where}.exclude`, s.exclude),
     minContext:
-      s.minContext === undefined ? 0 : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, 0),
-    maxCost: s.maxCost === undefined ? 0 : clampNum(warnings, `${where}.maxCost`, s.maxCost, 0, 1_000_000, 0),
+      s.minContext === undefined
+        ? d.minContext
+        : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, d.minContext),
+    maxCost:
+      s.maxCost === undefined ? d.maxCost : clampNum(warnings, `${where}.maxCost`, s.maxCost, 0, 1_000_000, d.maxCost),
     requireReasoning: s.requireReasoning === true,
-    prefer: prefer === "cheapest" || prefer === "best" ? prefer : "position",
+    prefer: prefer === "position" || prefer === "cheapest" || prefer === "best" ? prefer : d.prefer,
   };
 }
 
@@ -329,25 +327,35 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   om.stateChars = Math.floor(
     clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars),
   );
-  c.evaluator.cache.ttlMs = clampNum(w, "evaluator.cache.ttlMs", c.evaluator.cache.ttlMs, 0, 86_400_000, 300_000);
+  c.evaluator.cache.ttlMs = clampNum(
+    w,
+    "evaluator.cache.ttlMs",
+    c.evaluator.cache.ttlMs,
+    0,
+    86_400_000,
+    d.evaluator.cache.ttlMs,
+  );
   c.evaluator.cache.maxEntries = Math.floor(
-    clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, 0, 100_000, 256),
+    clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, 0, 100_000, d.evaluator.cache.maxEntries),
   );
 
   // Tiers: need >=2 well-formed, uniquely named entries, else defaults.
-  const seen = new Set<string>();
   const tiers: TierConfig[] = [];
   if (Array.isArray(c.tiers)) {
     for (const [i, t] of c.tiers.entries()) {
-      if (!isRecord(t) || typeof t.name !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/i.test(t.name)) {
+      const problem = tierNameProblem(
+        isRecord(t) ? t.name : undefined,
+        tiers.map((x) => x.name),
+      );
+      if (!isRecord(t) || typeof t.name !== "string" || problem?.kind === "invalid") {
         w.push(`tiers[${i}]: missing/invalid name, skipped`);
         continue;
       }
-      if (isReservedName(t.name)) {
+      if (problem?.kind === "reserved") {
         w.push(`tiers[${i}]: "${t.name}" is a reserved name, skipped`);
         continue;
       }
-      if (seen.has(t.name)) {
+      if (problem?.kind === "duplicate") {
         w.push(`tiers[${i}]: duplicate name "${t.name}", skipped`);
         continue;
       }
@@ -359,10 +367,9 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         w.push(`tiers[${i}] (${t.name}): missing model (use "auto", a spec, or a list), skipped`);
         continue;
       }
-      const thinking = typeof t.thinking === "string" && Object.hasOwn(THINKING, t.thinking) ? t.thinking : "default";
+      const thinking = isThinkingLevel(t.thinking) ? t.thinking : "default";
       if (t.thinking !== undefined && thinking !== t.thinking)
         w.push(`tiers[${i}] (${t.name}): unknown thinking "${String(t.thinking)}", using "default"`);
-      seen.add(t.name);
       tiers.push({
         name: t.name,
         model: candidates,
@@ -382,7 +389,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   const mp = c.models;
   mp.include = stringList(w, "models.include", mp.include);
   mp.exclude = stringList(w, "models.exclude", mp.exclude);
-  mp.maxCost = clampNum(w, "models.maxCost", mp.maxCost, 0, 1_000_000, 0);
+  mp.maxCost = clampNum(w, "models.maxCost", mp.maxCost, 0, 1_000_000, d.models.maxCost);
   mp.latestOnly = mp.latestOnly !== false;
   mp.clampThinking = mp.clampThinking !== false;
   const r = c.routing;
@@ -401,7 +408,9 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     r.defaultTier = fb;
   }
   r.dedupeMs = clampNum(w, "routing.dedupeMs", r.dedupeMs, 0, 600_000, d.routing.dedupeMs);
-  r.minPromptChars = Math.floor(clampNum(w, "routing.minPromptChars", r.minPromptChars, 0, 100_000, 1));
+  r.minPromptChars = Math.floor(
+    clampNum(w, "routing.minPromptChars", r.minPromptChars, 0, 100_000, d.routing.minPromptChars),
+  );
   r.routeWhileStreaming = r.routeWhileStreaming === true;
   r.notify = r.notify === true;
   r.dryRun = r.dryRun === true;
@@ -432,27 +441,63 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   l.maxBias = clampNum(w, "learning.maxBias", l.maxBias, 0, 10, d.learning.maxBias);
   l.maxGate = clampNum(w, "learning.maxGate", l.maxGate, 0, 1, d.learning.maxGate);
   l.minSamples = Math.floor(clampNum(w, "learning.minSamples", l.minSamples, 0, 10_000, d.learning.minSamples));
-  l.overrideNegativeWeight = clampNum(w, "learning.overrideNegativeWeight", l.overrideNegativeWeight, 0, 1, 0.5);
-  l.retryNegativeWeight = clampNum(w, "learning.retryNegativeWeight", l.retryNegativeWeight, 0, 1, 0.2);
-  l.autoPositiveWeight = clampNum(w, "learning.autoPositiveWeight", l.autoPositiveWeight, 0, 1, 0.1);
+  l.overrideNegativeWeight = clampNum(
+    w,
+    "learning.overrideNegativeWeight",
+    l.overrideNegativeWeight,
+    0,
+    1,
+    d.learning.overrideNegativeWeight,
+  );
+  l.retryNegativeWeight = clampNum(
+    w,
+    "learning.retryNegativeWeight",
+    l.retryNegativeWeight,
+    0,
+    1,
+    d.learning.retryNegativeWeight,
+  );
+  l.autoPositiveWeight = clampNum(
+    w,
+    "learning.autoPositiveWeight",
+    l.autoPositiveWeight,
+    0,
+    1,
+    d.learning.autoPositiveWeight,
+  );
   l.judgeScoring = l.judgeScoring === true;
-  l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, 0, 1, 0.5);
-  l.judgeAnswerChars = Math.floor(clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, 200, 20_000, 3000));
-  l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, 0, 0.5, 0);
+  l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, 0, 1, d.learning.judgeWeight);
+  l.judgeAnswerChars = Math.floor(
+    clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, 200, 20_000, d.learning.judgeAnswerChars),
+  );
+  l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, 0, 0.5, d.learning.exploreRate);
 
   const cb = c.circuitBreaker;
   cb.enabled = cb.enabled !== false;
-  cb.failureThreshold = Math.floor(clampNum(w, "circuitBreaker.failureThreshold", cb.failureThreshold, 1, 100, 3));
-  cb.cooldownMs = clampNum(w, "circuitBreaker.cooldownMs", cb.cooldownMs, 1000, 86_400_000, 120_000);
+  cb.failureThreshold = Math.floor(
+    clampNum(w, "circuitBreaker.failureThreshold", cb.failureThreshold, 1, 100, d.circuitBreaker.failureThreshold),
+  );
+  cb.cooldownMs = clampNum(
+    w,
+    "circuitBreaker.cooldownMs",
+    cb.cooldownMs,
+    1000,
+    86_400_000,
+    d.circuitBreaker.cooldownMs,
+  );
 
   c.logging.decisions = c.logging.decisions !== false;
   c.logging.promptExcerpts = c.logging.promptExcerpts === true;
-  c.logging.excerptChars = Math.floor(clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, 400));
-  c.logging.maxBytes = Math.floor(
-    clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, 20_000_000),
+  c.logging.excerptChars = Math.floor(
+    clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, d.logging.excerptChars),
   );
-  c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, 200));
-  c.backtest.concurrency = Math.floor(clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, 2));
+  c.logging.maxBytes = Math.floor(
+    clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, d.logging.maxBytes),
+  );
+  c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, d.backtest.maxLive));
+  c.backtest.concurrency = Math.floor(
+    clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, d.backtest.concurrency),
+  );
 
   return { config: c, warnings: w };
 }
@@ -579,14 +624,39 @@ export function isReservedName(name: string): boolean {
   return name in Object.prototype;
 }
 
+/** Letters, digits, - and _, starting with a letter; at most 24 characters. The judge answers with this name. */
 const TIER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,23}$/;
+
+type TierNameProblem = { kind: "invalid" } | { kind: "reserved" } | { kind: "duplicate"; of: string };
+
+/**
+ * What is wrong with `name` as a tier name next to the names already `taken`, or undefined when it is
+ * fine. The one rule for tier names: the config file and the editor both go through it.
+ */
+function tierNameProblem(name: unknown, taken: readonly string[]): TierNameProblem | undefined {
+  if (typeof name !== "string" || !TIER_NAME.test(name)) return { kind: "invalid" };
+  if (isReservedName(name)) return { kind: "reserved" };
+  const lower = name.toLowerCase();
+  const of = taken.find((n) => n.toLowerCase() === lower);
+  return of === undefined ? undefined : { kind: "duplicate", of };
+}
 
 /** Why `name` cannot be a tier name (the judge answers with it), or undefined when it is fine. */
 export function tierNameError(name: string, names: readonly string[], selfIndex?: number): string | undefined {
-  if (!TIER_NAME.test(name)) return "start with a letter; then letters, digits, - or _ (max 24)";
-  if (isReservedName(name)) return `"${name}" is a reserved name`;
-  const clash = names.findIndex((n, i) => i !== selfIndex && n.toLowerCase() === name.toLowerCase());
-  return clash >= 0 ? `"${names[clash]}" already exists` : undefined;
+  const problem = tierNameProblem(
+    name,
+    names.filter((_, i) => i !== selfIndex),
+  );
+  switch (problem?.kind) {
+    case undefined:
+      return undefined;
+    case "invalid":
+      return "start with a letter; then letters, digits, - or _ (max 24)";
+    case "reserved":
+      return `"${name}" is a reserved name`;
+    case "duplicate":
+      return `"${problem.of}" already exists`;
+  }
 }
 
 /** Levenshtein distance, for "did you mean" suggestions. */

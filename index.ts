@@ -12,6 +12,7 @@ import {
   DEFAULT_CONFIG,
   RUBRIC_VERSION,
   configPath,
+  defaultSelect,
   deepMerge,
   getPath,
   loadConfig,
@@ -59,6 +60,7 @@ import type { ConfigUiHost, GuardedView, UiChange } from "./configui.ts";
 import { ConfigUi, guardView } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
+import { THINKING_LEVELS } from "./types.ts";
 import type {
   Classification,
   CorpusItem,
@@ -1044,11 +1046,10 @@ export class Autorouter {
       case "addTier": {
         const bad = tierNameError(change.name, names);
         if (bad) return bad;
-        const base = DEFAULT_CONFIG.tiers[0];
         tiers.push({
           name: change.name,
           model: ["auto"],
-          select: { ...structuredClone(base.select), requireReasoning: false },
+          select: defaultSelect(),
           thinking: "medium",
           criteria: `Tier ${change.name}.`,
         });
@@ -1423,12 +1424,14 @@ function endedInError(messages: readonly unknown[] | undefined): boolean {
   return false;
 }
 
+/** The `:level` suffixes omp may append to a model name. */
+const THINKING_SUFFIXES = THINKING_LEVELS.filter((l) => l !== "default").map((l) => `:${l}`);
+
 /** `from` as omp names a model ("provider/id" or a bare id, optionally `:thinking`) is the router's "provider/id" key. */
 function sameModelRef(from: string, key: string): boolean {
-  const f = from
-    .trim()
-    .toLowerCase()
-    .replace(/:(?:minimal|low|medium|high|xhigh|max|off|auto)$/, "");
+  const named = from.trim().toLowerCase();
+  const suffix = THINKING_SUFFIXES.find((s) => named.endsWith(s));
+  const f = suffix ? named.slice(0, -suffix.length) : named;
   const k = key.toLowerCase();
   return f === k || f === k.slice(k.indexOf("/") + 1);
 }

@@ -47,6 +47,11 @@ export const boundaries = [
           message:
             "A caught value is `unknown` and need not be an Error: asserting it is one hides that. Use errorMessage(err) for its text or errorCode(err) for a Node error code (both in textutil.ts), or narrow with `err instanceof Error`.",
         },
+        {
+          selector: 'CallExpression[callee.name="clampNum"] > Literal:last-child',
+          message:
+            "The last argument of clampNum is the setting's default, and defaults have one source: DEFAULT_CONFIG. Write `d.<section>.<setting>` (see validateConfig in config.ts) instead of repeating the number, so the two cannot drift apart.",
+        },
       ],
     },
   },

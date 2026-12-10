@@ -14,6 +14,7 @@ import {
   DEFAULT_CONFIG,
   MAX_CRITERIA_CHARS,
   deepMerge,
+  getPath,
   isReservedName,
   loadConfig,
   parseCliValue,
@@ -46,6 +47,7 @@ import {
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../learning.ts";
 import { Store } from "../store.ts";
 import type { CatalogModel } from "../models.ts";
+import { THINKING_LEVELS } from "../types.ts";
 import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../models.ts";
 import { select } from "../policy.ts";
 import { buildState } from "../state.ts";
@@ -123,6 +125,82 @@ test("custom tiers replace defaults; thinking validated", () => {
       ["deep", "xhigh"],
     ],
   );
+});
+test("tier names: one rule for the config file and the editor (24 characters, case-insensitive, not reserved)", () => {
+  const tier = (name: string) => ({ name, model: "auto" });
+  const names = (list: string[]) =>
+    validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: list.map(tier) }));
+  const longest = "a".repeat(24);
+  assert.deepEqual(
+    names([longest, "b"]).config.tiers.map((t) => t.name),
+    [longest, "b"],
+  );
+  // What the editor refuses, the file refuses too.
+  const cases: Array<[string[], RegExp]> = [
+    [["fast", "deep", "a".repeat(25)], /tiers\[2\]: missing\/invalid name, skipped/],
+    [["fast", "deep", "Fast"], /tiers\[2\]: duplicate name "Fast", skipped/],
+    [["fast", "deep", "constructor"], /tiers\[2\]: "constructor" is a reserved name, skipped/],
+  ];
+  for (const [list, warning] of cases) {
+    const { config, warnings } = names(list);
+    assert.deepEqual(
+      config.tiers.map((t) => t.name),
+      ["fast", "deep"],
+    );
+    assert.ok(
+      warnings.some((w) => warning.test(w)),
+      warnings.join(" | "),
+    );
+    assert.notEqual(tierNameError(list[2], ["fast", "deep"]), undefined, `the editor refuses ${list[2]} as well`);
+  }
+  assert.equal(tierNameError(longest, ["fast", "deep"]), undefined);
+});
+test("thinking levels: every level in the one list validates; unknown model efforts are never handed on", () => {
+  for (const level of THINKING_LEVELS) {
+    const c = cfgWith({
+      tiers: [
+        { name: "a", model: "auto", thinking: level },
+        { name: "b", model: "auto" },
+      ],
+      routing: { defaultTier: "a" },
+    });
+    assert.equal(c.tiers[0].thinking, level);
+  }
+  const odd: CatalogModel = {
+    provider: "p",
+    id: "odd",
+    reasoning: true,
+    thinking: { efforts: ["turbo"], requiresEffort: true },
+  };
+  assert.equal(effectiveThinking("high", odd), "high", "no effort the router knows: the level stays as configured");
+  assert.equal(effectiveThinking("off", odd), "off");
+  const mixed: CatalogModel = {
+    provider: "p",
+    id: "mixed",
+    reasoning: true,
+    thinking: { efforts: ["turbo", "low", "max"] },
+  };
+  assert.equal(effectiveThinking("high", mixed), "max", "snaps among the efforts the router knows");
+});
+test("config defaults have one source: every numeric setting falls back to its DEFAULT_CONFIG value", () => {
+  const paths: string[] = [];
+  const walk = (value: unknown, at: string): void => {
+    if (typeof value === "number") paths.push(at);
+    else if (value !== null && typeof value === "object" && !Array.isArray(value))
+      for (const [k, v] of Object.entries(value)) walk(v, at ? `${at}.${k}` : k);
+  };
+  walk(DEFAULT_CONFIG, "");
+  assert.ok(paths.length >= 25, `found ${paths.length} numeric settings`);
+  for (const p of paths) {
+    const raw: Record<string, unknown> = structuredClone(DEFAULT_CONFIG) as unknown as Record<string, unknown>;
+    setPath(raw, p, "not a number");
+    const { config, warnings } = validateConfig(raw as unknown as AutorouterConfig);
+    assert.equal(getPath(config, p), getPath(DEFAULT_CONFIG, p), `${p} falls back to its default`);
+    assert.ok(
+      warnings.some((w) => w.startsWith(`${p}: expected number`)),
+      `${p}: ${warnings.join(" | ")}`,
+    );
+  }
 });
 test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () => {
   const f = path.join(tmp, "broken.json");

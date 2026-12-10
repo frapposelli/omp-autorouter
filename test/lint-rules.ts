@@ -73,6 +73,12 @@ const cases: Case[] = [
     code: 'declare function errorMessage(e: unknown): string;\ndeclare function errorCode(e: unknown): string | undefined;\ntry {\n  JSON.parse("x");\n} catch (err) {\n  console.log((err as Error).message, (err as NodeJS.ErrnoException).code);\n  console.log(errorMessage(err), errorCode(err), err instanceof Error ? err.stack : "");\n}\n',
     errors: [/errorMessage\(err\).*errorCode\(err\).*instanceof Error/s, /errorMessage\(err\)/],
   },
+  {
+    name: "config defaults: a literal fallback in clampNum is refused; the DEFAULT_CONFIG value is fine",
+    file: "config.ts",
+    code: 'declare function clampNum(w: string[], where: string, v: unknown, min: number, max: number, fallback: number): number;\ndeclare const d: { learning: { lr: number } };\ndeclare const raw: { lr: unknown };\nexport const bad = clampNum([], "learning.lr", raw.lr, 0, 1, 0.05);\nexport const good = clampNum([], "learning.lr", raw.lr, 0, 1, d.learning.lr);\n',
+    errors: [/defaults have one source: DEFAULT_CONFIG.*d\.<section>\.<setting>/s],
+  },
 ];
 
 const eslint = new ESLint({

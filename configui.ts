@@ -15,6 +15,7 @@ import { fmtContext } from "./reports.ts";
 import type { ChipTheme } from "./statusbar.ts";
 import { errorMessage } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
+import { EFFORTS } from "./types.ts";
 
 export type UiChange =
   | { kind: "set"; path: string; value: unknown }
@@ -51,16 +52,11 @@ const CTX_LADDER = [0, 100_000, 200_000, 500_000, 1_000_000];
 const TIMEOUT_LADDER = [1000, 2000, 4000, 8000, 15_000];
 const EXPLORE_LADDER = [0, 0.05, 0.1, 0.2];
 const SAMPLES_LADDER = [1, 3, 5, 10, 20];
-const THINK_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "default"];
-const THINK_TOKEN: Record<string, string> = {
-  off: "thinkingOff",
-  minimal: "thinkingMinimal",
-  low: "thinkingLow",
-  medium: "thinkingMedium",
-  high: "thinkingHigh",
-  xhigh: "thinkingXhigh",
-  max: "thinkingMax",
-};
+/** The order the editor cycles through. "auto" can only be set in the config file. */
+const THINK_LEVELS: readonly ThinkingLevel[] = ["off", ...EFFORTS, "default"];
+/** omp's theme token for a level (`thinkingOff`, `thinkingXhigh`, …). */
+const thinkToken = (level: ThinkingLevel): string =>
+  level === "default" || level === "auto" ? "muted" : `thinking${level[0].toUpperCase()}${level.slice(1)}`;
 
 interface Item extends ItemActs {
   label: string;
@@ -292,7 +288,7 @@ export class ConfigUi {
       },
       {
         label: "Thinking",
-        value: [seg(lvl, THINK_TOKEN[lvl] ?? "muted")],
+        value: [seg(lvl, thinkToken(lvl))],
         help: "Thinking level applied after switching; clamped to what the model supports.",
         enter: tierAct({ thinking: cycle(THINK_LEVELS, lvl, 1) }),
         adjust: (d) => tierAct({ thinking: cycle(THINK_LEVELS, lvl, d) }),

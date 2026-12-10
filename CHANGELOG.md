@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Tier names follow one rule everywhere: at most 24 characters, and two names that differ only in case are the same
+  name. The config file used to accept 32 characters and case-only differences that the `/router models` editor
+  refused; a tier that no longer qualifies is skipped with a warning, as other invalid tiers are.
+- A model that advertises only thinking efforts the router does not know keeps the tier's configured level instead of
+  being sent the unknown effort.
+
 ### Fixed
 - `routing.routeSubagents.byAgentName` never matched: omp's `before_subagent_spawn` event carries the agent name as a
   string, and the router read it as an object. Mappings by agent name now apply; `byRole` was unaffected.

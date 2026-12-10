@@ -7,7 +7,24 @@ export interface ModelRef {
   id: string;
 }
 
-export type ThinkingLevel = "default" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto";
+/** Reasoning efforts a model can be asked for, least to most intensive. */
+export const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/**
+ * Every value a tier's `thinking` can take: "default" leaves the session's level alone, "off" disables
+ * reasoning, "auto" lets omp choose. The single list: validation, the editor and effort clamping derive from it.
+ */
+export const THINKING_LEVELS = ["default", "off", ...EFFORTS, "auto"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export function isEffort(v: unknown): v is Effort {
+  return EFFORTS.some((e) => e === v);
+}
+
+export function isThinkingLevel(v: unknown): v is ThinkingLevel {
+  return THINKING_LEVELS.some((l) => l === v);
+}
 
 export interface RecentMessage {
   role: string;

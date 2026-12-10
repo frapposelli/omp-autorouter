@@ -5,6 +5,7 @@
 
 import type { AutorouterConfig, TierConfig, TierSelect } from "./config.ts";
 import type { ModelRef, ThinkingLevel } from "./types.ts";
+import { EFFORTS, isEffort } from "./types.ts";
 
 /**
  * Catalog fields the selector reads (all optional: providers fill them unevenly). omp's own `Model`
@@ -241,31 +242,29 @@ export function resolveTier<M extends CatalogModel>(
   return { via: "unresolved", tried };
 }
 
-const EFFORT_ORDER: readonly string[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
-
 /**
  * Map a tier's thinking level onto what the model accepts: non-reasoning models get no
  * thinking change; "off" on a model that requires an effort becomes its lowest effort;
- * unsupported efforts snap to the nearest supported one (ties go up).
+ * unsupported efforts snap to the nearest supported one (ties go up). A model that lists no
+ * effort the router knows is left with the level as configured.
  */
 export function effectiveThinking(level: ThinkingLevel, m: CatalogModel): ThinkingLevel {
   if (level === "default" || level === "auto") return level;
   if (m.reasoning === false) return "default";
-  const efforts = m.thinking?.efforts;
-  if (!efforts?.length) return level;
-  if (level === "off") return m.thinking?.requiresEffort ? (efforts[0] as ThinkingLevel) : "off";
+  const efforts = (m.thinking?.efforts ?? []).filter(isEffort);
+  if (!efforts.length) return level;
+  if (level === "off") return m.thinking?.requiresEffort ? efforts[0] : "off";
   if (efforts.includes(level)) return level;
-  const want = EFFORT_ORDER.indexOf(level);
+  const want = EFFORTS.indexOf(level);
   let best = efforts[0];
   let bestDist = Number.POSITIVE_INFINITY;
   for (const e of efforts) {
-    const i = EFFORT_ORDER.indexOf(e);
-    if (i < 0) continue;
+    const i = EFFORTS.indexOf(e);
     const d = Math.abs(i - want);
     if (d < bestDist || (d === bestDist && i > want)) {
       best = e;
       bestDist = d;
     }
   }
-  return best as ThinkingLevel;
+  return best;
 }
