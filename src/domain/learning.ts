@@ -1,6 +1,7 @@
 // Online learning of per-tier bias (shifts the classifier's odds) and confidence gates.
 // Explainable by design: every parameter is a number per tier, every update is a logged reward.
 
+import type { OutcomeSource } from "./codes.ts";
 import type { AutorouterConfig } from "./config.ts";
 import { isReservedName } from "./config.ts";
 import { clamp } from "./numbers.ts";
@@ -58,27 +59,11 @@ function stats(s: LearningState, tier: string): TierStats {
 }
 
 /**
- * Outcome sources that only accumulate statistics. A provider retry says the provider hiccuped, not
- * that the tier was wrong (the circuit breaker deals with a failing model); as a penalty it would
- * arrive on a fixed share of the busiest tier's turns and push that tier's bias and gate one way.
- */
-const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
-
-/**
- * A clean turn. It never moves bias: it says nothing about whether another tier would have done
- * better, and it arrives on every turn of the most-used tier, so it would ratchet routing toward
- * whatever is routed most. It does let a raised gate decay, which is the counterweight to the
- * penalties (overrides, `/router bad`) that raise gates: without it a gate could only ever go up
- * unless the user remembered to run `/router good`.
- */
-const CLEAN_TURN_SOURCE = "turn_ok";
-
-/**
  * Apply one reward (−1…+1) to the tier a decision routed to; `ts` is when the outcome happened.
  * - Statistics always accumulate; a reward that is not a finite number is ignored outright.
  * - Once the tier has `minSamples` outcomes: quality signals move bias by lr·reward and raise the gate
  *   on negatives (gateLr·|r|) / lower it on positives (gateLr·r/2); a clean turn only lowers the gate
- *   (gateLr·r/2); STATS_ONLY_SOURCES move nothing.
+ *   (gateLr·r/2); a provider retry moves nothing.
  * - Biases are re-centered (mean 0 across configured tiers) so global drift cannot change argmax.
  */
 export function applyReward(
@@ -86,7 +71,7 @@ export function applyReward(
   cfg: AutorouterConfig,
   tier: string,
   reward: number,
-  source: string,
+  source: OutcomeSource,
   ts: number,
 ): void {
   const names = cfg.tiers.map((t) => t.name).filter((n) => !isReservedName(n));
@@ -98,22 +83,36 @@ export function applyReward(
   if (r > 0) t.positive++;
   else if (r < 0) t.negative++;
   s.updatedAt = ts;
-  if (Object.hasOwn(STATS_ONLY_SOURCES, source) || t.n < cfg.learning.minSamples) return;
+  if (t.n < cfg.learning.minSamples) return;
 
   const L = cfg.learning;
-  if (source === CLEAN_TURN_SOURCE) {
-    if (r > 0) t.gate = clamp(t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
-    return;
+  switch (source) {
+    case "auto_retry":
+      // Statistics only. A provider retry says the provider hiccuped, not that the tier was wrong (the
+      // circuit breaker deals with a failing model); as a penalty it would arrive on a fixed share of
+      // the busiest tier's turns and push that tier's bias and gate one way.
+      return;
+    case "turn_ok":
+      // A clean turn never moves bias: it says nothing about whether another tier would have done
+      // better, and it arrives on every turn of the most-used tier, so it would ratchet routing toward
+      // whatever is routed most. It does let a raised gate decay, which is the counterweight to the
+      // penalties (overrides, `/router bad`) that raise gates: without it a gate could only ever go up
+      // unless the user remembered to run `/router good`.
+      if (r > 0) t.gate = clamp(t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
+      return;
+    case "judge_ok":
+    case "judge_insufficient":
+    case "judge_overkill":
+      applyVerdict(s, cfg, tier, source, Math.abs(r));
+      return;
+    case "explicit":
+    case "override": {
+      t.bias = clamp(t.bias + L.lr * r, -L.maxBias, L.maxBias);
+      t.gate = clamp(r < 0 ? t.gate + L.gateLr * -r : t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
+      const mean = names.reduce((a, n) => a + stats(s, n).bias, 0) / names.length;
+      for (const n of names) s.tiers[n].bias = clamp(s.tiers[n].bias - mean, -L.maxBias, L.maxBias);
+    }
   }
-  if (source.startsWith("judge_")) {
-    applyVerdict(s, cfg, tier, source.slice(6), Math.abs(r));
-    return;
-  }
-  t.bias = clamp(t.bias + L.lr * r, -L.maxBias, L.maxBias);
-  t.gate = clamp(r < 0 ? t.gate + L.gateLr * -r : t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
-
-  const mean = names.reduce((a, n) => a + stats(s, n).bias, 0) / names.length;
-  for (const n of names) s.tiers[n].bias = clamp(s.tiers[n].bias - mean, -L.maxBias, L.maxBias);
 }
 
 /**
@@ -125,16 +124,22 @@ export function applyReward(
  * Verdicts never raise a gate (only explicit and override negatives do), so judge noise cannot
  * push gates toward maxGate.
  */
-function applyVerdict(s: LearningState, cfg: AutorouterConfig, tier: string, verdict: string, weight: number): void {
+function applyVerdict(
+  s: LearningState,
+  cfg: AutorouterConfig,
+  tier: string,
+  verdict: Extract<OutcomeSource, `judge_${string}`>,
+  weight: number,
+): void {
   const L = cfg.learning;
   const names = cfg.tiers.map((t) => t.name);
   const t = stats(s, tier);
-  if (verdict === "ok") {
+  if (verdict === "judge_ok") {
     t.gate = clamp(t.gate - (L.gateLr * weight) / 2, 0, L.maxGate);
     return;
   }
   const i = names.indexOf(tier);
-  const neighbour = verdict === "insufficient" ? names[i + 1] : verdict === "overkill" ? names[i - 1] : undefined;
+  const neighbour = verdict === "judge_insufficient" ? names[i + 1] : names[i - 1];
   if (!neighbour) return;
   const step = L.lr * weight;
   t.bias = clamp(t.bias - step, -L.maxBias, L.maxBias);

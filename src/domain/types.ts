@@ -1,5 +1,7 @@
 // Shared wire/storage types for the omp-autorouter extension.
 
+import type { DecisionReason, OutcomeSource } from "./codes.ts";
+
 /** The fields of omp's `Model` the router reads; values passed back to the host are host objects. */
 export interface ModelRef {
   provider: string;
@@ -82,10 +84,10 @@ export interface DecisionRecord {
   gates: Record<string, number>;
   selectedTier: string | null;
   action: "switch" | "keep";
-  reason: string;
+  reason: DecisionReason;
   targetSpec: string | null;
   targetModelId: string | null;
-  /** The tier's candidates in order, annotated when rejected ("@slow (circuit open)"). */
+  /** The tier's candidates in order, each as `formatCandidate` writes it ("@slow (circuit open)"). */
   tried?: string[];
   /** Thinking level applied (or that a dry run would apply). */
   thinking?: string;
@@ -108,7 +110,7 @@ export interface OutcomeRecord {
   ts: number;
   tier: string;
   reward: number;
-  source: string;
+  source: OutcomeSource;
   note?: string;
 }
 

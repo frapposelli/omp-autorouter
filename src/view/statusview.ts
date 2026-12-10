@@ -2,11 +2,12 @@
 // message's `details`, so it re-renders after a resume); rows are built once and drawn either with
 // theme colors (TUI) or as plain text (notifications, non-TUI modes).
 
+import { parseReason } from "../domain/codes.ts";
 import type { ChipTheme, Row } from "./report.ts";
 import { BLANK, kv, meter, plainRows, renderRows, seg, title, tierToken } from "./report.ts";
 import type { TierView } from "./reports.ts";
 import type { BreakerView } from "./reports.ts";
-import { circuitRows, tierRows } from "./reports.ts";
+import { circuitRows, reasonTone, tierRows } from "./reports.ts";
 
 export interface StatusView {
   state: "on" | "off-session" | "off-config";
@@ -82,7 +83,8 @@ export function statusRows(v: StatusView): Row[] {
     const l = v.last;
     rows.push(BLANK, title("Last decision"));
     const tier = v.tiers.find((t) => t.name === (l.tier ?? l.classified));
-    const tone = l.reason.startsWith("uncertain") ? "warning" : tier ? tierToken(tier.rank, v.tiers.length) : "muted";
+    const unsure = parseReason(l.reason).kind === "uncertain";
+    const tone = unsure ? "warning" : tier ? tierToken(tier.rank, v.tiers.length) : "muted";
     const head: Row = [seg("  "), seg("◈ ", tone), seg(`${l.tier ?? l.classified ?? "—"}`, tone)];
     if (l.confidence !== null)
       head.push(seg(" "), seg(meter(l.confidence), tone), seg(` ${l.confidence.toFixed(2)}`, "dim"));
@@ -95,10 +97,7 @@ export function statusRows(v: StatusView): Row[] {
       seg(`  ·  ${l.latencyMs}ms`, "dim"),
     );
     rows.push(head);
-    add(
-      "reason",
-      seg(l.reason, l.reason.startsWith("unavailable") || l.reason.startsWith("unresolved") ? "error" : "muted"),
-    );
+    add("reason", seg(l.reason, reasonTone(l.reason, "muted")));
   }
 
   if (v.breaker.length) rows.push(BLANK, title("Circuit breaker"), ...circuitRows(v.breaker));

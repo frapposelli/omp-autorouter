@@ -212,6 +212,27 @@ const cases: Case[] = [
     code: "export const system = { now: () => Date.now(), random: () => Math.random(), home: process.env.HOME };\n",
     errors: [],
   },
+  {
+    name: "log codes: a reason or a source is not taken apart as text; parseReason and === are fine",
+    file: "src/view/reports.ts",
+    code: [
+      'import { parseReason } from "../domain/anything.ts";',
+      "export function bad(d: { reason: string }, source: string): unknown[] {",
+      '  return [d.reason.startsWith("uncertain"), d.reason.slice(12), source.startsWith("judge_")];',
+      "}",
+      "export function good(d: { reason: string }, source: string, re: RegExp): unknown[] {",
+      '  return [parseReason(d.reason), d.reason === "classified", source === "explicit", re.source];',
+      "}",
+      "",
+    ].join("\n"),
+    errors: [/codes, not text.*parseReason\(reason\).*src\/domain\/codes\.ts/s, /codes, not text/, /codes, not text/],
+  },
+  {
+    name: "log codes: src/domain/codes.ts is where the text form is read",
+    file: "src/domain/codes.ts",
+    code: 'export const cut = (reason: string): string => reason.slice(0, reason.indexOf(":"));\n',
+    errors: [],
+  },
 ];
 
 const eslint = new ESLint({

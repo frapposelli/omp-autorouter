@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
 - Report columns (`/router status`, `models list`, `log`, `backtest`, `help`) are sized and padded in terminal cells
   everywhere. A model id or tier name with wide glyphs (CJK, emoji) was measured in UTF-16 units in several tables, so
   it was cut short although there was room.
+- `/router status` and `/router log` colour a decision's reason as `/router explain` does: red when no judge
+  answered, no model could be resolved or the switch failed or was refused, amber when the classifier was unsure.
+  Status showed a failed switch and an unsure answer in grey, and the log showed an exploration in red.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type
@@ -50,6 +53,10 @@ All notable changes to this project are documented here. The format follows
   `src/infra` reads the real ones, and a lint rule refuses `Date.now()`, `new Date()`, `Math.random()` and `process`
   anywhere else. `select` explores only when given a random source, so replays (`/router explain`, `/router test`,
   backtests) are deterministic by construction instead of by a flag.
+- The codes the decision log stores as text (a decision's reason, what became of each candidate model, an outcome's
+  source) are typed, and written and read in one module (`src/domain/codes.ts`); the log format is unchanged. A lint
+  rule refuses taking a reason or a source apart with string methods. An outcome whose source this version does not
+  know now only counts in the statistics; it used to move the bias as `/router bad` does.
 
 ## [0.3.0] - 2026-12-10
 

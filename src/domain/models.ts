@@ -3,6 +3,7 @@
 // authenticated pool by catalog metadata (price → revision → context) and spreads tiers across it.
 // The host's model facade is passed in.
 
+import type { Candidate } from "./codes.ts";
 import type { AutorouterConfig, TierConfig, TierSelect } from "./config.ts";
 import type { ModelRef, ThinkingLevel } from "./types.ts";
 import { EFFORTS, isEffort } from "./types.ts";
@@ -199,8 +200,8 @@ export interface TierResolution<M extends CatalogModel = CatalogModel> {
   model?: M;
   /** Candidate that produced the model ("auto", a spec, a role alias), or why none did. */
   via: string;
-  /** Candidates in order, annotated when rejected (e.g. "@smol (context)"). */
-  tried: string[];
+  /** Every candidate looked at, in order; the last one is the model's unless all were passed over. */
+  tried: Candidate[];
 }
 
 /** First candidate that resolves to an authenticated model that can take this turn. */
@@ -215,28 +216,29 @@ export function resolveTier<M extends CatalogModel>(
   blocked?: ReadonlySet<string>,
 ): TierResolution<M> {
   const available = new Set(facade.list().map(modelKey));
-  const tried: string[] = [];
+  const tried: Candidate[] = [];
   for (const spec of tier.model) {
     if (spec === "auto") {
       const m = autoPick(pool, index, cfg.tiers.length, tier.select, needs, blocked);
-      tried.push(m ? spec : `${spec} (no fit)`);
+      tried.push(m ? { spec } : { spec, rejected: "no fit" });
       if (m) return { model: m, via: "auto", tried };
       continue;
     }
     const m = facade.resolve(spec);
     if (!m || !available.has(modelKey(m))) {
-      tried.push(`${spec} (unavailable)`);
+      tried.push({ spec, rejected: "unavailable" });
       continue;
     }
     if (blocked?.has(modelKey(m))) {
-      tried.push(`${spec} (circuit open)`);
+      tried.push({ spec, rejected: "circuit open" });
       continue;
     }
     if (!fits(m, needs)) {
-      tried.push(`${spec} (${needs?.images && m.input && !m.input.includes("image") ? "no image input" : "context"})`);
+      const noImages = needs?.images && m.input && !m.input.includes("image");
+      tried.push({ spec, rejected: noImages ? "no image input" : "context" });
       continue;
     }
-    tried.push(spec);
+    tried.push({ spec });
     return { model: m, via: spec, tried };
   }
   return { via: "unresolved", tried };

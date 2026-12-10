@@ -10,7 +10,7 @@
       "count": 1
     },
     "@typescript-eslint/no-unsafe-call": {
-      "count": 7
+      "count": 6
     },
     "@typescript-eslint/no-unsafe-function-type": {
       "count": 2
@@ -22,7 +22,7 @@
       "count": 8
     },
     "@typescript-eslint/require-await": {
-      "count": 18
+      "count": 12
     },
     "@typescript-eslint/unbound-method": {
       "count": 1

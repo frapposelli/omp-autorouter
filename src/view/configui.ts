@@ -2,6 +2,7 @@
 // selector. Left: tiers and settings groups. Right: the selected group's settings, or a searchable
 // model picker. Every change is written to the user config immediately, through the host passed in.
 
+import { formatCandidate } from "../domain/codes.ts";
 import type { AutorouterConfig, ConfigChange, TierConfig } from "../domain/config.ts";
 import { DEFAULT_CONFIG, tierNameError } from "../domain/config.ts";
 import type { CatalogModel, ModelFacade } from "../domain/models.ts";
@@ -713,7 +714,12 @@ export class ConfigUi {
     const cfg = this.host.cfg();
     const res = resolveTier(t, index, cfg, this.host.facade());
     const m = res.model;
-    if (!m) return [seg(" resolves to ", "dim"), seg("nothing", "error"), seg(`  ${res.tried.join(", ")}`, "dim")];
+    if (!m)
+      return [
+        seg(" resolves to ", "dim"),
+        seg("nothing", "error"),
+        seg(`  ${res.tried.map(formatCandidate).join(", ")}`, "dim"),
+      ];
     const thinking = tierThinking(t, m, cfg);
     return [
       seg(" resolves to ", "dim"),

@@ -6,6 +6,8 @@ import type { ExtensionAPI, ExtensionContext, ExtensionRender } from "@oh-my-pi/
 import type { CorpusReport, LiveReport } from "../domain/backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../domain/backtest.ts";
 import { CircuitBreaker } from "../domain/breaker.ts";
+import type { DecisionReason, OutcomeSource } from "../domain/codes.ts";
+import { formatCandidate, parseReason } from "../domain/codes.ts";
 import type { AutorouterConfig, ConfigChange, TierConfig } from "../domain/config.ts";
 import {
   DEFAULT_CONFIG,
@@ -371,7 +373,7 @@ export class Autorouter {
 
     const params = tierParams(this.learning, this.cfg);
     let classification: Classification | undefined;
-    let reason: string;
+    let reason: DecisionReason;
     let selected: string | null = null;
     const started = this.now();
     try {
@@ -407,16 +409,16 @@ export class Autorouter {
       const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs, blocked);
       target = res.model;
       via = res.via;
-      tried = res.tried;
+      tried = res.tried.map(formatCandidate);
       if (target) thinking = tierThinking(tier, target, this.cfg);
       if (!target) {
-        const tried = res.tried.join(", ");
+        const candidates = tried.join(", ");
         this.warnOnce(
           ctx,
-          `unresolved:${tier.name}:${tried}`,
-          `tier "${tier.name}" [${tried}] has no available model that fits this turn; keeping current model`,
+          `unresolved:${tier.name}:${candidates}`,
+          `tier "${tier.name}" [${candidates}] has no available model that fits this turn; keeping current model`,
         );
-        reason = `unresolved:${tried}`;
+        reason = `unresolved:${candidates}`;
       } else if (dry) {
         // Everything but the switch: what would change, recorded and shown, never applied.
         wouldSwitch =
@@ -549,7 +551,7 @@ export class Autorouter {
       rank: this.rankOf(tier),
       tierCount: this.cfg.tiers.length,
       confidence: d.confidence,
-      uncertain: d.reason.startsWith("uncertain"),
+      uncertain: parseReason(d.reason).kind === "uncertain",
       cached,
       dry: d.dryRun === true,
     };
@@ -674,7 +676,7 @@ export class Autorouter {
 
   // ── learning signals ─────────────────────────────────────────────────────
 
-  reward(decisionId: string, tier: string, reward: number, source: string, note?: string): OutcomeRecord {
+  reward(decisionId: string, tier: string, reward: number, source: OutcomeSource, note?: string): OutcomeRecord {
     const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: this.now(), tier, reward, source, note };
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);

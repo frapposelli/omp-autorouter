@@ -43,6 +43,12 @@ const BANNED_SYNTAX = {
     message:
       "Math.max(…, Math.min(…)) and Math.min(…, Math.max(…)) give different answers when the range is empty (an index into an empty list), and this code used both. Use clamp(value, min, max), or clampIndex(index, length) for a position in a list (src/domain/numbers.ts): `min` wins on an empty range.",
   },
+  codeAsText: {
+    selector:
+      "CallExpression[callee.property.name=/^(startsWith|endsWith|slice|split|match|indexOf)$/]:matches([callee.object.property.name=/^(reason|source)$/], [callee.object.name=/^(reason|source)$/])",
+    message:
+      "A decision's reason and an outcome's source are codes, not text to take apart. parseReason(reason) gives `{ code, detail, kind }` (kind: routed, uncertain or failed); compare an OutcomeSource with `===` or in a `switch`, so a new code is a compile error where it is not handled. Both are in src/domain/codes.ts.",
+  },
 };
 
 /** Banned only where terminal rows are drawn. */
@@ -205,6 +211,11 @@ export const boundaries = [
     // Where clamp itself is written.
     files: ["src/domain/numbers.ts"],
     rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }, "inlineClamp") },
+  },
+  {
+    // Where the log's codes are written and read.
+    files: ["src/domain/codes.ts"],
+    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }, "codeAsText") },
   },
 ];
 

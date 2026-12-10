@@ -3,6 +3,7 @@
 import type { CorpusReport, LiveReport, OfflineReport } from "../domain/backtest.ts";
 import { KEEP, percentile } from "../domain/backtest.ts";
 import type { CircuitStatus } from "../domain/breaker.ts";
+import { parseCandidate, parseReason } from "../domain/codes.ts";
 import { clamp, percent } from "../domain/numbers.ts";
 import type { Row, Seg } from "./report.ts";
 import {
@@ -45,6 +46,12 @@ const toneOf = (t: TierView, count: number) => tierToken(t.rank, count);
 function tierTone(tiers: ReadonlyArray<{ name: string; rank: number }>, name: string | null): string {
   const t = tiers.find((x) => x.name === name);
   return t ? tierToken(t.rank, tiers.length) : "muted";
+}
+
+/** A reason's color: error when something failed, warning when the classifier was unsure, else `routed`. */
+export function reasonTone(reason: string, routed: string): string {
+  const { kind } = parseReason(reason);
+  return kind === "failed" ? "error" : kind === "uncertain" ? "warning" : routed;
 }
 
 /** Cells of a probability bar. */
@@ -232,7 +239,6 @@ export function testRows(v: {
   rows.push(kv("judge", seg(r.judge, "success"), seg(`  ·  ${r.latencyMs}ms`, "dim")));
   rows.push(BLANK, title("Distribution"), ...distributionRows(v.tiers, r.probabilities, r.choice, r.confidence));
   rows.push(BLANK, title("Decision"));
-  const unc = r.reason.startsWith("uncertain");
   rows.push(
     kv(
       "learned",
@@ -242,7 +248,7 @@ export function testRows(v: {
     ),
     kv(
       "outcome",
-      seg(r.reason, unc ? "warning" : "success"),
+      seg(r.reason, reasonTone(r.reason, "success")),
       r.target ? seg(`  →  ${r.target}`) : seg("  →  keep current model", "muted"),
       r.thinking ? seg(`  ·  thinking ${r.thinking}`, "dim") : seg(""),
     ),
@@ -349,7 +355,8 @@ export function logRows(entries: LogEntry[], tierCount: number, file: string): R
   const rows: Row[] = [title(`Recent decisions (${entries.length})`)];
   for (const e of entries) {
     const tier = e.tier ?? e.classified ?? "-";
-    const tone = e.reason.startsWith("uncertain") ? "warning" : e.tier ? tierToken(e.tierRank, tierCount) : "error";
+    const unsure = parseReason(e.reason).kind === "uncertain";
+    const tone = unsure ? "warning" : e.tier ? tierToken(e.tierRank, tierCount) : "error";
     const row: Row = [
       seg(`  ${new Date(e.ts).toISOString().slice(5, 16).replace("T", " ")}  `, "dim"),
       seg("◈ ", tone),
@@ -367,8 +374,7 @@ export function logRows(entries: LogEntry[], tierCount: number, file: string): R
         ),
       );
     row.push(seg(`  ${e.latencyMs}ms`, "dim"));
-    const odd = e.reason !== "classified";
-    if (odd) row.push(seg(`  ${e.reason}`, e.reason.startsWith("uncertain") ? "warning" : "error"));
+    if (e.reason !== "classified") row.push(seg(`  ${e.reason}`, reasonTone(e.reason, "dim")));
     if (e.reward !== undefined) row.push(rewardSeg(e.reward));
     row.push(seg(`  ${e.id}`, "dim"));
     rows.push(row);
@@ -639,26 +645,35 @@ export interface ExplainView {
   excerpt?: string;
 }
 
-/** The policy's reason code in words. */
+/** A logged reason in words. */
 function reasonText(v: Pick<ExplainView, "reason" | "learned" | "policy" | "selectedTier">): string {
-  const r = v.reason;
   const p = v.policy;
   const gate = v.learned
     ? ` (confidence ${v.learned.confidence.toFixed(2)}, needs ≥ ${v.learned.gate.toFixed(2)})`
     : "";
-  if (r === "classified") return `confident enough: routed to ${v.selectedTier ?? "its tier"}`;
-  if (r === "explore") return "exploration: routed to a neighbouring tier to test the boundary";
-  if (r === "uncertain:default") return `below the gate${gate}: used the default tier ${p.defaultTier}`;
-  if (r === "uncertain:keep") return `below the gate${gate}: kept the current model`;
-  if (r === "uncertain:escalate") return `below the gate${gate}: escalated one tier up`;
-  if (r.startsWith("unavailable"))
-    return `no judge answered (${r.slice("unavailable:".length)}): ${p.onUnavailable === "default" ? `used the ${p.defaultTier} tier` : "kept the current model"}`;
-  if (r.startsWith("unresolved"))
-    return `no candidate model could take this turn (${r.slice("unresolved:".length)}): kept the current model`;
-  if (r === "setModel_refused") return "omp refused the model switch: kept the current model";
-  if (r.startsWith("setModel_failed"))
-    return `the switch failed (${r.slice("setModel_failed:".length)}): kept the current model`;
-  return r;
+  const { code, detail } = parseReason(v.reason);
+  switch (code) {
+    case "classified":
+      return `confident enough: routed to ${v.selectedTier ?? "its tier"}`;
+    case "explore":
+      return "exploration: routed to a neighbouring tier to test the boundary";
+    case "uncertain:default":
+      return `below the gate${gate}: used the default tier ${p.defaultTier}`;
+    case "uncertain:keep":
+      return `below the gate${gate}: kept the current model`;
+    case "uncertain:escalate":
+      return `below the gate${gate}: escalated one tier up`;
+    case "unavailable":
+      return `no judge answered (${detail}): ${p.onUnavailable === "default" ? `used the ${p.defaultTier} tier` : "kept the current model"}`;
+    case "unresolved":
+      return `no candidate model could take this turn (${detail}): kept the current model`;
+    case "setModel_refused":
+      return "omp refused the model switch: kept the current model";
+    case "setModel_failed":
+      return `the switch failed (${detail}): kept the current model`;
+    case "unknown":
+      return detail;
+  }
 }
 
 export function explainRows(v: ExplainView): Row[] {
@@ -711,35 +726,24 @@ export function explainRows(v: ExplainView): Row[] {
 
   rows.push(BLANK, title("Policy"));
   rows.push(
-    kv(
-      "tier",
-      seg(v.selectedTier ?? "none", tone(v.selectedTier)),
-      seg(
-        `  ${v.reason}`,
-        v.reason.startsWith("unavailable") || v.reason.startsWith("unresolved") || v.reason.startsWith("setModel")
-          ? "error"
-          : v.reason.startsWith("uncertain")
-            ? "warning"
-            : "dim",
-      ),
-    ),
+    kv("tier", seg(v.selectedTier ?? "none", tone(v.selectedTier)), seg(`  ${v.reason}`, reasonTone(v.reason, "dim"))),
   );
   rows.push(kv("because", seg(reasonText(v))));
 
   rows.push(BLANK, title("Resolution"));
   const res = v.resolution;
   if (res.tried?.length) {
-    for (const t of res.tried) {
-      const m = /^(.*?) \((.+)\)$/.exec(t);
-      const ok = !m;
-      rows.push([
-        seg(ok ? "  ✓ " : "  ✗ ", ok ? "success" : "dim"),
-        seg(m ? m[1] : t, ok ? undefined : "muted"),
-        seg(
-          m ? `  ${m[2]}` : ok && t === res.via ? "  picked" : "",
-          m ? (m[2].startsWith("circuit") ? "error" : "warning") : "dim",
-        ),
-      ]);
+    for (const logged of res.tried) {
+      const c = parseCandidate(logged);
+      rows.push(
+        c.rejected
+          ? [
+              seg("  ✗ ", "dim"),
+              seg(c.spec, "muted"),
+              seg(`  ${c.rejected}`, c.rejected === "circuit open" ? "error" : "warning"),
+            ]
+          : [seg("  ✓ ", "success"), seg(c.spec), seg(c.spec === res.via ? "  picked" : "", "dim")],
+      );
     }
   } else
     rows.push([

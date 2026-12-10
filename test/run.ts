@@ -26,6 +26,8 @@ import {
 } from "../src/domain/config.ts";
 import { loadConfig, readUserConfig, writeUserConfig } from "../src/infra/configfile.ts";
 import { CircuitBreaker } from "../src/domain/breaker.ts";
+import type { OutcomeSource } from "../src/domain/codes.ts";
+import { REASON_CODES, formatCandidate, parseCandidate, parseReason } from "../src/domain/codes.ts";
 import {
   ClassifierError,
   JUDGE_BACKOFF_MS,
@@ -469,7 +471,7 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
 });
 test("replaying the outcome log reproduces what online learning computed, for every kind of signal", () => {
   const cfg = cfgWith({ learning: { minSamples: 2, lr: 0.2, gateLr: 0.1 } });
-  const signals: Array<[string, string, number]> = [
+  const signals: Array<[string, OutcomeSource, number]> = [
     ["complex", "explicit", -1],
     ["complex", "override", -0.5],
     ["standard", "turn_ok", 0.1],
@@ -530,7 +532,7 @@ test("offline backtest reports changes caused by learned bias", () => {
     gates: {},
     selectedTier: choice,
     action: "switch" as const,
-    reason: "classified",
+    reason: "classified" as const,
     targetSpec: null,
     targetModelId: null,
     latencyMs: 1,
@@ -542,7 +544,15 @@ test("offline backtest reports changes caused by learned bias", () => {
     d("b", "complex", { simple: 0.05, standard: 0.05, complex: 0.9 }),
   ];
   const outs = [
-    { v: 1 as const, kind: "outcome" as const, id: "a", ts: 2, tier: "simple", reward: -1, source: "explicit" },
+    {
+      v: 1 as const,
+      kind: "outcome" as const,
+      id: "a",
+      ts: 2,
+      tier: "simple",
+      reward: -1,
+      source: "explicit" as const,
+    },
   ];
   const same = offlineBacktest(ds, outs, cfg, noLearning);
   assert.equal(same.agree, 2);
@@ -790,9 +800,43 @@ test("explicit candidate lists fall back past unresolvable or unauthenticated mo
   const authed = CATALOG.filter((m) => m.id !== "mid-1");
   const r = resolveTier(cfg.tiers[0], 0, cfg, facade(authed));
   assert.equal(key(r.model), "cloud/top");
-  assert.deepEqual(r.tried, ["@missing (unavailable)", "cloud/mid-1 (unavailable)", "cloud/top"]);
+  assert.deepEqual(r.tried.map(formatCandidate), ["@missing (unavailable)", "cloud/mid-1 (unavailable)", "cloud/top"]);
   assert.equal(key(resolveTier(cfg.tiers[1], 1, cfg, facade(CATALOG, { "@fast": CATALOG[1] })).model), "local/qwen");
   assert.equal(resolveTier(cfg.tiers[1], 1, cfg, facade()).via, "unresolved");
+});
+test("log codes: reasons and candidates read back as what was written; an unknown reason is shown as it is", () => {
+  for (const code of REASON_CODES) assert.equal(parseReason(code).code, code);
+  assert.deepEqual(parseReason("uncertain:keep"), { code: "uncertain:keep", detail: "", kind: "uncertain" });
+  assert.deepEqual(parseReason("unavailable:timeout"), { code: "unavailable", detail: "timeout", kind: "failed" });
+  assert.deepEqual(parseReason("unresolved:@smol (context), auto (no fit)"), {
+    code: "unresolved",
+    detail: "@smol (context), auto (no fit)",
+    kind: "failed",
+  });
+  assert.deepEqual(
+    parseReason("setModel_failed:401: no credential"),
+    { code: "setModel_failed", detail: "401: no credential", kind: "failed" },
+    "the detail keeps its own colons",
+  );
+  // Not a code of this version: never mistaken for a failure, or for an unsure classifier.
+  for (const other of ["uncertain:teleport", "classified:extra", "unavailable_soon", ""])
+    assert.deepEqual(parseReason(other), { code: "unknown", detail: other, kind: "routed" });
+
+  const candidates = [
+    { spec: "auto" },
+    { spec: "@smol", rejected: "context" as const },
+    { spec: "local/qwen", rejected: "no image input" as const },
+    { spec: "cloud/mid (preview)", rejected: "circuit open" as const },
+    { spec: "cloud/mid (preview)" },
+  ];
+  assert.deepEqual(candidates.map(formatCandidate), [
+    "auto",
+    "@smol (context)",
+    "local/qwen (no image input)",
+    "cloud/mid (preview) (circuit open)",
+    "cloud/mid (preview)",
+  ]);
+  for (const c of candidates) assert.deepEqual(parseCandidate(formatCandidate(c)), c);
 });
 test("thinking is clamped to each model's supported efforts", () => {
   const [, qwen, gguf, , mid, top, plain] = CATALOG;
@@ -1589,6 +1633,32 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   press("\x1b", "\x1b");
   assert.ok(closed);
 });
+test("config UI: a tier that resolves to nothing says what became of each candidate", () => {
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.tiers[0].model = ["ghost/model", "@missing"];
+  const ui = new ConfigUi(
+    {
+      cfg: () => cfg,
+      catalog: () => CATALOG,
+      facade: () => ({ list: () => CATALOG, resolve: () => undefined }),
+      currentKey: () => "local/qwen",
+      judges: () => Promise.resolve([]),
+      judgeStatus: () => ({}),
+      undo: () => undefined,
+      undoDepth: () => 0,
+      apply: () => undefined,
+    },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => {},
+    () => {},
+  );
+  ui.handleInput("\r");
+  assert.match(
+    ui.render(100).join("\n"),
+    /resolves to nothing\s+ghost\/model \(unavailable\), @missing \(unavailable\)/,
+  );
+});
 // A deterministic generator so any failing key sequence reproduces from its seed.
 function lcg(seed: number): () => number {
   let x = seed >>> 0;
@@ -1690,7 +1760,7 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
         catalog: () => CATALOG,
         facade: () => facade,
         currentKey: () => "local/qwen",
-        judges: async () => [],
+        judges: () => Promise.resolve([]),
         judgeStatus: () => ({}),
         undo: () => undefined,
         undoDepth: () => 0,
@@ -1857,7 +1927,7 @@ function mouseUi() {
       catalog: () => CATALOG,
       facade: () => facade,
       currentKey: () => "local/qwen",
-      judges: async () => [],
+      judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
@@ -2048,7 +2118,7 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
       catalog: () => m.ctx.models.list(),
       facade: () => m.ctx.models,
       currentKey: () => "",
-      judges: async () => [],
+      judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
@@ -2174,7 +2244,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
       catalog: () => m.ctx.models.list(),
       facade: () => m.ctx.models,
       currentKey: () => "",
-      judges: async () => [],
+      judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
       undo: () => router.undoChange(),
       undoDepth: () => router.undoDepth(),
@@ -2701,7 +2771,7 @@ test("config UI: a short terminal still reaches every section, keeps the help an
       catalog: () => CATALOG,
       facade: () => facade(),
       currentKey: () => "",
-      judges: async () => [],
+      judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
       apply: () => undefined,
       undo: () => undefined,
@@ -2897,7 +2967,7 @@ test("circuit breaker: blocked models are skipped; auto takes the nearest model 
   const pinned = { ...cfg.tiers[1], model: ["cloud/mid-2", "local/qwen"] };
   const r = resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2"]));
   assert.equal(key(r.model), "local/qwen");
-  assert.deepEqual(r.tried, ["cloud/mid-2 (circuit open)", "local/qwen"]);
+  assert.deepEqual(r.tried.map(formatCandidate), ["cloud/mid-2 (circuit open)", "local/qwen"]);
   assert.equal(
     resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2", "local/qwen"])).model,
     undefined,
@@ -3475,7 +3545,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
       catalog: () => m.ctx.models.list(),
       facade: () => m.ctx.models,
       currentKey: () => "",
-      judges: async () => [],
+      judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
       undo: () => router.undoChange(),
       undoDepth: () => router.undoDepth(),
@@ -3881,7 +3951,7 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
     .map((l) => JSON.parse(l))
     .filter((r) => r.kind === "outcome");
   assert.deepEqual(
-    outs.filter((o) => o.source.startsWith("judge")).map((o) => [o.source, o.reward]),
+    outs.filter((o) => o.source !== "turn_ok").map((o) => [o.source, o.reward]),
     [
       ["judge_insufficient", -0.5],
       ["judge_ok", 0.1],
@@ -3955,7 +4025,7 @@ test("switch targets must fit the live context and attachments", () => {
     { contextTokens: 10, images: true },
   );
   assert.equal(key(r.model), "cloud/mid-2");
-  assert.deepEqual(r.tried, ["local/qwen (no image input)", "cloud/mid-2"]);
+  assert.deepEqual(r.tried.map(formatCandidate), ["local/qwen (no image input)", "cloud/mid-2"]);
   // Every known window is too small; only cloud/top (window unknown) remains, and it is reasoning-capable.
   const huge = resolveTier(cfg.tiers[2], 2, cfg, facade(), undefined, { contextTokens: 5_000_000, images: false });
   assert.equal(key(huge.model), "cloud/top");
@@ -4035,7 +4105,7 @@ test("a reward that is not a finite number is ignored, so one bad log line canno
   const replayed = replayOutcomes(
     [
       { v: 1, kind: "outcome", id: "a", ts: 1, tier: "complex", source: "explicit" } as never,
-      { v: 1, kind: "outcome", id: "b", ts: 2, tier: "complex", reward: -1, source: "explicit" },
+      { v: 1, kind: "outcome", id: "b", ts: 2, tier: "complex", reward: -1, source: "explicit" as const },
     ],
     cfg,
   );
@@ -4177,7 +4247,7 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
   applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
   assert.ok(s.tiers.simple.bias > 0, "overkill shifts down");
   // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
-  const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"];
+  const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"] as const;
   for (let i = 0; i < 2000; i++) {
     const tier = TIERS[i % 3];
     const src = mix[i % 5];

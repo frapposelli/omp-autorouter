@@ -1,5 +1,6 @@
 // Tier selection: classifier output + learned per-tier bias/gates → routing decision.
 
+import type { SelectionReason } from "./codes.ts";
 import type { AutorouterConfig } from "./config.ts";
 import type { Classification } from "./types.ts";
 
@@ -15,7 +16,7 @@ export interface Selection {
   adjustedChoice: string;
   adjustedConfidence: number;
   gate: number;
-  reason: "classified" | "uncertain:keep" | "uncertain:default" | "uncertain:escalate" | "explore";
+  reason: SelectionReason;
 }
 
 /**
