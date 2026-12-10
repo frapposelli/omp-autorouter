@@ -83,7 +83,8 @@ interface CacheEntry {
 }
 
 export interface ClientOptions {
-  now?: () => number;
+  /** The clock for cache expiry, back-off and latency. */
+  now: () => number;
   /** Transport to omp's judge models; without one no classification is possible. */
   gateway?: GatewayTransport;
 }
@@ -99,8 +100,8 @@ export class SystemOneClient {
   /** An omp judge answered at least once in this process: worth keeping the gateway warm. */
   judgeAnswered = false;
 
-  constructor(opts: ClientOptions = {}) {
-    this.now = opts.now ?? Date.now;
+  constructor(opts: ClientOptions) {
+    this.now = opts.now;
     this.gateway = opts.gateway;
   }
 

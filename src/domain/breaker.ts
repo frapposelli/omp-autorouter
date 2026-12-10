@@ -35,7 +35,7 @@ export class CircuitBreaker {
 
   constructor(
     private readonly cfg: () => AutorouterConfig["circuitBreaker"],
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number,
   ) {}
 
   private stateOf(e: Entry | undefined): CircuitState {

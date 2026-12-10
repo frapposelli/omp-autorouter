@@ -60,6 +60,21 @@ const BANNED_IN_VIEWS = {
   },
 };
 
+/** Banned outside src/infra: the real clock and the real dice. */
+const BANNED_AMBIENT = {
+  ambientTime: {
+    selector:
+      'MemberExpression[object.name="Date"][property.name="now"], NewExpression[callee.name="Date"][arguments.length=0]',
+    message:
+      "The clock is passed in, so tests and replays are deterministic. Take `now: () => number` as an argument (as CircuitBreaker and SystemOneClient do), or call `this.now()` in the Autorouter; build a date with `new Date(now())`. Only src/infra reads the real clock (src/infra/system.ts).",
+  },
+  ambientRandom: {
+    selector: 'MemberExpression[object.name="Math"][property.name="random"]',
+    message:
+      "Randomness is passed in, so tests and replays are deterministic. Take `rng: () => number` as an argument (as select does in src/domain/policy.ts), or call `this.random()` in the Autorouter. Only src/infra/system.ts reads the real one.",
+  },
+};
+
 /**
  * The `no-restricted-syntax` setting for `forms`, leaving out the named ones.
  * @param {Record<string, { selector: string; message: string }>} forms
@@ -129,7 +144,7 @@ const AMBIENT_PROCESS = [
   {
     name: "process",
     message:
-      "`process` (env, pid, argv) is ambient state. src/domain and src/view take what they need as arguments; the environment is read in src/infra/configfile.ts and src/host.",
+      "`process` (env, pid, argv) is ambient state. Outside src/infra, code takes what it needs as arguments; the environment is read in src/infra (configfile.ts for paths and switches, gateway.ts for the child process).",
   },
 ];
 
@@ -158,6 +173,7 @@ export const boundaries = [
     rules: {
       "@typescript-eslint/no-restricted-imports": imports("ompAtAll", "host", "infra", "view", "nodeIo"),
       "no-restricted-globals": AMBIENT_PROCESS,
+      "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }),
     },
   },
   {
@@ -165,12 +181,20 @@ export const boundaries = [
     rules: {
       "@typescript-eslint/no-restricted-imports": imports("ompAtAll", "host", "infra", "nodeIo"),
       "no-restricted-globals": AMBIENT_PROCESS,
-      "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_VIEWS }),
+      "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT, ...BANNED_IN_VIEWS }),
     },
   },
   {
     files: ["src/infra/**"],
     rules: { "@typescript-eslint/no-restricted-imports": imports("ompAtAll", "host", "view") },
+  },
+  {
+    // The environment is read by src/infra (configfile.ts, gateway.ts); the host passes the results on.
+    files: ["src/host/**"],
+    rules: {
+      "no-restricted-globals": AMBIENT_PROCESS,
+      "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }),
+    },
   },
   {
     // The one module that runs only inside omp: it is reached through import() and may use the JSX runtime.
@@ -180,7 +204,7 @@ export const boundaries = [
   {
     // Where clamp itself is written.
     files: ["src/domain/numbers.ts"],
-    rules: { "no-restricted-syntax": syntax(BANNED_SYNTAX, "inlineClamp") },
+    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }, "inlineClamp") },
   },
 ];
 

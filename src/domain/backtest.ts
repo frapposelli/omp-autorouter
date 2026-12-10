@@ -85,8 +85,6 @@ export function offlineBacktest(
       { choice: d.classified, confidence: d.confidence, probabilities: d.probabilities },
       cfg,
       params,
-      Math.random,
-      false,
     ).tier;
     bump(rep.before, key(was));
     bump(rep.after, key(now));

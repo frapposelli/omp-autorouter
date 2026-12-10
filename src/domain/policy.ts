@@ -44,12 +44,15 @@ function adjust(
   return Object.fromEntries(tiers.map((t, i) => [t, ex[i] / z]));
 }
 
+/**
+ * The tier to route to. Exploration (occasionally taking a neighbouring tier, `learning.exploreRate`)
+ * needs randomness: it only happens when `rng` is given, so a replay or a test without one is deterministic.
+ */
 export function select(
   c: Pick<Classification, "choice" | "confidence" | "probabilities">,
   cfg: AutorouterConfig,
   params: TierParams,
-  rng: () => number = Math.random,
-  allowExplore = true,
+  rng?: () => number,
 ): Selection {
   const tiers = cfg.tiers.map((t) => t.name);
   const useLearning = cfg.learning.enabled;
@@ -79,7 +82,7 @@ export function select(
     return { tier: null, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "uncertain:keep" };
   }
 
-  if (allowExplore && useLearning && cfg.learning.exploreRate > 0 && rng() < cfg.learning.exploreRate) {
+  if (rng && useLearning && cfg.learning.exploreRate > 0 && rng() < cfg.learning.exploreRate) {
     const i = tiers.indexOf(best);
     const neighbors = [tiers[i - 1], tiers[i + 1]].filter((t): t is string => t !== undefined);
     if (neighbors.length) {

@@ -453,10 +453,10 @@ test("gate below confidence → keep / default / escalate", () => {
 test("learning: no update before minSamples, then bias shifts and re-centers", () => {
   const cfg = cfgWith({ learning: { minSamples: 3, lr: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "simple", -1, "explicit");
-  applyReward(s, cfg, "simple", -1, "explicit");
+  applyReward(s, cfg, "simple", -1, "explicit", 0);
+  applyReward(s, cfg, "simple", -1, "explicit", 0);
   assert.equal(s.tiers.simple.bias, 0);
-  applyReward(s, cfg, "simple", -1, "explicit");
+  applyReward(s, cfg, "simple", -1, "explicit", 0);
   const p = tierParams(s, cfg);
   assert.ok(p.bias.simple < 0);
   assert.ok(Math.abs(TIERS.reduce((a, t) => a + p.bias[t], 0)) < 1e-9, "biases re-centered");
@@ -464,7 +464,7 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
   // Borderline simple/standard now resolves upward.
   const c = { choice: "simple", confidence: 0.5, probabilities: { simple: 0.5, standard: 0.45, complex: 0.05 } };
   assert.equal(select(c, cfg, p, () => 1).tier, "standard");
-  applyReward(s, cfg, "nonexistent", -1, "explicit");
+  applyReward(s, cfg, "nonexistent", -1, "explicit", 0);
   assert.equal(s.tiers.nonexistent, undefined);
 });
 test("replaying the outcome log reproduces what online learning computed, for every kind of signal", () => {
@@ -719,8 +719,8 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     ),
   );
   assert.deepEqual(Object.keys(s.tiers), ["complex"]);
-  applyReward(s, hostile, "constructor", -1, "explicit");
-  applyReward(s, hostile, "complex", -1, "explicit");
+  applyReward(s, hostile, "constructor", -1, "explicit", 0);
+  applyReward(s, hostile, "complex", -1, "explicit", 0);
   assert.deepEqual(Object.keys(s.tiers).sort(), ["complex", "simple", "standard"]);
   for (const v of Object.values(tierParams(s, hostile).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
   assert.equal(typeof Object, "function");
@@ -1098,7 +1098,7 @@ test("the classifier sends the System One body through omp's gateway with the co
   const gw = new FakeGateway(() =>
     judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }),
   );
-  const c = new SystemOneClient({ gateway: gw });
+  const c = new SystemOneClient({ gateway: gw, now: Date.now });
   const state = buildState({ prompt: "audit the auth boundary", historyMessages: 0, stateChars: 900 });
   const r = await c.classify(state, cfgWith({ evaluator: { omp: { model: ["@judge", "typesafe/jev-latest"] } } }));
   assert.equal(r.source, "omp");
@@ -1109,7 +1109,7 @@ test("the classifier sends the System One body through omp's gateway with the co
   assert.deepEqual(Object.keys(body).sort(), ["model", "questions", "state"]);
   assert.equal(body.model, "@judge,typesafe/jev-latest", "omp --model selector syntax: comma fallbacks");
   // Jev-style choice+confidence without a distribution is accepted.
-  const bare = new SystemOneClient({ gateway: new FakeGateway(() => judgeReply("simple")) });
+  const bare = new SystemOneClient({ gateway: new FakeGateway(() => judgeReply("simple")), now: Date.now });
   assert.equal((await bare.classify(state, cfgWith({}))).probabilities, null);
 });
 test("omp judge failures: no credential/judge/gateway back off as config/unavailable; bad answers are http errors", async () => {
@@ -1120,7 +1120,7 @@ test("omp judge failures: no credential/judge/gateway back off as config/unavail
     [new GatewayUnavailableError("omp auth-gateway exited (1)"), "unavailable"],
     [{ status: 502, body: {} }, "http"],
   ] as const) {
-    const c = new SystemOneClient({ gateway: new FakeGateway(() => reply) });
+    const c = new SystemOneClient({ gateway: new FakeGateway(() => reply), now: Date.now });
     await assert.rejects(
       c.classify(state, cfgWith({})),
       (e: unknown) => e instanceof ClassifierError && e.code === code,
@@ -1129,13 +1129,14 @@ test("omp judge failures: no credential/judge/gateway back off as config/unavail
   }
   const strict = new SystemOneClient({
     gateway: new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential" } } })),
+    now: Date.now,
   });
   await assert.rejects(
     strict.classify(state, cfgWith({})),
     (e: unknown) => e instanceof ClassifierError && /No credential/.test(e.message),
   );
   await assert.rejects(
-    new SystemOneClient({}).classify(state, cfgWith({})),
+    new SystemOneClient({ now: Date.now }).classify(state, cfgWith({})),
     (e: unknown) => e instanceof ClassifierError && e.code === "unavailable",
     "no transport",
   );
@@ -1144,12 +1145,13 @@ test("omp judge failures: no credential/judge/gateway back off as config/unavail
       status: 200,
       body: { data: [{ id: "typesafe/jev-1.14.0", kind: "judge", api: "typesafe" }, { id: "anthropic/x" }] },
     })),
+    now: Date.now,
   });
   assert.deepEqual(await list.listJudges(), [{ id: "typesafe/jev-1.14.0", api: "typesafe" }]);
 });
 test("classification is cached and coalesced", async () => {
   const gw = new FakeGateway(() => judgeReply("standard"));
-  const c = new SystemOneClient({ gateway: gw });
+  const c = new SystemOneClient({ gateway: gw, now: Date.now });
   const state = buildState({ prompt: "add a test", historyMessages: 0, stateChars: 900 });
   const [a, b] = await Promise.all([c.classify(state, cfgWith({})), c.classify(state, cfgWith({}))]);
   assert.equal(a.choice, b.choice);
@@ -1304,7 +1306,7 @@ test("text from the judge is cleaned before it is shown or logged; listing judge
         }
       : { status: 500, body: { error: { message: `bad\x1b[31m thing\n${"!".repeat(1000)}` } } },
   );
-  const client = new SystemOneClient({ gateway: evil });
+  const client = new SystemOneClient({ gateway: evil, now: Date.now });
   const rejected = await client
     .classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true })
     .catch((e: Error) => e);
@@ -1321,7 +1323,7 @@ test("text from the judge is cleaned before it is shown or logged; listing judge
           body: { model: "jev\x1b[1m", answers: { tier: { type: "choice", choice: "simple", confidence: 0.9 } } },
         },
   );
-  const used = new SystemOneClient({ gateway: ok });
+  const used = new SystemOneClient({ gateway: ok, now: Date.now });
   const c = await used.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, {
     noCache: true,
   });
@@ -3030,6 +3032,38 @@ test("circuit breaker: a refused switch counts as a failure; a clean turn clears
   router.onAgentEnd();
   assert.deepEqual(router.breaker.snapshot(), [], "success closes the circuit and forgets the failures");
 });
+test("the router takes its clock, randomness, config file and state directory from what it is given", async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, "deps-"));
+  const configFile = path.join(dir, "my-config.json");
+  const stateDir = path.join(dir, "my-state");
+  fs.writeFileSync(configFile, JSON.stringify({ learning: { exploreRate: 0.5, minSamples: 0 } }));
+  // The environment points somewhere else, and says something else.
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ enabled: false }));
+  const m = mockHost(() => "standard");
+  let clock = 42_000;
+  const router = new Autorouter(m.pi, {
+    gateway: m.gateway,
+    now: () => clock,
+    random: () => 0.25,
+    configFile,
+    stateDir,
+  });
+  assert.equal(router.cfg.enabled, true, "the given config file is the one that is read");
+  const d = await router.route("add a retry to the upload helper", m.ctx, "input");
+  assert.equal(d?.ts, 42_000);
+  assert.equal(d?.id, "weo-9", "the id is made from the given clock and randomness");
+  assert.deepEqual([d?.reason, d?.selectedTier], ["explore", "simple"], "exploration draws from the given randomness");
+  const logged = fs.readFileSync(path.join(stateDir, "decisions.jsonl"), "utf8");
+  assert.ok(logged.includes('"id":"weo-9"'), "the decision is logged in the given state directory");
+  // An outcome is stamped with the clock as it is when it happens.
+  clock = 43_500;
+  assert.equal(router.reward("weo-9", "simple", 1, "explicit").ts, 43_500);
+  assert.equal(router.learning.updatedAt, 43_500);
+  // A config edit goes to the given file, and the path shown is that file.
+  assert.match(plainRows(router.configCommand(["set", "routing.notify", "true"])), new RegExp(`file\\s+${configFile}`));
+  assert.deepEqual(readUserConfig(configFile).routing, { notify: true });
+  assert.deepEqual(readUserConfig(process.env.OMP_AUTOROUTER_CONFIG!), { enabled: false });
+});
 test("dry run: classifies and logs, never switches, learns nothing; the session toggle overrides the config", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { dryRun: true, notify: true } }));
   const m = mockHost(() => "complex");
@@ -3661,14 +3695,10 @@ test("circuit breaker at the router level: after the cooldown the next switch is
     JSON.stringify({ circuitBreaker: { failureThreshold: 1, cooldownMs: 10_000 } }),
   );
   const m = mockHost(() => "simple");
-  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  let clock = 1_000_000;
+  const router = new Autorouter(m.pi, { gateway: m.gateway, now: () => clock });
   router.learning = emptyLearning();
   router.saveLearning();
-  let clock = 1_000_000;
-  (router as { breaker: CircuitBreaker }).breaker = new CircuitBreaker(
-    () => router.cfg.circuitBreaker,
-    () => clock,
-  );
   const route = (p: string) => router.route(p, m.ctx, "input");
   assert.equal((await route("rename the variable foo to bar in utils"))?.targetModelId, "local/qwen");
   router.onRetry("local/qwen", m.ctx); // one failure opens it (threshold 1)
@@ -3866,24 +3896,24 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   // The same verdicts on a middle tier, where bias can move: directional, and adequate only lowers a gate.
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.2, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "standard", -1, "explicit"); // raises the standard gate
+  applyReward(s, cfg, "standard", -1, "explicit", 0); // raises the standard gate
   const gate = s.tiers.standard.gate;
   const bias = s.tiers.standard.bias;
   assert.ok(gate > 0);
-  applyReward(s, cfg, "standard", 0.1, "judge_ok");
+  applyReward(s, cfg, "standard", 0.1, "judge_ok", 0);
   assert.equal(s.tiers.standard.bias, bias, "adequate leaves bias alone on a tier where it could move");
   assert.ok(s.tiers.standard.gate < gate, "and lowers the gate");
   assert.equal(
     Math.round((gate - s.tiers.standard.gate) * 1e9) / 1e9,
     Math.round(((cfg.learning.gateLr * 0.1) / 2) * 1e9) / 1e9,
   );
-  applyReward(s, cfg, "standard", -0.5, "judge_insufficient");
+  applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
   assert.ok(
     s.tiers.standard.bias < bias && s.tiers.complex.bias > 0,
     "insufficient moves bias from standard up to complex",
   );
   const gateAfter = s.tiers.standard.gate;
-  applyReward(s, cfg, "standard", -0.5, "judge_overkill");
+  applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
   assert.ok(s.tiers.simple.bias > 0, "overkill moves bias down to simple");
   assert.equal(s.tiers.standard.gate, gateAfter, "verdicts never raise a gate");
 });
@@ -3950,7 +3980,7 @@ test("the model the session is on never fails the context check (staying forces 
 test("clean turns never move bias, however many; they only let a raised gate decay", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.5 } });
   const s = emptyLearning();
-  for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok");
+  for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok", 0);
   assert.equal(s.tiers.simple.n, 500);
   assert.deepEqual(tierParams(s, cfg), {
     bias: { simple: 0, standard: 0, complex: 0 },
@@ -3959,16 +3989,16 @@ test("clean turns never move bias, however many; they only let a raised gate dec
   const c = { choice: "complex", confidence: 0.6, probabilities: { simple: 0.3, standard: 0.1, complex: 0.6 } };
   assert.equal(select(c, cfg, tierParams(s, cfg)).tier, "complex");
   // Overrides raise the complex gate and lower its bias; clean turns bring the gate back, never the bias.
-  for (let i = 0; i < 10; i++) applyReward(s, cfg, "complex", -0.5, "override");
+  for (let i = 0; i < 10; i++) applyReward(s, cfg, "complex", -0.5, "override", 0);
   const raised = s.tiers.complex.gate;
   const bias = s.tiers.complex.bias;
   assert.ok(raised > 0.09 && bias < 0, `gate ${raised}, bias ${bias}`);
-  applyReward(s, cfg, "complex", 0.1, "turn_ok");
+  applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
   assert.ok(
     Math.abs(raised - s.tiers.complex.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12,
     "one clean turn lowers the gate by gateLr·weight/2",
   );
-  for (let i = 0; i < 5000; i++) applyReward(s, cfg, "complex", 0.1, "turn_ok");
+  for (let i = 0; i < 5000; i++) applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
   assert.equal(s.tiers.complex.gate, 0, "the gate decays to zero and stops there");
   assert.equal(s.tiers.complex.bias, bias, "bias untouched by clean turns");
 });
@@ -3983,6 +4013,7 @@ test("provider retries are statistics only: a busy complex tier is not starved b
       "complex",
       i % 10 === 0 ? -cfg.learning.retryNegativeWeight : cfg.learning.autoPositiveWeight,
       i % 10 === 0 ? "auto_retry" : "turn_ok",
+      0,
     );
   assert.deepEqual([s.tiers.complex.n, s.tiers.complex.negative], [3000, 300], "the retries are still counted");
   assert.deepEqual(tierParams(s, cfg), {
@@ -3990,13 +4021,13 @@ test("provider retries are statistics only: a busy complex tier is not starved b
     gates: { simple: 0, standard: 0, complex: 0 },
   });
   const answer = { choice: "complex", confidence: 0.85, probabilities: { simple: 0.05, standard: 0.1, complex: 0.85 } };
-  const sel = select(answer, cfg, tierParams(s, cfg), Math.random, false);
+  const sel = select(answer, cfg, tierParams(s, cfg));
   assert.deepEqual([sel.tier, sel.reason], ["complex", "classified"]);
 });
 test("a reward that is not a finite number is ignored, so one bad log line cannot poison learning", () => {
   const cfg = cfgWith({ learning: { minSamples: 0 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "complex", -1, "explicit");
+  applyReward(s, cfg, "complex", -1, "explicit", 0);
   const before = structuredClone(s);
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, "1"])
     applyReward(s, cfg, "complex", bad as number, "explicit", before.updatedAt);
@@ -4011,13 +4042,7 @@ test("a reward that is not a finite number is ignored, so one bad log line canno
   assert.equal(replayed.tiers.complex.n, 1);
   for (const v of Object.values(tierParams(replayed, cfg).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
   assert.equal(
-    select(
-      { choice: "complex", confidence: 0.9, probabilities: null },
-      cfg,
-      tierParams(replayed, cfg),
-      Math.random,
-      false,
-    ).tier,
+    select({ choice: "complex", confidence: 0.9, probabilities: null }, cfg, tierParams(replayed, cfg)).tier,
     "complex",
   );
 });
@@ -4146,17 +4171,17 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
 test("judge verdicts are directional and cannot ratchet gates", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.1, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "standard", -0.5, "judge_insufficient");
+  applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
   assert.ok(s.tiers.standard.bias < 0 && s.tiers.complex.bias > 0, "insufficient shifts up");
   assert.equal(s.tiers.simple?.bias ?? 0, 0);
-  applyReward(s, cfg, "standard", -0.5, "judge_overkill");
+  applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
   assert.ok(s.tiers.simple.bias > 0, "overkill shifts down");
   // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
   const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"];
   for (let i = 0; i < 2000; i++) {
     const tier = TIERS[i % 3];
     const src = mix[i % 5];
-    applyReward(s, cfg, tier, src === "judge_ok" ? 0.1 : -0.5, src);
+    applyReward(s, cfg, tier, src === "judge_ok" ? 0.1 : -0.5, src, 0);
   }
   const p = tierParams(s, cfg);
   for (const t of TIERS)
@@ -4165,10 +4190,10 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
       `${t} gate ${p.gates[t]} bias ${p.bias[t]}`,
     );
   // An explicit negative still raises the gate; judge_ok then decays it.
-  applyReward(s, cfg, "simple", -1, "explicit");
+  applyReward(s, cfg, "simple", -1, "explicit", 0);
   const raised = s.tiers.simple.gate;
   assert.ok(raised > 0);
-  applyReward(s, cfg, "simple", 0.1, "judge_ok");
+  applyReward(s, cfg, "simple", 0.1, "judge_ok", 0);
   assert.ok(s.tiers.simple.gate < raised);
 });
 test("steer typed while streaming is not routed when its batch is dequeued", async () => {

@@ -41,6 +41,7 @@ import type {
 import { configPath, loadConfig, readUserConfig, stateDir, writeUserConfig } from "../infra/configfile.ts";
 import { StdioGateway, defaultGatewayCommand } from "../infra/gateway.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "../infra/store.ts";
+import { system } from "../infra/system.ts";
 import { renderLive, renderOffline } from "../view/backtestmd.ts";
 import type { ConfigUiHost, GuardedView } from "../view/configui.ts";
 import { ConfigUi, guardView } from "../view/configui.ts";
@@ -132,8 +133,18 @@ function containsRun(hay: readonly string[], needle: readonly string[]): boolean
   return false;
 }
 
-function newId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+/** What the router takes from outside. Each one defaults to the real thing; a test passes its own. */
+export interface RouterDeps {
+  /** Transport to omp's judge models. */
+  gateway?: GatewayTransport;
+  /** The clock, in milliseconds since the epoch. */
+  now?: () => number;
+  /** Randomness in [0, 1): decision ids and exploration. */
+  random?: () => number;
+  /** The user's config file. */
+  configFile?: string;
+  /** The directory of the decision log and the learned state. */
+  stateDir?: string;
 }
 
 export class Autorouter {
@@ -143,11 +154,14 @@ export class Autorouter {
   learning: LearningState = emptyLearning();
   readonly client: SystemOneClient;
   private readonly gateway: GatewayTransport;
+  private readonly now: () => number;
+  private readonly random: () => number;
+  private readonly configFile: string;
   /** Session-scoped kill switch toggled by /router on|off (config.enabled is the persistent one). */
   sessionEnabled = true;
   /** Session override of routing.dryRun (/router dryrun on|off); undefined follows the config. */
   sessionDry: boolean | undefined;
-  readonly breaker = new CircuitBreaker(() => this.cfg.circuitBreaker);
+  readonly breaker: CircuitBreaker;
   private readonly recent = new Map<string, number>();
   private readonly warnedOnce = new Set<string>();
   private pending: Pending | undefined;
@@ -163,12 +177,20 @@ export class Autorouter {
 
   constructor(
     private readonly pi: ExtensionAPI,
-    opts: { gateway?: GatewayTransport } = {},
+    deps: RouterDeps = {},
   ) {
-    this.store = new Store(stateDir());
-    this.gateway = opts.gateway ?? new StdioGateway(defaultGatewayCommand());
-    this.client = new SystemOneClient({ gateway: this.gateway });
+    this.now = deps.now ?? system.now;
+    this.random = deps.random ?? system.random;
+    this.configFile = deps.configFile ?? configPath();
+    this.store = new Store(deps.stateDir ?? stateDir());
+    this.gateway = deps.gateway ?? new StdioGateway(defaultGatewayCommand());
+    this.client = new SystemOneClient({ gateway: this.gateway, now: this.now });
+    this.breaker = new CircuitBreaker(() => this.cfg.circuitBreaker, this.now);
     this.reload();
+  }
+
+  private newId(): string {
+    return `${this.now().toString(36)}-${this.random().toString(36).slice(2, 8)}`;
   }
 
   /**
@@ -187,7 +209,7 @@ export class Autorouter {
   }
 
   reload(): void {
-    const { config, warnings } = loadConfig(configPath());
+    const { config, warnings } = loadConfig(this.configFile);
     this.cfg = config;
     this.warnings = warnings;
     try {
@@ -273,7 +295,7 @@ export class Autorouter {
    * with other queued messages) does not route it mid-run either. Kept as whole lines, so a short steer
    * ("ok") cannot suppress a later prompt that merely contains it; entries expire after ten minutes.
    */
-  markSkipped(text: string, now = Date.now()): void {
+  markSkipped(text: string, now = this.now()): void {
     const lines = textLines(text);
     if (!lines.length) return;
     this.skipped.push({ lines, at: now });
@@ -281,7 +303,7 @@ export class Autorouter {
   }
 
   /** True (and consumed) when a dequeued batch contains, as whole consecutive lines, a submission `input` skipped. */
-  private consumeSkipped(text: string, now = Date.now()): boolean {
+  private consumeSkipped(text: string, now = this.now()): boolean {
     this.skipped = this.skipped.filter((s) => now - s.at < SKIP_TTL_MS);
     if (!this.skipped.length) return false;
     const batch = textLines(text);
@@ -322,7 +344,7 @@ export class Autorouter {
     const epoch = this.epoch;
     if (this.skipReason(text)) return undefined;
     if (this.consumeSkipped(text)) return undefined;
-    const now = Date.now();
+    const now = this.now();
     if (this.seen(text, now)) return undefined;
 
     this.detectOverride(ctx);
@@ -351,11 +373,11 @@ export class Autorouter {
     let classification: Classification | undefined;
     let reason: string;
     let selected: string | null = null;
-    const started = Date.now();
+    const started = this.now();
     try {
       classification = await this.client.classify(state, this.cfg);
       this.lastClassifierError = undefined;
-      const sel = select(classification, this.cfg, params);
+      const sel = select(classification, this.cfg, params, this.random);
       selected = sel.tier;
       reason = sel.reason;
     } catch (err) {
@@ -423,7 +445,7 @@ export class Autorouter {
     const decision: DecisionRecord = {
       v: 1,
       kind: "decision",
-      id: newId(),
+      id: this.newId(),
       ts: now,
       sessionId: safeSessionId(ctx),
       trigger,
@@ -446,7 +468,7 @@ export class Autorouter {
       dryRun: dry || undefined,
       wouldSwitch,
       circuit: blocked.size ? [...blocked] : undefined,
-      latencyMs: Date.now() - started,
+      latencyMs: this.now() - started,
       contextTokens,
       rubric: RUBRIC_VERSION,
     };
@@ -580,13 +602,10 @@ export class Autorouter {
     const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
     let learned: ExplainView["learned"];
     if (d.classified && d.confidence !== null) {
-      const sel = select(
-        { choice: d.classified, confidence: d.confidence, probabilities: d.probabilities },
-        this.cfg,
-        { bias: d.bias, gates: d.gates },
-        Math.random,
-        false,
-      );
+      const sel = select({ choice: d.classified, confidence: d.confidence, probabilities: d.probabilities }, this.cfg, {
+        bias: d.bias,
+        gates: d.gates,
+      });
       learned = { choice: sel.adjustedChoice, confidence: sel.adjustedConfidence, gate: sel.gate };
     }
     const id = d.id;
@@ -656,13 +675,13 @@ export class Autorouter {
   // ── learning signals ─────────────────────────────────────────────────────
 
   reward(decisionId: string, tier: string, reward: number, source: string, note?: string): OutcomeRecord {
-    const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: Date.now(), tier, reward, source, note };
+    const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: this.now(), tier, reward, source, note };
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
     } catch (err) {
       this.warnOnce(undefined, "store", `cannot write outcomes: ${errorMessage(err)}`);
     }
-    if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, tier, reward, source));
+    if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, tier, reward, source, o.ts));
     return o;
   }
 
@@ -932,7 +951,7 @@ export class Autorouter {
 
   /** Persist one edit to the user config file and reload. Returns validation warnings for the edited section. */
   applyChange(change: ConfigChange): string[] {
-    const file = configPath();
+    const file = this.configFile;
     const user = readUserConfig(file);
     const snapshot: HistoryEntry | undefined = this.history && {
       label: describeChange(
@@ -1003,7 +1022,7 @@ export class Autorouter {
   undoChange(): string | undefined {
     const snap = this.history?.pop();
     if (!snap) return undefined;
-    writeUserConfig(configPath(), snap.user);
+    writeUserConfig(this.configFile, snap.user);
     // Only the stats the change itself moved are put back; everything learned since stays.
     const learn = snap.learn;
     if (learn?.kind === "rename") this.mutateLearning((s) => moveStats(s, learn.to, learn.from));
@@ -1172,7 +1191,7 @@ export class Autorouter {
       case "models": {
         if (rest[0] === "list" || ctx.mode !== "tui" || !ctx.hasUI) return this.modelsView(ctx);
         const n = await this.configure(ctx);
-        return n ? `autorouter: ${n} setting${n === 1 ? "" : "s"} saved to ${configPath()}` : "";
+        return n ? `autorouter: ${n} setting${n === 1 ? "" : "s"} saved to ${this.configFile}` : "";
       }
       case "judges":
         return this.judgesView();
@@ -1196,7 +1215,7 @@ export class Autorouter {
       case "reload":
         this.reload();
         this.updateStatus(ctx);
-        return reloadRows(configPath(), this.warnings);
+        return reloadRows(this.configFile, this.warnings);
       case "config":
         return this.configCommand(rest);
       case "test":
@@ -1260,14 +1279,14 @@ export class Autorouter {
         dry: d.dryRun,
         wouldSwitch: d.wouldSwitch,
       },
-      paths: { config: configPath(), state: this.store.dir },
+      paths: { config: this.configFile, state: this.store.dir },
       warnings: this.warnings,
     };
   }
 
   configCommand(rest: string[]): Row[] {
     const [op = "show", p, ...v] = rest;
-    const file = configPath();
+    const file = this.configFile;
     const usage = (t: string): Row[] => [outcome("warn", `usage: /router config ${t}`)];
     if (op === "show") return [kv("file", seg(file, "dim")), BLANK, ...jsonRows(p ? getPath(this.cfg, p) : this.cfg)];
     if (op === "path") return [kv("file", seg(file, "dim"))];
@@ -1288,7 +1307,7 @@ export class Autorouter {
     const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
     try {
       const c = await this.client.classify(state, this.cfg, { noCache: true });
-      const sel = select(c, this.cfg, tierParams(this.learning, this.cfg), Math.random, false);
+      const sel = select(c, this.cfg, tierParams(this.learning, this.cfg));
       const tier = this.tier(sel.tier);
       const res = tier ? resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models) : undefined;
       return testRows({
@@ -1369,7 +1388,7 @@ export class Autorouter {
     const tiers = this.cfg.tiers.map((t) => t.name);
     const classify = (s: SystemOneState) => this.client.classify(s, this.cfg);
 
-    const sections = [`# autorouter backtest ${new Date().toISOString()}`, ""];
+    const sections = [`# autorouter backtest ${new Date(this.now()).toISOString()}`, ""];
     const offline = offlineBacktest(decisions, outcomes, this.cfg, tierParams(this.learning, this.cfg));
     sections.push(renderOffline(offline, this.cfg), "");
     let liveReport: LiveReport | undefined;
@@ -1389,7 +1408,7 @@ export class Autorouter {
       );
     }
     const reportFile = this.store.writeText(
-      `backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`,
+      `backtest-${new Date(this.now()).toISOString().replace(/[:.]/g, "-")}.md`,
       sections.join("\n"),
     );
     return backtestRows({
@@ -1560,11 +1579,11 @@ function guarded<A extends unknown[], R>(
   };
 }
 
-/** Wires the router into the host; `opts` is the test seam for the classifier transport. */
-export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTransport } = {}): void {
+/** Wires the router into the host. `deps` replaces what it would otherwise take from the system (see RouterDeps). */
+export function registerAutorouter(pi: ExtensionAPI, deps: RouterDeps = {}): void {
   let router: Autorouter | undefined;
   const get = (): Autorouter => {
-    router ??= new Autorouter(pi, opts);
+    router ??= new Autorouter(pi, deps);
     return router;
   };
 

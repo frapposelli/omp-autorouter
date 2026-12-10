@@ -46,6 +46,10 @@ All notable changes to this project are documented here. The format follows
   extension, so installing and loading are unchanged. Lint rules enforce what each directory may import (and that
   `src/domain` and `src/view` do no I/O and never read `process`), and refuse import cycles. The config schema and
   validation (`src/domain/config.ts`) are now separate from reading and writing the file (`src/infra/configfile.ts`).
+- The router is handed its clock, its randomness, its config file and its state directory (`RouterDeps`); only
+  `src/infra` reads the real ones, and a lint rule refuses `Date.now()`, `new Date()`, `Math.random()` and `process`
+  anywhere else. `select` explores only when given a random source, so replays (`/router explain`, `/router test`,
+  backtests) are deterministic by construction instead of by a flag.
 
 ## [0.3.0] - 2026-12-10
 

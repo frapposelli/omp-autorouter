@@ -74,7 +74,7 @@ const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
 const CLEAN_TURN_SOURCE = "turn_ok";
 
 /**
- * Apply one reward (−1…+1) to the tier a decision routed to.
+ * Apply one reward (−1…+1) to the tier a decision routed to; `ts` is when the outcome happened.
  * - Statistics always accumulate; a reward that is not a finite number is ignored outright.
  * - Once the tier has `minSamples` outcomes: quality signals move bias by lr·reward and raise the gate
  *   on negatives (gateLr·|r|) / lower it on positives (gateLr·r/2); a clean turn only lowers the gate
@@ -87,7 +87,7 @@ export function applyReward(
   tier: string,
   reward: number,
   source: string,
-  ts = Date.now(),
+  ts: number,
 ): void {
   const names = cfg.tiers.map((t) => t.name).filter((n) => !isReservedName(n));
   if (!names.includes(tier) || !Number.isFinite(reward)) return;
