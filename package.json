@@ -29,7 +29,8 @@
     "test:lint": "bun test/lint-rules.ts",
     "e2e": "bun test ./e2e/host.e2e.ts",
     "sandbox": "bun scripts/sandbox.ts",
-    "mutants": "bun scripts/mutants.ts"
+    "mutants": "bun scripts/mutants.ts",
+    "scorecard": "bun scripts/scorecard.ts"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": "*",

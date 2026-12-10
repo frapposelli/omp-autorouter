@@ -438,6 +438,7 @@ bun run e2e                     # the extension in a real omp (the pinned one), 
 bun run sandbox -- "/router status" "/router test tier:complex design the cache"
                                 # that same real omp for your own commands: prints each report
 bun run mutants                 # plants 30 faults in a copy of the sources, one at a time: the tests must catch each
+bun run scorecard               # the limits (type assertions, silent catches, …) and how much is checked
 bun run format                  # rewrite files in Prettier's style
 ```
 

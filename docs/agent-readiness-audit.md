@@ -338,3 +338,37 @@ Decisions needed before Phase 2:
 - Pattern counts: `rg` over `*.ts` and `*.tsx` excluding `test/`, comment and import lines excluded for casts.
 - Unused exports: each exported name searched across all other files.
 - Local metrics: aggregates over `~/.local/state/omp-autorouter/decisions.jsonl` (counts and `latencyMs` only).
+
+## Outcome (after Phases 2 to 5)
+
+A snapshot taken when the last pull request of the series was opened; `bun run scorecard` prints the current numbers.
+
+| | At the audit | Now | Held by |
+|---|---|---|---|
+| Type check | none; 27 `strict` errors against omp's types | `tsc` `strict`, 0 errors | `bun run typecheck` |
+| Lint and format | none | typescript-eslint (type-aware), this repository's own rules, Prettier | `bun run lint`, `format:check` |
+| Repository rules proven on examples | 0 | 34 cases: each rule fires on the bad form and is quiet on the good one | `bun run test:lint` |
+| Ways to switch a check off | unrestricted | none: such comments are refused and ignored | `local/no-switch-off`, `noInlineConfig` |
+| Layout | 20 files in the root, `index.ts` 1,385 lines | `src/{domain,view,infra,host}`, largest file 1,024 lines | import rules per layer, no cycles |
+| Type assertions in sources | 57 | 18 | `scorecard.json` |
+| `catch` that ignores the error | 22 | 14 | `scorecard.json` |
+| Clock, randomness, environment read in logic | `Date.now` ×14, `Math.random` ×4, `process.env` ×4 | 0 outside `src/infra` | lint |
+| Tests | 111 closures in one file, own runner, shared state, 10 real sleeps | 160 tests in 21 files, `bun test`, a sandbox each, any order, no timers | lint (`timer`), `useSandbox` |
+| Fake host | hand-written, behind `as unknown as ExtensionAPI` | type-checked against what the router needs of omp, events typed by omp | `src/host/port.ts`, `test/types/` |
+| Inputs nobody thought of | none | 15 properties on generated input; turn and breaker checked for every event sequence (54,240 and 299,008) | `bun run test` |
+| The extension in a real omp | by hand | 6 end-to-end tests and every command of the feature map, in the pinned omp, in CI | `bun run e2e` |
+| Do the tests notice a bug? | unknown | 30 planted faults, each caught | `bun run mutants` |
+| Where things are | the README | `docs/features.md`, checked against the repository | `test/featuremap.test.ts` |
+| Prose for agents | none | `AGENTS.md`, 45 lines, capped at 60, its commands and paths checked | `test/docs.test.ts` |
+| CI | one step | eight checks, each a step, the same as `bun run check` | `test/release.test.ts` |
+
+Bugs the checks found on the way, none of which a test had caught: `byAgentName` never matching (the type check, finding 2 above); a report that would have printed `[object Object]` after a type change (`no-base-to-string`); two tests that only passed in file order (per-test sandboxes); two rules of the pending turn that were stated wrongly, and one inconsistency that is still open (the exhaustive check); a stored report row drawn wider than the terminal (a property); tier names compared ignoring case in one direction only in the tests (a planted fault).
+
+Still open:
+
+- A provider retry makes a turn not clean (no `turn_ok`), a provider fallback does not. Kept as it was; one line in `turnStep` either way. A product decision.
+- `deepMerge<T>` returns `T` by assertion (3 of the 18), so `validateConfig` is handed an `AutorouterConfig` that nothing has checked yet. It should take `unknown`.
+- `routeSubagents.byRole` and `byAgentName` are still plain objects keyed by names from a file, guarded by `Object.hasOwn`.
+- A routed turn is not run end to end: the sandbox has no model. The fake host covers it.
+- `noUncheckedIndexedAccess` is off (277 errors at the audit, not re-counted).
+- The workflow's "tag equals version" step has only ever been read, not run: it runs on tag pushes.

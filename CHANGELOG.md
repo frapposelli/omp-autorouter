@@ -127,6 +127,10 @@ All notable changes to this project are documented here. The format follows
   build.
 - `bun run mutants` plants 30 faults in a copy of the sources, one at a time, and fails unless the test file named
   with each one catches it (4 s). It found that tier names differing only in case were tested one way round only.
+- `scorecard.json` limits the escape hatches in `src/`: type assertions (18), non-null assertions (0), `any` (0),
+  `catch` blocks that never look at the error (14) and source files over 600 lines (4). A test fails when one is
+  exceeded, and when one could be lowered and was not (`bun run scorecard --tighten`). CI prints the scorecard in the
+  job summary. A pull request template asks which check now catches what the PR corrected.
 
 ## [0.3.0] - 2026-12-10
 

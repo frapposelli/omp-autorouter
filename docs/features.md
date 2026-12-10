@@ -114,8 +114,8 @@ The extension registers its handlers and the `/router` command; no handler throw
 
 ## Keeping the repository honest
 
-The checks on what is written about the code: this map, the commands and paths in `AGENTS.md` and the README, the changelog against the package version, the workflow against `bun run check`, the lint rules against examples of what they ban, and the tests against faults planted in the code (`bun run mutants`).
+The checks on what is written about the code: this map, the commands and paths in `AGENTS.md` and the README, the changelog against the package version, the workflow against `bun run check`, the lint rules against examples of what they ban, the tests against faults planted in the code (`bun run mutants`), and the escape hatches from the type system against their limits (`bun run scorecard`).
 
-- Code: `test/featuremap.ts` (`featureMapProblems`), `scripts/mutants.ts` (`FAULTS`, `plantFaults`), `test/lint-rules.ts` (`cases`), `test/helpers.ts` (`mockHost`, `useSandbox`)
-- Tests: `test/featuremap.test.ts` "each way it can go stale is reported"; `test/docs.test.ts` "every command, path and name", "AGENTS.md stays short"; `test/mutants.test.ts` "one they miss fails and says which test file let it through"; `test/release.test.ts` "every check runs", "the changelog's latest release is the package version"
+- Code: `test/featuremap.ts` (`featureMapProblems`), `scripts/mutants.ts` (`FAULTS`, `plantFaults`), `scripts/scorecard.ts` (`LIMITED`, `measureLimited`), `test/lint-rules.ts` (`cases`), `test/helpers.ts` (`mockHost`, `useSandbox`)
+- Tests: `test/featuremap.test.ts` "each way it can go stale is reported"; `test/docs.test.ts` "every command, path and name", "AGENTS.md stays short"; `test/mutants.test.ts` "one they miss fails and says which test file let it through"; `test/scorecard.test.ts` "within the limits of scorecard.json", "each escape hatch is counted"; `test/release.test.ts` "every check runs", "the changelog's latest release is the package version"
 - Try: `/router help`

@@ -1,0 +1,7 @@
+{
+  "typeAssertions": 18,
+  "nonNullAssertions": 0,
+  "explicitAny": 0,
+  "silentCatches": 14,
+  "largeSourceFiles": 4
+}
