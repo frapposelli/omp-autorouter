@@ -7,10 +7,12 @@
 import { afterAll, beforeAll, test } from "bun:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type { Sandbox } from "../scripts/sandbox.ts";
 import { startSandbox } from "../scripts/sandbox.ts";
 import { getPath } from "../src/domain/config.ts";
 import { readUserConfig } from "../src/infra/configfile.ts";
+import { parseFeatureMap } from "../test/featuremap.ts";
 import { readLog } from "../test/helpers.ts";
 
 let omp: Sandbox;
@@ -73,3 +75,21 @@ test("a judge that is down is reported by the command, and omp keeps running", a
     fs.rmSync(down.dir, { recursive: true, force: true });
   }
 }, 90_000);
+
+test("every Try command in docs/features.md is a command omp runs", async () => {
+  const map = fs.readFileSync(path.resolve(import.meta.dirname, "../docs/features.md"), "utf8");
+  const commands = parseFeatureMap(map).flatMap((f) => f.tryCommands);
+  assert.ok(commands.length >= 20, "the map has Try lines");
+  const fresh = await startSandbox();
+  try {
+    for (const command of commands) {
+      const reply = await fresh.send(command);
+      assert.equal(reply.agentInvoked, false, command);
+      assert.ok(reply.report || reply.notices.length, `${command}: answered with a report or a notice`);
+      assert.doesNotMatch(reply.report, /unknown subcommand|^! usage:/, command);
+    }
+  } finally {
+    await fresh.close();
+    fs.rmSync(fresh.dir, { recursive: true, force: true });
+  }
+}, 120_000);

@@ -108,6 +108,9 @@ All notable changes to this project are documented here. The format follows
   this working tree as its only extension, an empty home directory and a scripted judge, and prints each report.
   `bun run e2e` asserts on the same thing and runs in CI. For both, `OMP_AUTOROUTER_GATEWAY` (a JSON array) names a
   command to run in place of `omp auth-gateway stdio`.
+- `docs/features.md` maps each feature to its source files, its tests and a command that shows it. A test fails when
+  a path, name or test it gives is gone, or a source file, test file or `/router` subcommand is missing from it;
+  `bun run e2e` runs every command it lists.
 
 ## [0.3.0] - 2026-12-10
 
