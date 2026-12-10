@@ -19,7 +19,7 @@
   ],
   "main": "index.ts",
   "scripts": {
-    "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun run test && bun run e2e",
+    "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun run test && bun run e2e && bun run mutants",
     "typecheck": "tsc -p .",
     "lint": "eslint . --max-warnings 0",
     "unused": "knip",
@@ -28,7 +28,8 @@
     "test": "bun test --timeout 30000",
     "test:lint": "bun test/lint-rules.ts",
     "e2e": "bun test ./e2e/host.e2e.ts",
-    "sandbox": "bun scripts/sandbox.ts"
+    "sandbox": "bun scripts/sandbox.ts",
+    "mutants": "bun scripts/mutants.ts"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": "*",

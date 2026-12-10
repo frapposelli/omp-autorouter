@@ -38,6 +38,8 @@ No `bun` on the PATH: `BUN_BE_BUN=1 omp run check`, `BUN_BE_BUN=1 omp test …`,
 
 A correction that could recur becomes a check, not a sentence here: a type that makes the mistake unrepresentable, else a lint rule (`eslint.config.js`, with a case in `test/lint-rules.ts` showing it fire and stay quiet), else a test. Add to this file only what none of those can express.
 
+A bug the tests had missed gets its test and is also planted in `scripts/mutants.ts`: `bun run mutants` breaks the code that way again and fails if the tests stop noticing.
+
 ## Pull requests
 
 One concern each. The description says what changed, why, and shows the output of the checks you ran; a new check comes with the evidence that it fires on bad code.

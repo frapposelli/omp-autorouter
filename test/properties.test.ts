@@ -20,6 +20,11 @@ import type { Row } from "../src/view/report.ts";
 import { cells, clip, fitRow, layoutRow, pad, sliceCells } from "../src/view/report.ts";
 import { useSandbox, viaJson } from "./helpers.ts";
 
+// `bun run mutants` fixes the seed, so that a planted fault is caught on every run or on none.
+// Every other run draws a new one, and a failure prints it.
+const seed = Number(process.env.FAST_CHECK_SEED);
+if (Number.isInteger(seed)) fc.configureGlobal({ seed });
+
 const box = useSandbox();
 
 /** Text as a terminal can receive it: wide glyphs, emoji sequences, combining marks, controls, lone surrogates. */

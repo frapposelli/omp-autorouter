@@ -125,6 +125,8 @@ All notable changes to this project are documented here. The format follows
 - A comment that switches a check off (`eslint-disable`, `@ts-ignore`, `@ts-expect-error` outside the type tests,
   `prettier-ignore`) is a lint error, ESLint ignores such comments (`noInlineConfig`), and lint warnings fail the
   build.
+- `bun run mutants` plants 30 faults in a copy of the sources, one at a time, and fails unless the test file named
+  with each one catches it (4 s). It found that tier names differing only in case were tested one way round only.
 
 ## [0.3.0] - 2026-12-10
 

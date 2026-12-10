@@ -102,6 +102,12 @@ test("tier names: one rule for the config file and the editor (24 characters, ca
     assert.notEqual(tierNameError(list[2], ["fast", "deep"]), undefined, `the editor refuses ${list[2]} as well`);
   }
   assert.equal(tierNameError(longest, ["fast", "deep"]), undefined);
+  // Case is ignored both ways round: the capital may be in the name already taken.
+  assert.match(tierNameError("fast", ["Fast", "deep"]) ?? "", /"Fast" already exists/);
+  assert.deepEqual(
+    names(["Fast", "deep", "fast"]).config.tiers.map((t) => t.name),
+    ["Fast", "deep"],
+  );
 });
 test("thinking levels: every level in the one list validates; unknown model efforts are never handed on", () => {
   for (const level of THINKING_LEVELS) {

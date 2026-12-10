@@ -430,13 +430,14 @@ What leaves the machine, and where it is stored:
 ```
 bun install                     # once: the development tools and omp's type declarations
 bun run test                    # every test, with the time limit CI needs (30 s a test)
-bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests, end to end
+bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests, end to end, planted faults
 bun test                        # the tests alone (need no install)
 bun test test/editor.test.ts    # one file
 bun test -t "circuit breaker"   # the tests whose name matches
 bun run e2e                     # the extension in a real omp (the pinned one), with a scripted judge
 bun run sandbox -- "/router status" "/router test tier:complex design the cache"
                                 # that same real omp for your own commands: prints each report
+bun run mutants                 # plants 30 faults in a copy of the sources, one at a time: the tests must catch each
 bun run format                  # rewrite files in Prettier's style
 ```
 
