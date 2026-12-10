@@ -4,7 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-10
+
+### Added
+- Sequence diagrams (Mermaid) in the README for how a prompt is routed, how the gateway request and its failures
+  work, what happens when the session changes mid-classification, learning and feedback, the circuit breaker, and the
+  `/router models` editor's change and undo path.
 
 ### Changed
 - README Privacy section now states what the judge receives and what is stored, describes redaction as best-effort,
@@ -166,5 +171,6 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
+[0.3.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.2.0
 [0.1.0]: https://github.com/frapposelli/omp-autorouter/commits/645976d

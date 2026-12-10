@@ -40,7 +40,7 @@ The classifier contract matches [claude-autorouter](https://github.com/frapposel
 git clone https://github.com/frapposelli/omp-autorouter.git ~/.omp/agent/extensions/autorouter
 ```
 
-The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. If the repository is private to you, clone it with an account that has access (for example after `gh auth login`). Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
+The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
 
 **Uninstall or disable**
 - Remove the directory, or
@@ -101,6 +101,33 @@ Then set `modelRoles.judge: my-judge/my-model` in config.yml, or `evaluator.omp.
 
 `/router judges` lists the judge models omp holds credentials for and shows the current evaluator. Each decision logs the judge that answered as `evaluatorModel`. Whichever judge you choose receives the task excerpt described under [Privacy](#privacy), and the router does not check whether a judge is local or a cloud proxy.
 
+How a request reaches the judge, and what happens when it cannot:
+
+```mermaid
+sequenceDiagram
+    participant R as Router
+    participant C as StdioGateway
+    participant P as omp auth-gateway stdio (child process)
+    participant J as Judge model
+
+    R->>C: request(path, body, timeoutMs)
+    opt no child is running
+        C->>P: spawn, with BUN_BE_BUN removed from its environment
+        P-->>C: ready line (startup counts against timeoutMs)
+    end
+    C->>P: one JSON line with id, path and body
+    P->>J: the System One request, translated for the judge's API
+    J-->>P: answer
+    P-->>C: one JSON line with id, status and body
+    C-->>R: response
+    alt status 401, 403 or 404 (no credential, or no matching judge model)
+        R->>C: close the child
+        Note over R: skip omp for 5 minutes, or until /router reload
+    else the child exits, or sends a line over 4 MiB
+        C-->>R: only the requests written to that child fail
+    end
+```
+
 ## Model selection (any provider)
 
 Tiers are listed in ascending capability. Each tier's `model` is one candidate or an ordered list of candidates. The first candidate that resolves to an authenticated model wins:
@@ -140,6 +167,30 @@ Tiers: the **+ New tier** entry creates one (letters, digits, `-`, `_`; unique; 
 
 If a change cannot be saved (the config file is not valid JSON, or cannot be written), the panel says `not saved: …` and stays open; fix the file and carry on. If omp cannot list its judge models, the Judge section shows the error, and `⏎` on that row asks again.
 
+```mermaid
+sequenceDiagram
+    actor U as You
+    participant V as Panel (ConfigUi)
+    participant M as Navigation state machine
+    participant A as Autorouter.applyChange
+    participant D as config.json
+
+    U->>V: a key, a paste or a mouse report
+    V->>M: reduce(state, key, what is on screen)
+    M-->>V: next state and effects (change, undo, close)
+    alt change
+        V->>A: apply(change)
+        A->>A: validate, and refuse a change that would discard a section
+        A->>D: write (atomic, symlink and file mode kept)
+        A->>A: reload, push an undo snapshot
+        A-->>V: any warning, shown in the panel
+    else undo
+        V->>A: undo()
+        A->>D: restore the previous file and the learning stats a rename or delete moved
+    end
+    V->>V: draw the panel from the new configuration
+```
+
 Per tier you can edit the criteria text the judge reads (`⏎` on Criteria opens a one-line editor: type, `←/→`/`Home`/`End` move, `⌃U` clears, `⏎` saves, `⎋` cancels; `⌫` on the row restores the default), and pick the model chain (`auto`, `@role`, any authenticated model, ordered fallbacks), thinking level, `prefer`, max cost, min context and required reasoning. The settings groups cover the pool (latest only, clamp thinking, max cost, per-provider include/exclude), the judge (from the judges omp can use, plus timeout), routing policy and learning. The first edit of a tier writes all tiers to the file. Add or rename tiers by editing the file. Outside the TUI, and with `/router models list`, the command prints the ranked pool and the model each tier resolves to.
 
 > With the default all-`auto` tiers, `complex` resolves to the most expensive reasoning model you have authenticated.
@@ -156,6 +207,62 @@ Per tier you can edit the criteria text the judge reads (`⏎` on Criteria opens
 - Per-session state resets when the session changes (`/new`, resume, switch).
 - Every decision is appended to `decisions.jsonl` and recorded as an `omp-autorouter.decision` session entry.
 
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as You
+    participant O as omp
+    participant R as Router (this extension)
+    participant G as omp auth-gateway
+    participant J as Judge model
+
+    U->>O: submit a prompt
+    O->>R: input event
+    alt the agent is streaming (a steer or follow-up)
+        R-->>O: not routed, remembered so its dequeued batch is not routed either
+    else slash command, shell prompt, skipPattern, too short, or a duplicate
+        R-->>O: not routed
+    else routable
+        R->>R: detect an override (model changed by hand since the last routed turn)
+        R->>R: build the state: prompt and recent history, redacted and size-bounded
+        alt answer in the cache
+            R->>R: reuse the classification
+        else
+            R->>G: POST /v1/systemone with selectors, state and questions
+            G->>J: judgment request
+            J-->>G: choice and probabilities
+            G-->>R: answer
+        end
+        R->>R: apply learned bias and gates, minConfidence and the onUncertain policy
+        R->>R: resolve the tier: candidates, auto pick, fit check, open circuits skipped
+        alt dry run
+            R->>R: record what would happen, change nothing
+        else live
+            R->>O: setModel and setThinkingLevel
+        end
+        R->>R: append the decision to decisions.jsonl and to the session
+    end
+    O->>O: run the turn
+    O->>R: auto_retry_start, retry_fallback_applied, agent_end
+    R->>R: record the outcome (see Learning and Circuit breaker)
+```
+
+If the session changes while the judge is still thinking (`/new`, resume, switch), the answer belongs to a session that is gone and is dropped:
+
+```mermaid
+sequenceDiagram
+    participant R as Router.route
+    participant G as Gateway
+    participant S as Session events
+
+    R->>R: note the session epoch (7)
+    R->>G: classify
+    S->>R: session changed: syncSession, epoch becomes 8
+    Note over R: pending outcome, last decision and skipped steers cleared<br/>/router off and /router dryrun reset
+    G-->>R: answer arrives
+    R->>R: epoch differs, so drop it: no model switch, nothing logged
+```
+
 ### Dry run
 
 Set `routing.dryRun: true` (or run `/router dryrun on` for the current session) to see what the router would do without letting it act. Every prompt is still classified and logged, the chip shows the tier with a dim `dry`, and `/router status`, `/router log` and `/router explain` mark the decision as `⊘ would switch to …`. Models and thinking are never changed, so nothing is learned from those turns and `/router good|bad` has nothing to rate. With `routing.notify` on you get a "would switch" notification instead of a switch. Subagent mappings are not applied either. Turn it off with `/router dryrun off`; the `/router models` editor has a Dry run toggle under Policy.
@@ -163,6 +270,28 @@ Set `routing.dryRun: true` (or run `/router dryrun on` for the current session) 
 ### Circuit breaker
 
 A model that keeps failing right after the router switched to it is taken out of rotation. The router counts a failure when omp retries or falls back while the session is still on the model the router picked (after a manual `/model` switch the failure is not blamed on it) and when a model switch is refused. `circuitBreaker.failureThreshold` failures in a row (default 3) open the circuit for `circuitBreaker.cooldownMs` (default 2 minutes). While a circuit is open, a tier skips that model: it uses its next candidate, or for `auto` the nearest model in the pool, without moving the other tiers. After the cooldown the circuit is half-open and the next switch to the model is a trial: a clean turn closes the circuit, a failure reopens it. A turn that ends in an error also counts (a user abort or a length cut-off does not). A notification tells you when a circuit opens. `/router breaker` shows the state of every model with failures on record, `/router breaker reset [provider/model]` closes circuits early, and `circuitBreaker.enabled: false` turns the feature off. The state is in memory and starts fresh with each omp process.
+
+```mermaid
+sequenceDiagram
+    participant R as Router
+    participant B as Circuit breaker
+    participant O as omp
+
+    R->>O: switch to model M for this turn
+    O->>R: auto_retry_start, a fallback away from M, or a turn that ends in an error
+    R->>R: is the session still on M? (a manual /model switch means the failure is not the router's)
+    R->>B: failure(M)
+    Note over B: failureThreshold failures in a row open the circuit for cooldownMs
+    R->>R: next prompt: tier resolution skips M for its next candidate or the nearest pool model
+    Note over B: cooldown over, the circuit is half-open
+    R->>O: the next switch to M is a trial
+    alt clean turn
+        O->>R: agent_end
+        R->>B: success(M) closes the circuit
+    else it fails again
+        R->>B: failure(M) reopens it with a fresh cooldown
+    end
+```
 
 ### Config validation
 
@@ -215,6 +344,26 @@ Quality signals update them, but only after `minSamples` outcomes for that tier.
 Penalties raise a tier's gate and clean turns let it come back down, so a gate does not stay raised forever after a few overrides. Bias only moves on the first two signals and on judge verdicts.
 
 Several omp processes can share the state directory: each update is applied to the learning file as it is on disk at that moment, under a short lock, so they do not overwrite each other. If you used a version before this change, run `/router learn rebuild` once: it replays the outcome log under the current rules and drops any drift that provider retries caused.
+
+```mermaid
+sequenceDiagram
+    actor U as You
+    participant R as Router
+    participant L as decisions.jsonl
+    participant F as learning.json
+    participant J as Judge model
+
+    U->>R: /router good or bad (or switch the model by hand after a routed turn)
+    R->>L: append the outcome (tier, reward, source)
+    R->>F: lock, re-read the file, apply the reward, write, unlock
+    Note over F: once a tier has minSamples outcomes, bias moves by lr times the reward<br/>negatives raise the gate, clean turns only lower a raised gate, retries are statistics only
+    R->>R: the next prompt is judged with the new bias and gates
+    opt learning.judgeScoring is on
+        R->>J: ask whether the routed answer was adequate
+        J-->>R: adequate, insufficient or overkill
+        R->>F: shift bias up or down one tier, or decay the gate
+    end
+```
 
 ### Judge scoring (opt-in)
 
