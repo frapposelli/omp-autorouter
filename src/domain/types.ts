@@ -1,5 +1,4 @@
 // Shared wire/storage types for the omp-autorouter extension.
-// Pure module: no host imports, safe to unit-test outside omp.
 
 /** The fields of omp's `Model` the router reads; values passed back to the host are host objects. */
 export interface ModelRef {

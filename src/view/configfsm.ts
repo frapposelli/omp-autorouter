@@ -1,4 +1,4 @@
-// Navigation state machine of the `/router models` editor. Pure: a state, a key and a description of
+// Navigation state machine of the `/router models` editor: a state, a key and a description of
 // what is on screen go in; the next state and the effects to run come out. No I/O, no rendering.
 //
 // Screens form a stack of depth ≤ 3, and every screen has the same exit:
@@ -9,11 +9,11 @@
 // so three ⎋ presses close the editor from anywhere, whatever else happened before. ←, when it has
 // nothing to adjust, also pops; Ctrl+C closes at once.
 
-import { MAX_CRITERIA_CHARS } from "./config.ts";
-import { clampIndex } from "./numbers.ts";
+import type { ConfigChange } from "../domain/config.ts";
+import { MAX_CRITERIA_CHARS } from "../domain/config.ts";
+import { clampIndex } from "../domain/numbers.ts";
+import { replaceControlChars } from "../domain/textutil.ts";
 import { graphemes } from "./report.ts";
-import { replaceControlChars } from "./textutil.ts";
-import type { UiChange } from "./configui.ts";
 
 export interface Key {
   name: string;
@@ -125,7 +125,7 @@ export function parseKey(tok: string): Key {
 type EditorPurpose = "criteria" | "rename" | "newTier";
 
 export type Act =
-  | { type: "change"; change: UiChange }
+  | { type: "change"; change: ConfigChange }
   | { type: "openPicker" }
   | { type: "openConfirm" }
   | { type: "reloadJudges" }
@@ -147,7 +147,7 @@ export interface Nav {
 }
 
 export type Effect =
-  { type: "close" } | { type: "undo" } | { type: "reloadJudges" } | { type: "change"; change: UiChange };
+  { type: "close" } | { type: "undo" } | { type: "reloadJudges" } | { type: "change"; change: ConfigChange };
 
 /** What the screen offers right now; the reducer never looks at anything else. */
 export interface Env {

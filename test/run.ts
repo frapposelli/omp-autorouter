@@ -8,73 +8,67 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { corpusBacktest, liveBacktest, offlineBacktest } from "../backtest.ts";
-import type { AutorouterConfig } from "../config.ts";
+import { corpusBacktest, liveBacktest, offlineBacktest } from "../src/domain/backtest.ts";
+import type { AutorouterConfig, ConfigChange } from "../src/domain/config.ts";
 import {
   DEFAULT_CONFIG,
   MAX_CRITERIA_CHARS,
   deepMerge,
   getPath,
   isReservedName,
-  loadConfig,
   parseCliValue,
-  readUserConfig,
   setPath,
   suggestKey,
   tierNameError,
   unknownKeyWarnings,
   unsetPath,
   validateConfig,
-  writeUserConfig,
-} from "../config.ts";
-import { CircuitBreaker } from "../breaker.ts";
+} from "../src/domain/config.ts";
+import { loadConfig, readUserConfig, writeUserConfig } from "../src/infra/configfile.ts";
+import { CircuitBreaker } from "../src/domain/breaker.ts";
 import {
   ClassifierError,
   JUDGE_BACKOFF_MS,
   SystemOneClient,
   buildQuestions,
   validateJudgeAnswer,
-} from "../evaluator.ts";
-import { Autorouter, registerAutorouter } from "../index.ts";
-import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
-import {
-  GatewayUnavailableError,
-  MAX_LINE_BYTES,
-  StdioGateway,
-  defaultGatewayCommand,
-  encodeLine,
-} from "../gateway.ts";
-import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../learning.ts";
-import { Store } from "../store.ts";
-import type { CatalogModel } from "../models.ts";
-import { THINKING_LEVELS } from "../types.ts";
-import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../models.ts";
-import { select } from "../policy.ts";
-import { buildState } from "../state.ts";
-import type { Weave } from "../statusbar.ts";
-import type { StatusView } from "../statusview.ts";
-import { renderStatusPlain, renderStatusRows } from "../statusview.ts";
-import { plainRows, renderRows } from "../report.ts";
-import { ConfigUi, guardView } from "../configui.ts";
-import type { Env, Nav } from "../configfsm.ts";
-import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../configfsm.ts";
-import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
-import { helpRows, logRows, modelsRows, tierRows } from "../reports.ts";
-import { litCells, renderChip, wovenLayout } from "../statusbar.ts";
-import { clamp, clampIndex, percent } from "../numbers.ts";
+} from "../src/domain/evaluator.ts";
+import { Autorouter, registerAutorouter } from "../src/host/extension.ts";
+import type { GatewayResponse, GatewayTransport } from "../src/domain/transport.ts";
+import { GatewayUnavailableError } from "../src/domain/transport.ts";
+import { MAX_LINE_BYTES, StdioGateway, defaultGatewayCommand, encodeLine } from "../src/infra/gateway.ts";
+import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../src/domain/learning.ts";
+import { Store } from "../src/infra/store.ts";
+import type { CatalogModel } from "../src/domain/models.ts";
+import { THINKING_LEVELS } from "../src/domain/types.ts";
+import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../src/domain/models.ts";
+import { select } from "../src/domain/policy.ts";
+import { buildState } from "../src/domain/state.ts";
+import type { Weave } from "../src/view/statusbar.ts";
+import type { StatusView } from "../src/view/statusview.ts";
+import { renderStatusPlain, renderStatusRows } from "../src/view/statusview.ts";
+import { plainRows, renderRows } from "../src/view/report.ts";
+import { ConfigUi, guardView } from "../src/view/configui.ts";
+import type { Env, Nav } from "../src/view/configfsm.ts";
+import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../src/view/configfsm.ts";
+import type { ConfigUiHost, GuardedView } from "../src/view/configui.ts";
+import { helpRows, logRows, modelsRows, tierRows } from "../src/view/reports.ts";
+import { renderChip, wovenLayout } from "../src/view/statusbar.ts";
+import { clamp, clampIndex, percent } from "../src/domain/numbers.ts";
 import {
   cells,
   clip,
   fitRow,
   graphemes,
   layoutRow,
+  litCells,
   meter,
   pad,
   seg,
   sliceCells,
   storedRows,
   visible,
-} from "../report.ts";
+} from "../src/view/report.ts";
 import {
   REDACT_MAX_CHARS,
   cleanText,
@@ -84,7 +78,7 @@ import {
   normalizeForHash,
   redact,
   textCost,
-} from "../textutil.ts";
+} from "../src/domain/textutil.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
 process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
@@ -1546,7 +1540,7 @@ test("reports never exceed the terminal width, even at 20 columns", () => {
 test("config UI: keys edit tiers, pool and policy through the host and stay within width", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
-  const changes: UiChange[] = [];
+  const changes: ConfigChange[] = [];
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
   let closed = false;
   const ui = new ConfigUi(
@@ -1853,7 +1847,7 @@ function mouseUi() {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
-  const changes: UiChange[] = [];
+  const changes: ConfigChange[] = [];
   const state = { closed: false, width: 100 };
   const ui = new ConfigUi(
     {
@@ -2712,7 +2706,7 @@ test("config UI: a short terminal still reaches every section, keeps the help an
       undoDepth: () => 0,
       ...over,
     };
-    const changes: UiChange[] = [];
+    const changes: ConfigChange[] = [];
     const ui = new ConfigUi(
       { ...host, apply: (c) => (changes.push(c), host.apply(c)) },
       { fg: (_t: string, s: string) => s },
@@ -3207,7 +3201,7 @@ test("editor: a failed judge listing is asked for once, shown, and retried only 
 });
 test("editor: a change or undo that cannot be saved is reported in the panel, not thrown at the host", () => {
   let broken = true;
-  const applied: UiChange[] = [];
+  const applied: ConfigChange[] = [];
   const { ui, state, screen } = editorWith({
     apply: (c) => {
       if (broken) throw new SyntaxError("JSON Parse error: Property name must be a string literal");
@@ -4065,7 +4059,7 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   const script = path.join(dir, "bump.ts");
   fs.writeFileSync(
     script,
-    `import { Store } from ${JSON.stringify(new URL("../store.ts", import.meta.url).pathname)};\nconst s = new Store(process.argv[2]);\nfor (let i = 0; i < 40; i++) s.update("counter.json", (c) => ({ n: ((c as { n?: number } | undefined)?.n ?? 0) + 1 }));\n`,
+    `import { Store } from ${JSON.stringify(new URL("../src/infra/store.ts", import.meta.url).pathname)};\nconst s = new Store(process.argv[2]);\nfor (let i = 0; i < 40; i++) s.update("counter.json", (c) => ({ n: ((c as { n?: number } | undefined)?.n ?? 0) + 1 }));\n`,
   );
   const exits = [0, 1, 2].map(() => {
     const { promise, resolve } = Promise.withResolvers<number | null>();

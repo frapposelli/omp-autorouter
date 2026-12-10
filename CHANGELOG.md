@@ -42,6 +42,10 @@ All notable changes to this project are documented here. The format follows
 - Unused exports, files and dependencies now fail the build (`bun run unused`, knip). What it found is removed:
   `formatLearning` and `padLeft` (no callers), 21 exports only their own file used, and the one-member `Backend`
   type left over from an earlier multi-backend design.
+- The sources moved into `src/domain`, `src/view`, `src/infra` and `src/host`; the root `index.ts` re-exports the
+  extension, so installing and loading are unchanged. Lint rules enforce what each directory may import (and that
+  `src/domain` and `src/view` do no I/O and never read `process`), and refuse import cycles. The config schema and
+  validation (`src/domain/config.ts`) are now separate from reading and writing the file (`src/infra/configfile.ts`).
 
 ## [0.3.0] - 2026-12-10
 

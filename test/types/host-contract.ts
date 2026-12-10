@@ -2,9 +2,9 @@
 // mistakes it exists to catch. Each `@ts-expect-error` fails the type check if its line stops being an error.
 
 import type { BeforeSubagentSpawnEvent, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import type { CatalogModel } from "../../models.ts";
-import { resolveTier } from "../../models.ts";
-import { DEFAULT_CONFIG } from "../../config.ts";
+import type { CatalogModel } from "../../src/domain/models.ts";
+import { resolveTier } from "../../src/domain/models.ts";
+import { DEFAULT_CONFIG } from "../../src/domain/config.ts";
 
 declare const pi: ExtensionAPI;
 declare const ctx: ExtensionContext;

@@ -1,13 +1,33 @@
 // Shared building blocks for every `/router` view: a report is rows of colored segments, stored as
 // plain data (so it re-renders after a session resume), drawn with the theme in the TUI and as
 // plain text elsewhere. Rows are always cut to the real width.
-// Pure module: the theme is injected.
 
-import { METER_CELLS, litCells, tierToken } from "./statusbar.ts";
-import type { ChipTheme } from "./statusbar.ts";
-import { replaceControlChars } from "./textutil.ts";
+import { clamp } from "../domain/numbers.ts";
+import { replaceControlChars } from "../domain/textutil.ts";
 
-export { tierToken };
+/** The slice of omp's Theme the views use. */
+export interface ChipTheme {
+  fg(token: string, text: string): string;
+  symbols?: { preset?: string };
+}
+
+/** Cells of a confidence meter, in the chip and in reports. */
+export const METER_CELLS = 4;
+
+/** How many of the meter's cells a confidence (0…1) lights: at least one, so a meter is never blank. */
+export function litCells(confidence: number): number {
+  return clamp(Math.round(confidence * METER_CELLS), 1, METER_CELLS);
+}
+
+/**
+ * Tier colors follow omp's thinking ladder, so "how hard is this" reads the same way it does on the
+ * composer border: cool for light work, warm/violet for the heavy tier.
+ */
+export function tierToken(rank: number, count: number): string {
+  if (count <= 1) return "accent";
+  const ladder = ["thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh"];
+  return ladder[Math.round((rank / (count - 1)) * (ladder.length - 1))];
+}
 
 /** One run of text. `c` is a theme foreground token; `fill` repeats `t` to the end of the row. */
 export interface Seg {

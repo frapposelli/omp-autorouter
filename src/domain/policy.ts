@@ -1,5 +1,4 @@
 // Tier selection: classifier output + learned per-tier bias/gates → routing decision.
-// Pure module.
 
 import type { AutorouterConfig } from "./config.ts";
 import type { Classification } from "./types.ts";

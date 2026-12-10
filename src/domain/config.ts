@@ -1,11 +1,8 @@
-// Configuration: defaults, file loading (JSON), deep merge, validation, dotted-path edits.
-// Pure module (node:fs / node:path / node:os only).
+// Configuration: the schema and its defaults, deep merge, validation, dotted-path edits.
+// Reading and writing the file is src/infra/configfile.ts.
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { clamp } from "./numbers.ts";
-import { errorCode, errorMessage, isRecord } from "./textutil.ts";
+import { isRecord } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
 import { isThinkingLevel } from "./types.ts";
 
@@ -37,6 +34,22 @@ export interface TierConfig {
   /** Rubric text shown to the classifier for this tier. */
   criteria: string;
 }
+
+/** One edit to the configuration, as the editor and `/router config` produce it and the router applies it. */
+export type ConfigChange =
+  | { kind: "set"; path: string; value: unknown }
+  | { kind: "unset"; path: string }
+  | { kind: "addTier"; name: string }
+  | { kind: "renameTier"; index: number; name: string }
+  | { kind: "deleteTier"; index: number }
+  /** Swap a tier with its neighbour: dir 1 = more capable (later), -1 = less capable. */
+  | { kind: "moveTier"; index: number; dir: -1 | 1 }
+  /** Edit one tier in the user config (materialized from the effective tiers on first edit). */
+  | {
+      kind: "tier";
+      index: number;
+      patch: { model?: string[]; thinking?: ThinkingLevel; criteria?: string; select?: Partial<TierSelect> };
+    };
 
 export interface AutorouterConfig {
   enabled: boolean;
@@ -206,18 +219,6 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
   logging: { decisions: true, promptExcerpts: false, excerptChars: 400, maxBytes: 20_000_000 },
   backtest: { maxLive: 200, concurrency: 2 },
 };
-
-export function configPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.OMP_AUTOROUTER_CONFIG) return env.OMP_AUTOROUTER_CONFIG;
-  const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
-  return path.join(base, "omp-autorouter", "config.json");
-}
-
-export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.OMP_AUTOROUTER_STATE) return env.OMP_AUTOROUTER_STATE;
-  const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
-  return path.join(base, "omp-autorouter");
-}
 
 /** Objects merge recursively; arrays and scalars from `over` replace `base`. */
 export function deepMerge<T>(base: T, over: unknown): T {
@@ -501,61 +502,6 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   );
 
   return { config: c, warnings: w };
-}
-
-/** Raw user overrides on disk ({} if missing). Throws on unparsable JSON. */
-export function readUserConfig(file: string): Record<string, unknown> {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch (err) {
-    if (errorCode(err) === "ENOENT") return {};
-    throw err;
-  }
-  const parsed: unknown = JSON.parse(text);
-  if (!isRecord(parsed)) throw new Error(`${file}: top level must be a JSON object`);
-  return parsed;
-}
-
-export function writeUserConfig(file: string, data: Record<string, unknown>): void {
-  // A config that is a symlink (dotfile managers) is updated in place: renaming over the link would replace it.
-  let target = file;
-  let mode = 0o600;
-  try {
-    target = fs.realpathSync(file);
-    mode = fs.statSync(target).mode & 0o777;
-  } catch (err) {
-    if (errorCode(err) !== "ENOENT") throw err;
-  }
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  const tmp = `${target}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode });
-  fs.renameSync(tmp, target);
-}
-
-export function loadConfig(file: string = configPath()): {
-  config: AutorouterConfig;
-  warnings: string[];
-  file: string;
-} {
-  let user: Record<string, unknown> = {};
-  const pre: string[] = [];
-  try {
-    user = readUserConfig(file);
-  } catch (err) {
-    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
-  }
-  let config: AutorouterConfig;
-  let warnings: string[];
-  try {
-    ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
-  } catch (err) {
-    // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
-    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
-    ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
-  }
-  if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
-  return { config, warnings: [...pre, ...warnings], file };
 }
 
 /** Parse a CLI value: JSON when it parses, else the raw string. */

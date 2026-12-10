@@ -1,9 +1,9 @@
 // Backtesting: replay logged decisions under the current config + learned params (offline),
 // re-classify logged excerpts (live), or score a labeled corpus (accuracy + confusion matrix).
-// Pure module: classifier is injected.
+// The classifier is passed in.
 
 import type { AutorouterConfig } from "./config.ts";
-import { clampIndex, percent } from "./numbers.ts";
+import { clampIndex } from "./numbers.ts";
 import type { TierParams } from "./policy.ts";
 import { select } from "./policy.ts";
 import { buildState } from "./state.ts";
@@ -27,8 +27,11 @@ export interface OfflineReport {
   positiveTotal: number;
 }
 
+/** How "no tier: keep the current model" is counted in the before/after tables. */
+export const KEEP = "(keep)";
+
 function key(t: string | null): string {
-  return t ?? "(keep)";
+  return t ?? KEEP;
 }
 
 /**
@@ -211,54 +214,4 @@ export function percentile(xs: readonly number[], p: number): number {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   return s[clampIndex(Math.ceil((p / 100) * s.length) - 1, s.length)];
-}
-
-export function renderOffline(r: OfflineReport, cfg: AutorouterConfig): string {
-  const names = [...cfg.tiers.map((t) => t.name), "(keep)"];
-  const lines = [
-    "## Offline replay (current config + learned params)",
-    "",
-    `Decisions: ${r.total}, replayable: ${r.replayable}, unchanged: ${r.agree} (${percent(r.agree, r.replayable)})`,
-    `Negative-outcome decisions now routed differently: ${r.negativeChanged}/${r.negativeTotal}`,
-    `Positive-outcome decisions now routed differently: ${r.positiveChanged}/${r.positiveTotal}`,
-    "",
-    "| tier | before | after |",
-    "|---|---|---|",
-    ...names.map((n) => `| ${n} | ${r.before[n] ?? 0} | ${r.after[n] ?? 0} |`),
-  ];
-  if (r.changed.length) {
-    lines.push(
-      "",
-      "### Changed decisions (newest 50)",
-      "",
-      "| id | time | from | to | reward |",
-      "|---|---|---|---|---|",
-    );
-    for (const c of r.changed.slice(-50))
-      lines.push(`| ${c.id} | ${new Date(c.ts).toISOString()} | ${key(c.from)} | ${key(c.to)} | ${c.reward ?? ""} |`);
-  }
-  return lines.join("\n");
-}
-
-export function renderLive(title: string, r: LiveReport, tiers: readonly string[], denominator = r.ok): string {
-  const lines = [
-    `## ${title}`,
-    "",
-    `Attempted: ${r.attempted}, ok: ${r.ok}, errors: ${r.errors}`,
-    `Agreement: ${r.agree}/${denominator} (${percent(r.agree, denominator)})`,
-    `Latency p50 ${percentile(r.latencies, 50)}ms, p95 ${percentile(r.latencies, 95)}ms`,
-  ];
-  const rows = Object.keys(r.confusion);
-  if (rows.length) {
-    lines.push(
-      "",
-      "Confusion (rows = expected, cols = classified):",
-      "",
-      `| expected \\ got | ${tiers.join(" | ")} |`,
-      `|---|${tiers.map(() => "---").join("|")}|`,
-    );
-    for (const e of rows) lines.push(`| ${e} | ${tiers.map((t) => r.confusion[e][t] ?? 0).join(" | ")} |`);
-  }
-  if (r.errorSamples.length) lines.push("", "Errors:", ...r.errorSamples.map((e) => `- ${e}`));
-  return lines.join("\n");
 }

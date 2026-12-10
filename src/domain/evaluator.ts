@@ -1,11 +1,11 @@
 // /v1/systemone client for omp's judge models, reached through `omp auth-gateway stdio`, with
 // strict response validation, LRU cache and single-flight.
-// Pure module: the gateway transport is injectable for tests.
+// The transport is passed in (see transport.ts).
 
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import { RUBRIC_VERSION } from "./config.ts";
-import type { GatewayTransport } from "./gateway.ts";
-import { GatewayUnavailableError } from "./gateway.ts";
+import type { GatewayTransport } from "./transport.ts";
+import { GatewayUnavailableError } from "./transport.ts";
 import { cleanText, hash64, isRecord } from "./textutil.ts";
 import type { Classification, Questions, SystemOneState } from "./types.ts";
 

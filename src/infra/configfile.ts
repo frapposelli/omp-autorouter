@@ -1,0 +1,75 @@
+// The user's config file: where it lives, reading and writing it, and loading the effective config.
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { AutorouterConfig } from "../domain/config.ts";
+import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../domain/config.ts";
+import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
+
+export function configPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OMP_AUTOROUTER_CONFIG) return env.OMP_AUTOROUTER_CONFIG;
+  const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(base, "omp-autorouter", "config.json");
+}
+
+export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OMP_AUTOROUTER_STATE) return env.OMP_AUTOROUTER_STATE;
+  const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
+  return path.join(base, "omp-autorouter");
+}
+
+/** Raw user overrides on disk ({} if missing). Throws on unparsable JSON. */
+export function readUserConfig(file: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return {};
+    throw err;
+  }
+  const parsed: unknown = JSON.parse(text);
+  if (!isRecord(parsed)) throw new Error(`${file}: top level must be a JSON object`);
+  return parsed;
+}
+
+export function writeUserConfig(file: string, data: Record<string, unknown>): void {
+  // A config that is a symlink (dotfile managers) is updated in place: renaming over the link would replace it.
+  let target = file;
+  let mode = 0o600;
+  try {
+    target = fs.realpathSync(file);
+    mode = fs.statSync(target).mode & 0o777;
+  } catch (err) {
+    if (errorCode(err) !== "ENOENT") throw err;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode });
+  fs.renameSync(tmp, target);
+}
+
+export function loadConfig(file: string = configPath()): {
+  config: AutorouterConfig;
+  warnings: string[];
+  file: string;
+} {
+  let user: Record<string, unknown> = {};
+  const pre: string[] = [];
+  try {
+    user = readUserConfig(file);
+  } catch (err) {
+    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
+  }
+  let config: AutorouterConfig;
+  let warnings: string[];
+  try {
+    ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
+  } catch (err) {
+    // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
+    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
+    ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
+  }
+  if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
+  return { config, warnings: [...pre, ...warnings], file };
+}

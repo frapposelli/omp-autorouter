@@ -1,5 +1,4 @@
 // Build the bounded, redacted /v1/systemone `state` from the prompt + session branch.
-// Pure module.
 
 import { clamp } from "./numbers.ts";
 import { fitText, normalizeForHash, redact, textCost } from "./textutil.ts";

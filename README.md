@@ -438,10 +438,21 @@ Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command w
 
 The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host.
 
+The sources are in four directories under `src/`, and a directory's name says what its code may depend on:
+
+| Directory | Holds | May import |
+|---|---|---|
+| `src/domain` | routing logic: config schema, policy, learning, breaker, model selection, the classifier client | `src/domain`, `node:crypto` |
+| `src/view` | terminal rows, reports, the status chip, the `/router models` editor | `src/view`, `src/domain` |
+| `src/infra` | the state files, the config file, the judge gateway process | `src/infra`, `src/domain`, Node built-ins |
+| `src/host` | wiring into omp: events, the `/router` command, the status line | everything; omp's packages as types or through `import()` |
+
+`index.ts` at the root only re-exports the extension, because that is the path omp loads.
+
 The static checks, all of which fail the build:
 
 - **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/host-contract.ts` holds the cases it must reject.
-- **Lint** (`bun run lint`, ESLint with typescript-eslint's type-aware rules, configured in `eslint.config.js`). The repository's own rules say in their message what to do instead; `test/lint-rules.ts` proves each one fires on the form it bans and accepts the form it recommends. The first: omp's packages may only be imported as types or through `import()`, because only a running omp provides them.
+- **Lint** (`bun run lint`, ESLint with typescript-eslint's type-aware rules, configured in `eslint.config.js`). It enforces the table above (including "no `process`" in `src/domain` and `src/view`, and no import cycles) and the repository's other rules. Each rule says in its message what to do instead, and `test/lint-rules.ts` proves each one fires on the form it bans and accepts the form it recommends.
 - **Unused code** (`bun run unused`, knip): an export nothing imports, a file nothing reaches, or a dependency nothing uses is an error. Delete it, or drop the `export` if only its own file uses it.
 - **Format** (`bun run format:check`, Prettier).
 

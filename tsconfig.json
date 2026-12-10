@@ -18,5 +18,5 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["*.ts", "*.tsx", "test/**/*.ts", "scripts/**/*.ts", "eslint.config.js"]
+  "include": ["index.ts", "src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "scripts/**/*.ts", "eslint.config.js"]
 }

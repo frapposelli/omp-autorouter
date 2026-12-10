@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { errorCode, errorMessage } from "./textutil.ts";
+import { errorCode, errorMessage } from "../domain/textutil.ts";
 
 /** A JSON document that did not parse. It was moved aside, so it is neither lost nor read again. */
 export class CorruptFileError extends Error {

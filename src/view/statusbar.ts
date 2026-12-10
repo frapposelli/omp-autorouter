@@ -1,14 +1,9 @@
 // The router's chip in omp's status line: one short, theme-colored segment woven into the
-// existing bar (`status` segment), never a separate footer row.
-// Pure module: the theme is injected (ctx.ui.theme at render time, so theme switches apply).
+// existing bar (`status` segment), never a separate footer row. The theme is passed in at render
+// time, so theme switches apply.
 
-import { clamp } from "./numbers.ts";
-
-/** The slice of omp's Theme the chip uses. */
-export interface ChipTheme {
-  fg(token: string, text: string): string;
-  symbols?: { preset?: string };
-}
+import type { ChipTheme } from "./report.ts";
+import { METER_CELLS, litCells, tierToken } from "./report.ts";
 
 export type ChipState =
   | { kind: "idle"; evaluator: string }
@@ -28,25 +23,6 @@ export type ChipState =
       /** Dry run: the tier is what the router would pick; nothing was switched. */
       dry?: boolean;
     };
-
-/** Cells of a confidence meter, in the chip and in reports. */
-export const METER_CELLS = 4;
-
-/** How many of the meter's cells a confidence (0…1) lights: at least one, so a meter is never blank. */
-export function litCells(confidence: number): number {
-  return clamp(Math.round(confidence * METER_CELLS), 1, METER_CELLS);
-}
-
-/**
- * Tier colors follow omp's thinking ladder, so "how hard is this" reads the same way it does on the
- * composer border: cool for light work, warm/violet for the heavy tier.
- */
-export function tierToken(rank: number, count: number): string {
-  if (count <= 1) return "accent";
-  const ladder = ["thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh"];
-  return ladder[Math.round((rank / (count - 1)) * (ladder.length - 1))];
-}
-
 function glyphs(theme: ChipTheme): { icon: string; full: string; empty: string; busy: string; cached: string } {
   return theme.symbols?.preset === "ascii"
     ? { icon: ">", full: "#", empty: ".", busy: "...", cached: "*" }

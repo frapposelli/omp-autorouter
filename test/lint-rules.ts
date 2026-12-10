@@ -2,7 +2,8 @@
 // Run with `bun test/lint-rules.ts` (needs the dev dependencies).
 //
 // The rules under test are the `boundaries` blocks of eslint.config.js: they need no type information,
-// so an example is a string of code and the path it pretends to live at.
+// so an example is a string of code and the path it pretends to live at. The import-cycle rule follows
+// real files, so its example is the pair of modules in test/lint-fixtures/cycle.
 
 import * as assert from "node:assert/strict";
 import { ESLint } from "eslint";
@@ -21,79 +22,79 @@ interface Case {
 const cases: Case[] = [
   {
     name: "host packages: a runtime import is refused, and the message names the alternatives",
-    file: "policy.ts",
+    file: "src/host/extension.ts",
     code: 'import { logger } from "@oh-my-pi/pi-coding-agent";\nlogger.warn("x");\n',
     errors: [/exist only inside a running omp.*import type.*dynamic `import\(\)`/s],
   },
   {
     name: "host packages: a multi-line runtime import is refused too",
-    file: "index.ts",
+    file: "src/host/extension.ts",
     code: 'import {\n  logger,\n} from "@oh-my-pi/pi-coding-agent";\nlogger.warn("x");\n',
     errors: [/exist only inside a running omp/],
   },
   {
     name: "host packages: a deep runtime import and a re-export are refused",
-    file: "models.ts",
+    file: "src/host/extension.ts",
     code: 'import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";\nexport { signal } from "@oh-my-pi/pi-tui";\nlookup("x");\n',
     errors: [/exist only inside a running omp/, /exist only inside a running omp/],
   },
   {
     name: "host packages: type imports and dynamic imports are fine",
-    file: "index.ts",
+    file: "src/host/extension.ts",
     code: 'import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";\nexport async function f(pi: ExtensionAPI) {\n  const m = await import("@oh-my-pi/pi-coding-agent/config/registry");\n  return [pi, m];\n}\n',
     errors: [],
   },
   {
     name: "host packages: configview.tsx is the module that may import the JSX runtime",
-    file: "configview.tsx",
+    file: "src/host/configview.tsx",
     code: 'import { signal } from "@oh-my-pi/pi-tui";\nexport const rev = signal(0);\n',
     errors: [],
   },
   {
     name: "configview.tsx: a static import is refused; import() and type imports are fine",
-    file: "index.ts",
+    file: "src/host/extension.ts",
     code: 'import { configNode } from "./configview.tsx";\nimport type { configNode as T } from "./configview.tsx";\nexport const load = () => import("./configview.tsx");\nexport const x: T = configNode;\n',
     errors: [/needs omp's JSX runtime.*dynamic `import\(\)`/s],
   },
   {
     name: "host handlers: a bare handler, inline or by name, is refused and the message shows the wrapped form",
-    file: "index.ts",
+    file: "src/host/extension.ts",
     code: 'declare const pi: { on(e: string, h: unknown): void };\ndeclare const handler: () => void;\npi.on("agent_end", () => {\n  try {\n    handler();\n  } catch {}\n});\npi.on("input", handler);\n',
     errors: [/guarded\(pi, "event", handler\).*never an empty one/s, /guarded\(pi, "event", handler\)/],
   },
   {
     name: "host handlers: a guarded handler is fine",
-    file: "index.ts",
+    file: "src/host/extension.ts",
     code: 'declare const pi: { on(e: string, h: unknown): void };\ndeclare function guarded(pi: unknown, e: string, h: () => void): () => void;\npi.on("agent_end", guarded(pi, "agent_end", () => {}));\n',
     errors: [],
   },
   {
     name: "caught errors: asserting Error or ErrnoException is refused; the helpers and instanceof are fine",
-    file: "store.ts",
+    file: "src/infra/store.ts",
     code: 'declare function errorMessage(e: unknown): string;\ndeclare function errorCode(e: unknown): string | undefined;\ntry {\n  JSON.parse("x");\n} catch (err) {\n  console.log((err as Error).message, (err as NodeJS.ErrnoException).code);\n  console.log(errorMessage(err), errorCode(err), err instanceof Error ? err.stack : "");\n}\n',
     errors: [/errorMessage\(err\).*errorCode\(err\).*instanceof Error/s, /errorMessage\(err\)/],
   },
   {
     name: "config defaults: a literal fallback in clampNum is refused; the DEFAULT_CONFIG value is fine",
-    file: "config.ts",
+    file: "src/domain/config.ts",
     code: 'declare function clampNum(w: string[], where: string, v: unknown, min: number, max: number, fallback: number): number;\ndeclare const d: { learning: { lr: number } };\ndeclare const raw: { lr: unknown };\nexport const bad = clampNum([], "learning.lr", raw.lr, 0, 1, 0.05);\nexport const good = clampNum([], "learning.lr", raw.lr, 0, 1, d.learning.lr);\n',
     errors: [/defaults have one source: DEFAULT_CONFIG.*d\.<section>\.<setting>/s],
   },
   {
     name: "clamping: both nested Math.min/Math.max orders are refused; clamp and a plain cap are fine",
-    file: "configui.ts",
+    file: "src/view/configui.ts",
     code: "declare function clamp(v: number, lo: number, hi: number): number;\ndeclare const i: number, n: number;\nexport const a = Math.max(0, Math.min(n - 1, i));\nexport const b = Math.min(n - 1, Math.max(0, i));\nexport const c = clamp(i, 0, n - 1);\nexport const d = Math.min(44, n);\n",
     errors: [/clamp\(value, min, max\).*clampIndex\(index, length\).*`min` wins/s, /clamp\(value, min, max\)/],
   },
   {
     name: "clamping: numbers.ts, where clamp is written, may nest them",
-    file: "numbers.ts",
+    file: "src/domain/numbers.ts",
     code: "export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));\n",
     errors: [],
   },
   {
     name: "terminal cells: padEnd/padStart and widths from .length are refused in a view; pad, padLeft and cells are fine",
-    file: "reports.ts",
+    file: "src/view/reports.ts",
     code: 'declare function pad(t: string, w: number): string;\ndeclare function padLeft(t: string, w: number): string;\ndeclare function cells(t: string): number;\ndeclare const rows: Array<{ name: string }>;\nexport const w1 = Math.max(...rows.map((r) => r.name.length));\nexport const a = rows[0].name.padEnd(w1) + String(3).padStart(4);\nexport const w2 = Math.max(...rows.map((r) => cells(r.name)));\nexport const b = pad(rows[0].name, w2) + padLeft(String(3), 4) + "█".repeat(rows.length);\n',
     errors: [
       /terminal cells.*cells\(text\)/s,
@@ -103,15 +104,83 @@ const cases: Case[] = [
   },
   {
     name: "terminal cells: the same forms outside a view are not this rule's business",
-    file: "learning.ts",
+    file: "src/domain/learning.ts",
     code: 'export const id = String(7).padStart(3, "0");\nexport const longest = Math.max(...["a", "bb"].map((s) => s.length));\n',
     errors: [],
   },
   {
     name: "terminal cells: a view keeps the rules that apply everywhere",
-    file: "configui.ts",
+    file: "src/view/configui.ts",
     code: "declare const i: number, n: number;\nexport const a = Math.max(0, Math.min(n - 1, i));\n",
     errors: [/clamp\(value, min, max\)/],
+  },
+  {
+    name: "layers: src/domain imports only src/domain and node:crypto, never omp, and never reads process",
+    file: "src/domain/policy.ts",
+    code: [
+      'import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";',
+      'import * as fs from "node:fs";',
+      'import { Store } from "../infra/anything.ts";',
+      'import { seg } from "../view/anything.ts";',
+      'import { Autorouter } from "../host/anything.ts";',
+      'import { createHash } from "node:crypto";',
+      'import { clamp } from "./anything.ts";',
+      "export const home = process.env.HOME;",
+      "export const all: unknown[] = [fs, Store, seg, Autorouter, createHash, clamp];",
+      "export type Api = ExtensionAPI;",
+      "",
+    ].join("\n"),
+    errors: [
+      /Only src\/host knows omp, even as a type.*interface of its own/s,
+      /This layer does no I\/O.*src\/infra.*node:crypto/s,
+      /src\/infra does the I\/O.*GatewayTransport/s,
+      /src\/view turns data into terminal rows/,
+      /nothing depends on it/,
+      /`process`.*ambient state.*src\/infra\/configfile\.ts/s,
+    ],
+  },
+  {
+    name: "layers: src/view may import src/domain, not src/infra, src/host or node built-ins",
+    file: "src/view/reports.ts",
+    code: [
+      'import { percent } from "../domain/anything.ts";',
+      'import { seg } from "./anything.ts";',
+      'import { Store } from "../infra/anything.ts";',
+      'import * as path from "node:path";',
+      'import { registerAutorouter } from "../host/anything.ts";',
+      "export const all: unknown[] = [percent, seg, Store, path, registerAutorouter];",
+      "",
+    ].join("\n"),
+    errors: [/src\/infra does the I\/O/, /This layer does no I\/O/, /nothing depends on it/],
+  },
+  {
+    name: "layers: src/infra may import src/domain and node built-ins, not src/view, src/host or omp",
+    file: "src/infra/store.ts",
+    code: [
+      'import * as fs from "node:fs";',
+      'import { errorCode } from "../domain/anything.ts";',
+      'import { seg } from "../view/anything.ts";',
+      'import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";',
+      "export const pid = process.pid;",
+      "export const all: unknown[] = [fs, errorCode, seg];",
+      "export type Ctx = ExtensionContext;",
+      "",
+    ].join("\n"),
+    errors: [/src\/view turns data into terminal rows/, /Only src\/host knows omp/],
+  },
+  {
+    name: "layers: src/host may import every layer, and omp as types",
+    file: "src/host/extension.ts",
+    code: [
+      'import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";',
+      'import { select } from "../domain/anything.ts";',
+      'import { Store } from "../infra/anything.ts";',
+      'import { seg } from "../view/anything.ts";',
+      "export const all: unknown[] = [select, Store, seg, process.execPath];",
+      "export type Api = ExtensionAPI;",
+      "",
+    ].join("\n"),
+    errors: [],
   },
 ];
 
@@ -120,7 +189,7 @@ const eslint = new ESLint({
   overrideConfig: [
     {
       files: ["**/*.ts", "**/*.tsx"],
-      languageOptions: { parser: tseslint.parser },
+      languageOptions: { parser: tseslint.parser, globals: { process: "readonly" } },
       plugins: { "@typescript-eslint": tseslint.plugin },
     },
     ...boundaries,
@@ -128,21 +197,34 @@ const eslint = new ESLint({
 });
 
 let failed = 0;
-for (const c of cases) {
+const check = async (name: string, lint: () => Promise<ESLint.LintResult[]>, errors: RegExp[]): Promise<void> => {
   try {
-    const [result] = await eslint.lintText(c.code, { filePath: c.file });
-    const messages = result.messages.map((m) => m.message);
+    const messages = (await lint()).flatMap((result) => result.messages.map((m) => m.message));
     assert.equal(
       messages.length,
-      c.errors.length,
-      `expected ${c.errors.length} message(s), got:\n${messages.join("\n") || "(none)"}`,
+      errors.length,
+      `expected ${errors.length} message(s), got:\n${messages.join("\n") || "(none)"}`,
     );
-    c.errors.forEach((pattern, i) => assert.match(messages[i], pattern));
-    console.log(`ok   ${c.name}`);
+    errors.forEach((pattern, i) => assert.match(messages[i], pattern));
+    console.log(`ok   ${name}`);
   } catch (err) {
     failed++;
-    console.log(`FAIL ${c.name}\n     ${err instanceof Error ? err.message : String(err)}`);
+    console.log(`FAIL ${name}\n     ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-console.log(`\n${cases.length - failed} passed, ${failed} failed`);
+};
+
+for (const c of cases) await check(c.name, () => eslint.lintText(c.code, { filePath: c.file }), c.errors);
+await check(
+  "import cycles: two modules that import each other at runtime are refused",
+  () => eslint.lintFiles(["test/lint-fixtures/cycle/a.ts", "test/lint-fixtures/cycle/b.ts"]),
+  [/Dependency cycle detected/, /Dependency cycle detected/],
+);
+await check(
+  "import cycles: a one-way import is fine",
+  () => eslint.lintFiles(["test/lint-fixtures/cycle/leaf.ts", "test/lint-fixtures/cycle/uses-leaf.ts"]),
+  [],
+);
+
+const total = cases.length + 2;
+console.log(`\n${total - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

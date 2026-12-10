@@ -1,9 +1,9 @@
 // Row builders for every `/router` subcommand. Pure data in, rows out (see report.ts).
 
-import type { CorpusReport, LiveReport, OfflineReport } from "./backtest.ts";
-import { percentile } from "./backtest.ts";
-import type { CircuitStatus } from "./breaker.ts";
-import { clamp, percent } from "./numbers.ts";
+import type { CorpusReport, LiveReport, OfflineReport } from "../domain/backtest.ts";
+import { KEEP, percentile } from "../domain/backtest.ts";
+import type { CircuitStatus } from "../domain/breaker.ts";
+import { clamp, percent } from "../domain/numbers.ts";
 import type { Row, Seg } from "./report.ts";
 import {
   BLANK,
@@ -457,13 +457,13 @@ export function backtestRows(v: {
       seg("  positive-outcome decisions now routed differently", "dim"),
     ),
   );
-  const names = [...v.tiers, "(keep)"];
+  const names = [...v.tiers, KEEP];
   const nameW = Math.max(...names.map((n) => cells(n)));
   rows.push(BLANK, [seg(`  ${" ".repeat(nameW)}  before  after`, "dim")]);
   names.forEach((n, i) => {
     const b = o.before[n] ?? 0;
     const a = o.after[n] ?? 0;
-    const tone = n === "(keep)" ? "muted" : tierToken(Math.min(i, v.tiers.length - 1), v.tiers.length);
+    const tone = n === KEEP ? "muted" : tierToken(Math.min(i, v.tiers.length - 1), v.tiers.length);
     rows.push([
       seg("  "),
       seg(pad(n, nameW), tone),

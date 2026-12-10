@@ -1,37 +1,20 @@
 // Interactive editor behind `/router models`: a two-pane panel in the style of omp's /model
 // selector. Left: tiers and settings groups. Right: the selected group's settings, or a searchable
-// model picker. Every change is written to the user config immediately.
-// Pure module: the host (config persistence, model catalog, judge list) and theme are injected.
+// model picker. Every change is written to the user config immediately, through the host passed in.
 
-import type { AutorouterConfig, TierConfig } from "./config.ts";
-import { DEFAULT_CONFIG, tierNameError } from "./config.ts";
+import type { AutorouterConfig, ConfigChange, TierConfig } from "../domain/config.ts";
+import { DEFAULT_CONFIG, tierNameError } from "../domain/config.ts";
+import type { CatalogModel, ModelFacade } from "../domain/models.ts";
+import { buildPool, modelKey, price, resolveTier, tierThinking } from "../domain/models.ts";
+import { clamp, clampIndex } from "../domain/numbers.ts";
+import { errorMessage } from "../domain/textutil.ts";
+import type { ThinkingLevel } from "../domain/types.ts";
+import { EFFORTS } from "../domain/types.ts";
 import type { Act, Effect, Env, ItemActs, Nav, Target } from "./configfsm.ts";
 import { initialNav, parseKey, reduce, reduceMouse, tokenize } from "./configfsm.ts";
-import type { CatalogModel, ModelFacade } from "./models.ts";
-import { buildPool, modelKey, price, resolveTier, tierThinking } from "./models.ts";
-import { clamp, clampIndex } from "./numbers.ts";
-import type { Row, Seg } from "./report.ts";
+import type { ChipTheme, Row, Seg } from "./report.ts";
 import { cells, clip, fitRow, graphemes, glyphWidth, pad, padLeft, paint, priceSeg, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
-import type { ChipTheme } from "./statusbar.ts";
-import { errorMessage } from "./textutil.ts";
-import type { ThinkingLevel } from "./types.ts";
-import { EFFORTS } from "./types.ts";
-
-export type UiChange =
-  | { kind: "set"; path: string; value: unknown }
-  | { kind: "unset"; path: string }
-  | { kind: "addTier"; name: string }
-  | { kind: "renameTier"; index: number; name: string }
-  | { kind: "deleteTier"; index: number }
-  /** Swap a tier with its neighbour: dir 1 = more capable (later), -1 = less capable. */
-  | { kind: "moveTier"; index: number; dir: -1 | 1 }
-  /** Edit one tier in the user config (materialized from the effective tiers on first edit). */
-  | {
-      kind: "tier";
-      index: number;
-      patch: { model?: string[]; thinking?: ThinkingLevel; criteria?: string; select?: Partial<TierConfig["select"]> };
-    };
 
 export interface ConfigUiHost {
   cfg(): AutorouterConfig;
@@ -41,7 +24,7 @@ export interface ConfigUiHost {
   judges(): Promise<Array<{ id: string; api?: string }>>;
   judgeStatus(): { answeredBy?: string; error?: string };
   /** Persist + reload. Returns a message to show (validation warning) or undefined. */
-  apply(change: UiChange): string | undefined;
+  apply(change: ConfigChange): string | undefined;
   /** Revert the latest change made in this editor; returns what was undone, or undefined when nothing was. */
   undo(): string | undefined;
   /** How many changes can still be undone. */
@@ -65,7 +48,7 @@ interface Item extends ItemActs {
   help?: string;
 }
 
-const change = (c: UiChange): Act => ({ type: "change", change: c });
+const change = (c: ConfigChange): Act => ({ type: "change", change: c });
 const setAct = (path: string, value: unknown): Act => change({ kind: "set", path, value });
 const unsetAct = (path: string): Act => change({ kind: "unset", path });
 
@@ -159,7 +142,7 @@ export class ConfigUi {
     return s[Math.min(this.nav.section, s.length - 1)];
   }
 
-  private commit(c: UiChange): void {
+  private commit(c: ConfigChange): void {
     const before = this.host.cfg().tiers.length;
     let warn: string | undefined;
     const depth = this.host.undoDepth();
@@ -202,7 +185,7 @@ export class ConfigUi {
   }
 
   /** Keep the cursor on the tier an edit created, moved or removed. */
-  private followTierChange(c: UiChange, before: number): void {
+  private followTierChange(c: ConfigChange, before: number): void {
     const n = this.host.cfg().tiers.length;
     if (c.kind === "addTier" && n > before) {
       this.nav = { ...this.nav, section: n - 1, focus: "items", item: 1 };

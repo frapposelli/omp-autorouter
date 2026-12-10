@@ -3,25 +3,9 @@
 // body to each judgment API. One child per router; it exits on its own when our stdin closes.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { cleanText, errorMessage, isRecord } from "./textutil.ts";
-
-export interface GatewayResponse {
-  status: number;
-  body: unknown;
-}
-
-/** The request surface the classifier needs; tests substitute their own. */
-export interface GatewayTransport {
-  request(path: string, body: unknown, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse>;
-  close(): void;
-}
-
-export class GatewayUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "GatewayUnavailableError";
-  }
-}
+import { cleanText, errorMessage, isRecord } from "../domain/textutil.ts";
+import type { GatewayResponse, GatewayTransport } from "../domain/transport.ts";
+import { GatewayUnavailableError } from "../domain/transport.ts";
 
 interface Waiter {
   /** The child this request was written to: only its exit may fail it, only its output may answer it. */

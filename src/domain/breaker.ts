@@ -6,7 +6,7 @@
 //      └──────────────────────────── a successful turn ◀─────────── one trial ──────────┘
 //   (a failed trial reopens the circuit with a fresh cooldown)
 //
-// Pure and in-memory: the clock is injected, nothing is persisted, `reset` clears it.
+// In-memory: the clock is passed in, nothing is persisted, `reset` clears it.
 
 import type { AutorouterConfig } from "./config.ts";
 

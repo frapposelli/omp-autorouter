@@ -1,5 +1,4 @@
 // Text helpers: secret redaction, excerpting, JSON-cost-aware fitting, hashing.
-// Pure module.
 
 import { createHash } from "node:crypto";
 

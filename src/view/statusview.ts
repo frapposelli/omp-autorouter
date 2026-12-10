@@ -1,11 +1,9 @@
 // `/router status` as a sectioned, themed report. The view model is plain data (also stored as the
 // message's `details`, so it re-renders after a resume); rows are built once and drawn either with
 // theme colors (TUI) or as plain text (notifications, non-TUI modes).
-// Pure module: the theme is injected.
 
-import type { Row } from "./report.ts";
+import type { ChipTheme, Row } from "./report.ts";
 import { BLANK, kv, meter, plainRows, renderRows, seg, title, tierToken } from "./report.ts";
-import type { ChipTheme } from "./statusbar.ts";
 import type { TierView } from "./reports.ts";
 import type { BreakerView } from "./reports.ts";
 import { circuitRows, tierRows } from "./reports.ts";

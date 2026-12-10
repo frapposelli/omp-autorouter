@@ -1,7 +1,7 @@
 // Provider-agnostic model selection over omp's own catalog (ctx.models.list()).
 // Tiers name "auto", explicit specs, role aliases, or ordered fallback lists; "auto" ranks the
 // authenticated pool by catalog metadata (price → revision → context) and spreads tiers across it.
-// Pure module: the host's model facade is injected.
+// The host's model facade is passed in.
 
 import type { AutorouterConfig, TierConfig, TierSelect } from "./config.ts";
 import type { ModelRef, ThinkingLevel } from "./types.ts";

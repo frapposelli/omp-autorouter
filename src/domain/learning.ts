@@ -1,6 +1,5 @@
 // Online learning of per-tier bias (shifts the classifier's odds) and confidence gates.
 // Explainable by design: every parameter is a number per tier, every update is a logged reward.
-// Pure module.
 
 import type { AutorouterConfig } from "./config.ts";
 import { isReservedName } from "./config.ts";
