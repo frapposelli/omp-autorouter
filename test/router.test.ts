@@ -12,31 +12,34 @@ import {
   readLog,
   useSandbox,
 } from "./helpers.ts";
+import type { FakeContext } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { ChangeResult } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, getPath, validateConfig, warningText } from "../src/domain/config.ts";
 import { readUserConfig } from "../src/infra/configfile.ts";
 import { Autorouter, registerAutorouter } from "../src/host/extension.ts";
 import { defaultGatewayCommand } from "../src/infra/gateway.ts";
 import { applyReward, emptyLearning, parseLearning } from "../src/domain/learning.ts";
-import type { CatalogModel } from "../src/domain/models.ts";
 import { renderStatusPlain } from "../src/view/statusview.ts";
-import { plainRows, renderRows } from "../src/view/report.ts";
-import { storedRows } from "../src/view/report.ts";
+import type { Row } from "../src/view/report.ts";
+import { plainRows, renderRows, storedRows } from "../src/view/report.ts";
 import { hash64, normalizeForHash } from "../src/domain/textutil.ts";
 
 const box = useSandbox();
 
+/** The rows of a command that answered with a report (some answer with a one-line notice instead). */
+function rows(result: Row[] | string): Row[] {
+  if (typeof result === "string") assert.fail(`expected a report, got the notice "${result}"`);
+  return result;
+}
 /** Why a change was refused; "" when it was not. */
 const refusal = (r: ChangeResult): string => (r.status === "refused" ? r.why : "");
-const otherSession = (m: ReturnType<typeof mockHost>, id = "sess-2") =>
-  ({
-    ...(m.ctx as object),
-    sessionManager: { getBranch: () => [], getSessionId: () => id },
-  }) as unknown as ExtensionContext;
+const otherSession = (m: ReturnType<typeof mockHost>, id = "sess-2"): FakeContext => ({
+  ...m.ctx,
+  sessionManager: { getBranch: () => [], getSessionId: () => id },
+});
 test("integration: input routes to tier model + thinking; dedupes before_agent_start; logs decision", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ learning: { minSamples: 0 } }));
   let choice = "complex";
@@ -93,21 +96,24 @@ test("integration: classifier failure keeps the current model; factory wires han
   assert.equal(m.host.notifications.length, 1);
 
   registerAutorouter(m.pi, box.deps);
-  for (const ev of [
-    "session_start",
-    "input",
-    "before_agent_start",
-    "before_subagent_spawn",
-    "auto_retry_start",
-    "agent_end",
-  ])
-    assert.ok(m.handlers[ev], `handler ${ev}`);
-  assert.ok(m.commands.router);
-  await m.commands.router.handler("help", m.ctx);
+  assert.deepEqual(m.registered(), {
+    events: [
+      "session_start",
+      "input",
+      "before_agent_start",
+      "before_subagent_spawn",
+      "auto_retry_start",
+      "retry_fallback_applied",
+      "agent_end",
+      "session_shutdown",
+    ],
+    commands: ["router"],
+  });
+  await m.command("router", "help");
   assert.match(JSON.stringify(m.host.messages.at(-1)), /backtest/);
-  await m.commands.router.handler("models", m.ctx);
+  await m.command("router", "models");
   assert.match(JSON.stringify(m.host.messages.at(-1)), /cloud\/top[^"]*◈ complex/);
-  await m.commands.router.handler("config set routing.minConfidence 0.6", m.ctx);
+  await m.command("router", "config set routing.minConfidence 0.6");
   assert.equal(getPath(readUserConfig(box.configFile), "routing.minConfidence"), 0.6);
 });
 test("session switch while a classification is in flight: the old session's answer is dropped", async () => {
@@ -209,10 +215,7 @@ test("before_subagent_spawn: the event omp emits (agent is the definition name) 
   registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
   // The event as omp's structured-subagent dispatch builds it.
   const emitSpawn = (agent: string) =>
-    m.handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] },
-      m.ctx,
-    );
+    m.emit("before_subagent_spawn", { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] });
   assert.partialDeepStrictEqual(emitSpawn("explore"), { model: "local/qwen" });
   assert.equal(emitSpawn("other"), undefined);
 });
@@ -312,14 +315,14 @@ test("handlers never throw: a broken config still registers /router, and a hosti
   fs.writeFileSync(box.configFile, JSON.stringify({ routing: null, circuitBreaker: { failureThreshold: 1 } }));
   const m = mockHost(() => "complex");
   registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  await m.commands.router.handler("status", m.ctx);
+  await m.command("router", "status");
   assert.match(
     JSON.stringify(m.host.messages.at(-1)),
     /routing: expected an object, using defaults/,
     "the report names the problem",
   );
   // Route one prompt so a retry/fallback has a routed model to blame; opening the circuit notifies through ctx.
-  await m.handlers.input({ text: "why does the scheduler deadlock under heavy load?", source: "interactive" }, m.ctx);
+  await m.emit("input", { text: "why does the scheduler deadlock under heavy load?", source: "interactive" });
   assert.equal(key(m.host.current), "cloud/top");
   const hostile = new Proxy(m.ctx, {
     get(target, prop) {
@@ -328,19 +331,25 @@ test("handlers never throw: a broken config still registers /router, and a hosti
       throw new Error(`ctx.${String(prop)} exploded`);
     },
   });
-  const events: Array<[string, unknown]> = [
-    ["retry_fallback_applied", {}],
-    ["auto_retry_start", {}],
-    ["agent_end", { messages: [] }],
-    ["session_start", {}],
-    ["input", { text: "another prompt that needs routing please", source: "interactive" }],
-    ["before_agent_start", { prompt: "yet another prompt that needs routing" }],
-    ["before_subagent_spawn", { agent: "x" }],
-    ["session_shutdown", {}],
+  const deliveries: Array<[string, () => unknown]> = [
+    ["retry_fallback_applied", () => m.emit("retry_fallback_applied", {}, hostile)],
+    ["auto_retry_start", () => m.emit("auto_retry_start", {}, hostile)],
+    ["agent_end", () => m.emit("agent_end", { messages: [] }, hostile)],
+    ["session_start", () => m.emit("session_start", {}, hostile)],
+    [
+      "input",
+      () => m.emit("input", { text: "another prompt that needs routing please", source: "interactive" }, hostile),
+    ],
+    [
+      "before_agent_start",
+      () => m.emit("before_agent_start", { prompt: "yet another prompt that needs routing" }, hostile),
+    ],
+    ["before_subagent_spawn", () => m.emit("before_subagent_spawn", { agent: "x" }, hostile)],
+    ["session_shutdown", () => m.emit("session_shutdown", {}, hostile)],
   ];
-  for (const [name, event] of events)
-    await assert.doesNotReject(() => Promise.resolve(m.handlers[name](event, hostile)), `${name} leaked an exception`);
-  await assert.doesNotReject(() => Promise.resolve(m.commands.router.handler("status", hostile)));
+  for (const [name, deliver] of deliveries)
+    await assert.doesNotReject(() => Promise.resolve(deliver()), `${name} leaked an exception`);
+  await assert.doesNotReject(() => Promise.resolve(m.command("router", "status", hostile)));
 });
 test("host handlers: a failure is logged under the event's name; none throws and none is silent", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
@@ -351,16 +360,16 @@ test("host handlers: a failure is logged under the event's name; none throws and
       throw new Error("ctx exploded");
     },
   });
-  const events: Array<[string, unknown]> = [
-    ["session_start", {}],
-    ["input", { text: "a prompt that needs routing", source: "interactive" }],
-    ["before_agent_start", { prompt: "another prompt that needs routing" }],
-    ["auto_retry_start", {}],
-    ["retry_fallback_applied", {}],
-    ["agent_end", { messages: [] }],
+  const deliveries: Array<[string, () => unknown]> = [
+    ["session_start", () => m.emit("session_start", {}, broken)],
+    ["input", () => m.emit("input", { text: "a prompt that needs routing", source: "interactive" }, broken)],
+    ["before_agent_start", () => m.emit("before_agent_start", { prompt: "another prompt that needs routing" }, broken)],
+    ["auto_retry_start", () => m.emit("auto_retry_start", {}, broken)],
+    ["retry_fallback_applied", () => m.emit("retry_fallback_applied", {}, broken)],
+    ["agent_end", () => m.emit("agent_end", { messages: [] }, broken)],
   ];
-  for (const [name, event] of events) {
-    assert.equal(await m.handlers[name](event, broken), undefined, `${name} answers undefined`);
+  for (const [name, deliver] of deliveries) {
+    assert.equal(await deliver(), undefined, `${name} answers undefined`);
     assert.ok(
       m.host.logs.includes(`error autorouter ${name}: ctx exploded`),
       `${name} logged its failure: ${m.host.logs.join(" | ")}`,
@@ -490,24 +499,11 @@ test("stored report rows: well-formed ones are drawn, anything else falls back i
   for (const bad of [undefined, null, "rows", {}, [1], [[null]], [[{ c: "accent" }]], [[{ t: 5 }]], [["text"]]])
     assert.equal(storedRows(bad), undefined, JSON.stringify(bad));
   const m = mockHost(() => "simple");
-  const renderers: Record<
-    string,
-    (msg: unknown, opts: unknown, theme: unknown) => { render(w: number): string[] } | undefined
-  > = {};
-  registerAutorouter(
-    {
-      ...(m.pi as object),
-      registerMessageRenderer: (type: string, fn: never) => (renderers[type] = fn),
-    } as unknown as ExtensionAPI,
-    { gateway: m.gateway },
-  );
-  const draw = renderers["omp-autorouter.report"];
-  assert.equal(draw({ details: { rows: "garbage" } }, {}, { fg: (_t: string, s: string) => s }), undefined);
-  assert.equal(draw({ details: { rows: [[{ t: 5 }]] } }, {}, { fg: (_t: string, s: string) => s }), undefined);
-  assert.deepEqual(draw({ details: { rows: good } }, {}, { fg: (_t: string, s: string) => s })?.render(10), [
-    " a────────",
-    " ",
-  ]);
+  registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
+  const draw = (rows: unknown) => m.draw("omp-autorouter.report", { details: { rows } }, 10);
+  assert.equal(draw("garbage"), undefined);
+  assert.equal(draw([[{ t: 5 }]]), undefined);
+  assert.deepEqual(draw(good), [" a────────", " "]);
 });
 test("circuit breaker: retries on the router's model open the circuit; routing then avoids it; manual switches are not blamed", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ circuitBreaker: { failureThreshold: 2, cooldownMs: 60_000 } }));
@@ -617,13 +613,12 @@ test("circuit breaker: a refused switch counts as a failure; a clean turn clears
   fs.writeFileSync(box.configFile, JSON.stringify({ circuitBreaker: { failureThreshold: 3 } }));
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  const pi = m.pi as unknown as { setModel: (x: CatalogModel) => Promise<boolean> };
-  const real = pi.setModel;
-  pi.setModel = () => Promise.resolve(false);
+  const real = m.pi.setModel;
+  m.pi.setModel = () => Promise.resolve(false);
   const d = await router.route("fix the typo in the readme heading", m.ctx, "input");
   assert.equal(d?.reason, "setModel_refused");
   assert.equal(router.breaker.snapshot()[0]?.lastFailure, "switch refused");
-  pi.setModel = real;
+  m.pi.setModel = real;
   await router.route("fix the other typo in the readme body", m.ctx, "input");
   router.onAgentEnd();
   assert.deepEqual(router.breaker.snapshot(), [], "success closes the circuit and forgets the failures");
@@ -683,14 +678,14 @@ test("dry run: classifies and logs, never switches, learns nothing; the session 
   assert.match(plainRows(router.feedback(true)), /was a dry run/);
   assert.match(renderStatusPlain(router.statusView(m.ctx)), /dry run/);
   assert.match(plainRows(router.logView(1)), /⊘ would → cloud\/top/);
-  const toggled = plainRows((await router.command("dryrun off", m.ctx)) as never);
+  const toggled = plainRows(rows(await router.command("dryrun off", m.ctx)));
   assert.match(toggled, /dry run off/);
   const live = await router.route("why does the scheduler deadlock under load, live?", m.ctx, "input");
   assert.equal(live?.action, "switch");
   assert.equal(key(m.host.current), "cloud/top");
   assert.equal(live?.dryRun, undefined);
-  assert.match(plainRows((await router.command("dryrun on", m.ctx)) as never), /dry run on/);
-  assert.match(plainRows((await router.command("dryrun maybe", m.ctx)) as never), /usage/);
+  assert.match(plainRows(rows(await router.command("dryrun on", m.ctx))), /dry run on/);
+  assert.match(plainRows(rows(await router.command("dryrun maybe", m.ctx))), /usage/);
   // nothing would change when the session is already on the target
   const same = await router.route("why does the scheduler deadlock under load, again?", m.ctx, "input");
   assert.deepEqual([same?.dryRun, same?.wouldSwitch], [true, false]);
@@ -702,7 +697,7 @@ test("/router explain: one decision in full, in the style of the other reports",
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
   const d = await router.route("explain this decision for me please", m.ctx, "input:interactive");
   router.feedback(false, "too slow");
-  const text = plainRows((await router.command("explain", m.ctx)) as never);
+  const text = plainRows(rows(await router.command("explain", m.ctx)));
   for (const section of ["Classification", "Learning", "Policy", "Resolution", "Outcome"])
     assert.match(text, new RegExp(`── ${section} `));
   assert.ok(text.includes(`◈ decision  ${d?.id}`));
@@ -714,21 +709,21 @@ test("/router explain: one decision in full, in the style of the other reports",
   assert.match(text, /−1\.00\s+explicit\s+too slow/);
   // by (partial) id, as shown by /router log; unknown and ambiguous ids say so
   const part = (d?.id ?? "").slice(-6);
-  assert.match(plainRows((await router.command(`explain ${part}`, m.ctx)) as never), new RegExp(`decision  ${d?.id}`));
-  assert.match(plainRows((await router.command("explain zzzz-nope", m.ctx)) as never), /no decision matches/);
+  assert.match(plainRows(rows(await router.command(`explain ${part}`, m.ctx))), new RegExp(`decision  ${d?.id}`));
+  assert.match(plainRows(rows(await router.command("explain zzzz-nope", m.ctx))), /no decision matches/);
   assert.match(plainRows(router.logView(5)), new RegExp(`${d?.id}`));
   // below the gate, unresolved and dry decisions explain themselves
   choice = "simple";
   fs.writeFileSync(box.configFile, JSON.stringify({ routing: { minConfidence: 0.95, dryRun: true } }));
   router.reload();
   await router.route("explain the uncertain dry one please", m.ctx, "input");
-  const dry = plainRows((await router.command("explain", m.ctx)) as never);
+  const dry = plainRows(rows(await router.command("explain", m.ctx)));
   assert.match(dry, /dry run/);
   assert.match(dry, /because\s+below the gate \(confidence 0\.90, needs ≥ 0\.95\): used the default tier standard/);
   assert.match(dry, /⊘ would switch to/);
   assert.match(dry, /nothing was routed, so there is no outcome/);
   // every id holds a "-": with two decisions logged that is not enough to pick one
-  assert.match(plainRows((await router.command("explain -", m.ctx)) as never), /"-" matches 2 decisions/);
+  assert.match(plainRows(rows(await router.command("explain -", m.ctx))), /"-" matches 2 decisions/);
   // widths
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
   for (const w of [24, 60])
@@ -815,11 +810,11 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   // Classification uses the mock host's gateway; verdicts come from `gw` (same client, so route through one gateway).
   const router = new Autorouter(m.pi, {
     ...box.deps,
-    gateway: new FakeGateway((path, body) =>
-      (body as { questions: Record<string, unknown> }).questions.verdict
-        ? (gw.request(path, body) as never)
-        : (m.gateway.request(path, body) as never),
-    ),
+    gateway: {
+      request: (path, body) =>
+        ((body as { questions: Record<string, unknown> }).questions.verdict ? gw : m.gateway).request(path, body),
+      close: () => {},
+    },
   });
   const answer = [
     { role: "user", content: "x" },
@@ -994,17 +989,14 @@ test("steer typed while streaming is not routed when its batch is dequeued", asy
   fs.writeFileSync(box.configFile, JSON.stringify({}));
   const m = mockHost(() => "complex");
   registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  const busy = { ...(m.ctx as object), isIdle: () => false } as unknown as ExtensionContext;
-  await m.handlers.input({ text: "also handle the deadlock case", source: "interactive" }, busy);
+  const busy: FakeContext = { ...m.ctx, isIdle: () => false };
+  await m.emit("input", { text: "also handle the deadlock case", source: "interactive" }, busy);
   // Dequeued later, possibly joined with another queued message.
-  await m.handlers.before_agent_start(
-    { reason: "prompt", prompt: "first note\n\nalso handle the deadlock case" },
-    busy,
-  );
+  await m.emit("before_agent_start", { reason: "prompt", prompt: "first note\n\nalso handle the deadlock case" }, busy);
   assert.equal(m.host.setModelCalls.length, 0);
   assert.equal(m.gateway.calls.length, 0, "not even classified");
   // A later ordinary prompt still routes.
-  await m.handlers.before_agent_start({ reason: "prompt", prompt: "investigate the deadlock" }, m.ctx);
+  await m.emit("before_agent_start", { reason: "prompt", prompt: "investigate the deadlock" });
   assert.equal(m.host.setModelCalls.length, 1);
 });
 test("session change drops pending outcome: no bogus override penalty", async () => {
@@ -1014,10 +1006,7 @@ test("session change drops pending outcome: no bogus override penalty", async ()
   await router.route("design the sharding scheme", m.ctx, "input");
   // /new or resume onto a session whose model differs.
   m.host.current = { provider: "p", id: "other-session-model" };
-  const other = {
-    ...(m.ctx as object),
-    sessionManager: { getBranch: () => [], getSessionId: () => "sess-2" },
-  } as unknown as ExtensionContext;
+  const other = otherSession(m);
   await router.route("design the replication scheme", other, "input");
   const log = fs.readFileSync(path.join(box.stateDir, "decisions.jsonl"), "utf8");
   assert.ok(!log.includes('"source":"override"'), log);

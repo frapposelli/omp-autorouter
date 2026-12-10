@@ -2,7 +2,7 @@
 // and switch the session model + thinking level to the configured tier. Learns per-tier bias and
 // confidence gates from feedback, and backtests routing against logged decisions or a corpus.
 
-import type { ExtensionAPI, ExtensionContext, ExtensionRender } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionRender } from "@oh-my-pi/pi-coding-agent";
 import type { CorpusReport, LiveReport } from "../domain/backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../domain/backtest.ts";
 import { CircuitBreaker } from "../domain/breaker.ts";
@@ -32,7 +32,7 @@ import {
   serializeLearning,
   tierParams,
 } from "../domain/learning.ts";
-import type { SwitchNeeds } from "../domain/models.ts";
+import type { CatalogModel, SwitchNeeds } from "../domain/models.ts";
 import { buildPool, modelKey, price, resolveTier, tierThinking } from "../domain/models.ts";
 import { select } from "../domain/policy.ts";
 import { parseCorpusItem, parseLogRecord } from "../domain/records.ts";
@@ -78,6 +78,7 @@ import type { ChipState, PresetLayout } from "../view/statusbar.ts";
 import { renderChip, wovenLayout } from "../view/statusbar.ts";
 import type { StatusView } from "../view/statusview.ts";
 import { statusRows } from "../view/statusview.ts";
+import type { HostModel, HostThinking, RouterContext, RouterHost, RouterRegistrar } from "./port.ts";
 
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
@@ -101,15 +102,6 @@ interface Pending {
 interface ViewModule {
   configNode(make: (requestRender: () => void) => GuardedView): ExtensionRender;
 }
-
-/** omp's own model object: what `ctx.models` returns and `pi.setModel` takes. */
-type HostModel = Parameters<ExtensionAPI["setModel"]>[0];
-
-/**
- * The level `pi.setThinkingLevel` is declared to take. omp's session also accepts "auto" (its
- * ConfiguredThinkingLevel), which the extension API's parameter type leaves out as of omp 19.4.10.
- */
-type HostThinking = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 
 /** One undoable editor change: the config file before it, and the learned stats it moved or dropped. */
 interface HistoryEntry {
@@ -159,7 +151,7 @@ export interface RouterDeps {
   env?: NodeJS.ProcessEnv;
 }
 
-export class Autorouter {
+export class Autorouter<M extends CatalogModel = HostModel> {
   cfg: AutorouterConfig = DEFAULT_CONFIG;
   warnings: string[] = [];
   readonly store: Store;
@@ -189,7 +181,7 @@ export class Autorouter {
   private readonly scoring = new Set<Promise<void>>();
 
   constructor(
-    private readonly pi: ExtensionAPI,
+    private readonly pi: RouterHost<M>,
     deps: RouterDeps = {},
   ) {
     this.now = deps.now ?? system.now;
@@ -244,12 +236,12 @@ export class Autorouter {
     return this.cfg.enabled && this.sessionEnabled;
   }
 
-  private warn(ctx: ExtensionContext | undefined, msg: string): void {
-    this.pi.logger?.warn?.(`autorouter: ${msg}`);
+  private warn(ctx: RouterContext<M> | undefined, msg: string): void {
+    this.pi.logger.warn(`autorouter: ${msg}`);
     if (ctx?.hasUI) ctx.ui.notify(`autorouter: ${msg}`, "warning");
   }
 
-  private warnOnce(ctx: ExtensionContext | undefined, key: string, msg: string): void {
+  private warnOnce(ctx: RouterContext<M> | undefined, key: string, msg: string): void {
     if (this.warnedOnce.has(key)) return;
     this.warnedOnce.add(key);
     this.warn(ctx, msg);
@@ -331,7 +323,7 @@ export class Autorouter {
   }
 
   /** Per-session state lives on one instance: drop it when the session changes (/new, resume, switch). */
-  syncSession(ctx: ExtensionContext): void {
+  syncSession(ctx: RouterContext<M>): void {
     const sid = safeSessionId(ctx);
     if (sid === this.sessionId) return;
     this.sessionId = sid;
@@ -348,7 +340,7 @@ export class Autorouter {
 
   async route(
     text: string,
-    ctx: ExtensionContext,
+    ctx: RouterContext<M>,
     trigger: string,
     images = false,
   ): Promise<DecisionRecord | undefined> {
@@ -370,7 +362,7 @@ export class Autorouter {
     const dry = this.dry;
 
     const stateChars = this.stateChars();
-    let branch: unknown[];
+    let branch: readonly BranchEntryLike[];
     try {
       branch = ctx.sessionManager.getBranch();
     } catch {
@@ -378,7 +370,7 @@ export class Autorouter {
     }
     const state = buildState({
       prompt: text,
-      branch: branch as BranchEntryLike[],
+      branch,
       historyMessages: this.cfg.evaluator.historyMessages,
       stateChars,
     });
@@ -412,7 +404,7 @@ export class Autorouter {
 
     const tier = this.tier(selected);
     let action: "switch" | "keep" = "keep";
-    let target: HostModel | undefined;
+    let target: M | undefined;
     let via: string | null = null;
     let tried: string[] | undefined;
     let thinking: ThinkingLevel | undefined;
@@ -514,7 +506,7 @@ export class Autorouter {
   }
 
   /** Switch model and/or thinking (clamped to what the model supports). Returns true when anything changed. */
-  private async apply(target: HostModel, tier: TierConfig, ctx: ExtensionContext): Promise<boolean> {
+  private async apply(target: M, tier: TierConfig, ctx: RouterContext<M>): Promise<boolean> {
     let changed = false;
     if (modelKey(ctx.models.current()) !== modelKey(target)) {
       const ok = await this.pi.setModel(target);
@@ -546,7 +538,7 @@ export class Autorouter {
   }
 
   /** The router's chip, woven into omp's status line (see weaveStatusSegment). */
-  updateStatus(ctx: ExtensionContext, d?: DecisionRecord, cached = false): void {
+  updateStatus(ctx: RouterContext<M>, d?: DecisionRecord, cached = false): void {
     if (!ctx.hasUI) return;
     // Disabled in config or by OMP_AUTOROUTER_DISABLED: no chip at all; `/router off` shows "router off".
     ctx.ui.setStatus(STATUS_KEY, this.cfg.enabled ? renderChip(this.chipState(d, cached), ctx.ui.theme) : undefined);
@@ -729,7 +721,7 @@ export class Autorouter {
   }
 
   /** The user switched models by hand after a routed turn → the routing was likely wrong. */
-  private detectOverride(ctx: ExtensionContext): void {
+  private detectOverride(ctx: RouterContext<M>): void {
     const p = this.pending;
     if (!p || p.penalized || p.fallbackApplied) return;
     const now = modelKey(ctx.models.current());
@@ -747,7 +739,7 @@ export class Autorouter {
   }
 
   /** A model the router chose failed: count it against its circuit. Notifies each time the circuit opens. */
-  private noteFailure(ctx: ExtensionContext | undefined, key: string, why: string): void {
+  private noteFailure(ctx: RouterContext<M> | undefined, key: string, why: string): void {
     if (!this.breaker.failure(key, why)) return;
     this.warn(
       ctx,
@@ -759,7 +751,7 @@ export class Autorouter {
    * Provider auto-retry. Blamed on the model only while the session is still on the one the router
    * picked: after a manual /model switch the failure is not the router's.
    */
-  onRetry(currentKey?: string, ctx?: ExtensionContext): void {
+  onRetry(currentKey?: string, ctx?: RouterContext<M>): void {
     const p = this.pending;
     if (!p || p.settled || p.failed) return;
     // The session left the model the router picked (a manual /model mid-turn): whatever is failing now
@@ -782,7 +774,7 @@ export class Autorouter {
    * omp switched to a fallback model after errors. `event.from` names the model that failed: it is only
    * charged when that is the model the router picked (it may be one the user switched to by hand).
    */
-  onFallback(ctx?: ExtensionContext, event?: { from?: unknown }): void {
+  onFallback(ctx?: RouterContext<M>, event?: { from?: unknown }): void {
     const p = this.pending;
     if (!p) return;
     p.fallbackApplied = true;
@@ -792,7 +784,7 @@ export class Autorouter {
     this.noteFailure(ctx, p.modelKey, "provider fallback");
   }
 
-  onAgentEnd(messages?: readonly unknown[], currentKey?: string, ctx?: ExtensionContext): void {
+  onAgentEnd(messages?: readonly unknown[], currentKey?: string, ctx?: RouterContext<M>): void {
     const p = this.pending;
     if (!p || p.settled) return;
     p.settled = true;
@@ -892,7 +884,7 @@ export class Autorouter {
     });
   }
 
-  tierViews(ctx: ExtensionContext): TierView[] {
+  tierViews(ctx: RouterContext<M>): TierView[] {
     const pool = buildPool(ctx.models.list(), this.cfg.models);
     const blocked = this.breaker.blocked();
     return this.learnTiers().map((v, i) => {
@@ -911,7 +903,7 @@ export class Autorouter {
 
   subagentModel(
     event: { agent?: string; modelRole?: string },
-    ctx?: ExtensionContext,
+    ctx?: RouterContext<M>,
   ): { model: string; note: string } | undefined {
     const rs = this.cfg.routing.routeSubagents;
     if (!this.active || !rs.enabled || this.dry) return undefined;
@@ -953,7 +945,7 @@ export class Autorouter {
     return { model: raw, note: `autorouter: mapped → ${raw}` };
   }
 
-  modelsView(ctx: ExtensionContext): Row[] {
+  modelsView(ctx: RouterContext<M>): Row[] {
     const all = ctx.models.list();
     const pool = buildPool(all, this.cfg.models);
     const tiers = this.tierViews(ctx);
@@ -1138,7 +1130,7 @@ export class Autorouter {
 
   /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */
   async configure(
-    ctx: ExtensionContext,
+    ctx: RouterContext<M>,
     loadView: () => Promise<ViewModule | undefined> = () => import("./configview.tsx"),
   ): Promise<number> {
     const host: ConfigUiHost = {
@@ -1161,7 +1153,7 @@ export class Autorouter {
     try {
       // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
       const fallback = (what: string, err: unknown): undefined => {
-        this.pi.logger?.warn?.(
+        this.pi.logger.warn(
           `autorouter: the editor's node view ${what} (${errorMessage(err)}); using the keys-only panel`,
         );
         return undefined;
@@ -1210,7 +1202,7 @@ export class Autorouter {
 
   // ── /router command ──────────────────────────────────────────────────────
 
-  async command(args: string, ctx: ExtensionContext): Promise<Row[] | string> {
+  async command(args: string, ctx: RouterContext<M>): Promise<Row[] | string> {
     const [sub = "status", ...rest] = args.trim().split(/\s+/).filter(Boolean);
     switch (sub) {
       case "status":
@@ -1269,7 +1261,7 @@ export class Autorouter {
   }
 
   /** Data behind `/router status`; rendered with colors in the TUI and as text elsewhere. */
-  statusView(ctx: ExtensionContext): StatusView {
+  statusView(ctx: RouterContext<M>): StatusView {
     const d = this.lastDecision;
     const e = this.cfg.evaluator.omp;
     return {
@@ -1328,7 +1320,7 @@ export class Autorouter {
     return configChangeRows({ op, path: p, file, result: this.applyChange({ kind: "unset", path: p }) });
   }
 
-  async testCommand(prompt: string, ctx: ExtensionContext): Promise<Row[]> {
+  async testCommand(prompt: string, ctx: RouterContext<M>): Promise<Row[]> {
     if (!prompt) return [outcome("warn", "usage: /router test <prompt>   (classifies without switching)")];
     const state = buildState({ prompt, branch: [], historyMessages: 0, stateChars: this.stateChars() });
     const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
@@ -1483,7 +1475,7 @@ function lastAssistantText(messages: readonly unknown[] | undefined): string {
   return "";
 }
 
-function safeSessionId(ctx: ExtensionContext): string {
+function safeSessionId(ctx: Pick<RouterContext<CatalogModel>, "sessionManager">): string {
   try {
     return ctx.sessionManager.getSessionId() ?? "";
   } catch {
@@ -1588,12 +1580,12 @@ export default async function autorouter(pi: ExtensionAPI): Promise<void> {
  * and the handler answers `undefined` (no opinion) instead of throwing into omp's event loop.
  */
 function guarded<A extends unknown[], R>(
-  pi: ExtensionAPI,
+  pi: Pick<RouterRegistrar, "logger">,
   event: string,
   handler: (...args: A) => R | Promise<R>,
 ): (...args: A) => R | undefined | Promise<R | undefined> {
   const report = (err: unknown): undefined => {
-    pi.logger?.error?.(`autorouter ${event}: ${errorMessage(err)}`);
+    pi.logger.error(`autorouter ${event}: ${errorMessage(err)}`);
     return undefined;
   };
   return (...args) => {
@@ -1607,7 +1599,7 @@ function guarded<A extends unknown[], R>(
 }
 
 /** Wires the router into the host. `deps` replaces what it would otherwise take from the system (see RouterDeps). */
-export function registerAutorouter(pi: ExtensionAPI, deps: RouterDeps = {}): void {
+export function registerAutorouter(pi: RouterRegistrar, deps: RouterDeps = {}): void {
   let router: Autorouter | undefined;
   const get = (): Autorouter => {
     router ??= new Autorouter(pi, deps);
@@ -1717,7 +1709,7 @@ export function registerAutorouter(pi: ExtensionAPI, deps: RouterDeps = {}): voi
           excludeFromContext: true,
         });
       } catch (err) {
-        pi.logger?.error?.(`autorouter /router: ${errorMessage(err)}`);
+        pi.logger.error(`autorouter /router: ${errorMessage(err)}`);
       }
     },
   });

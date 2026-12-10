@@ -89,6 +89,10 @@ All notable changes to this project are documented here. The format follows
   state directory instead of sharing two paths set in the environment. They pass in any order and one file at a
   time. `loadConfig` and `StdioGateway` take the environment as an argument. The list of allowed lint violations is
   empty and gone.
+- The router names what it needs of omp (`RouterHost`, `RouterContext`, `RouterRegistrar` in `src/host/port.ts`)
+  instead of taking omp's whole API. omp's objects and the tests' fake host are both checked against those types, so
+  the fake is no longer cast to omp's types, and a fake event is checked against the payload omp declares for it.
+  Lint refuses `as unknown as` in the sources.
 
 ## [0.3.0] - 2026-12-10
 

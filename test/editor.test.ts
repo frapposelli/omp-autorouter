@@ -1,8 +1,8 @@
 import { test } from "bun:test";
 import { CATALOG, SAVED, cellW, cfgWith, facade, flush, key, lcg, mockHost, useSandbox } from "./helpers.ts";
+import type { FakeContext } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
-import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { ChangeResult, ConfigChange } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, warningText } from "../src/domain/config.ts";
 import { loadConfig, readUserConfig } from "../src/infra/configfile.ts";
@@ -877,13 +877,16 @@ test("editor: configure() always ends the undo history, falls back when the node
   type Plain = { render(w: number): string[]; handleInput(d: string): void };
   const tui = { size: () => ({ columns: 100, rows: 40 }), requestRender() {} };
   const theme = { fg: (_t: string, s: string) => s };
-  const withCustom = (custom: (factory: (...a: unknown[]) => unknown) => Promise<unknown>, models = m.ctx.models) =>
-    ({
-      ...(m.ctx as object),
-      mode: "tui",
-      models,
-      ui: { ...(m.ctx.ui as object), custom },
-    }) as unknown as ExtensionContext;
+  const withCustom = (
+    custom: (factory: (...a: unknown[]) => unknown) => Promise<unknown>,
+    models = m.ctx.models,
+  ): FakeContext => ({
+    ...m.ctx,
+    mode: "tui",
+    models,
+    // The dialogs below call the factory with stand-ins for omp's terminal objects: only this test knows their shape.
+    ui: { ...m.ctx.ui, custom: custom as FakeContext["ui"]["custom"] },
+  });
   /** A host that mounts the view and runs `drive` against it; resolves when the view calls done. */
   const mount = (drive: (view: Plain) => void) => (factory: (...a: unknown[]) => unknown) => {
     const { promise, resolve } = Promise.withResolvers<unknown>();

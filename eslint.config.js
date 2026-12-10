@@ -55,6 +55,11 @@ const BANNED_SYNTAX = {
     message:
       "JSON.parse returns data nobody has checked; `as T` makes the compiler believe a file. Give it to a parser instead: parseLogRecord or parseCorpusItem (src/domain/records.ts), parseLearning (src/domain/learning.ts), validateConfig (src/domain/config.ts), or isRecord and field checks. Store.readJsonl(name, parse) takes the parser as an argument.",
   },
+  doubleAssertion: {
+    selector: 'TSAsExpression > TSAsExpression[typeAnnotation.type="TSUnknownKeyword"]',
+    message:
+      "`as unknown as T` tells the compiler to stop checking. If the value comes from the host, describe what is needed of it as a type the real object fits (RouterHost, RouterContext in src/host/port.ts): then omp's object and a test's fake both pass without a cast. If it comes from a file, give it to a parser (src/domain/records.ts).",
+  },
   manyParams: {
     selector: ":function[params.length>4]",
     message:
@@ -239,7 +244,8 @@ export const boundaries = [
   },
   {
     files: ["test/**"],
-    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_TESTS }) },
+    // Tests hand the code deliberately malformed values, which takes a double assertion.
+    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_TESTS }, "doubleAssertion") },
   },
 ];
 

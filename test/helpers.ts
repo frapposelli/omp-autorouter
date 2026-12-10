@@ -4,14 +4,25 @@ import { afterEach, beforeEach } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type {
+  AgentEndEvent,
+  AutoRetryStartEvent,
+  BeforeAgentStartEvent,
+  BeforeSubagentSpawnEvent,
+  InputEvent,
+  RetryFallbackAppliedEvent,
+  SessionShutdownEvent,
+  SessionStartEvent,
+} from "@oh-my-pi/pi-coding-agent";
 import type { AutorouterConfig, ChangeResult } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../src/domain/config.ts";
 import type { GatewayResponse, GatewayTransport } from "../src/domain/transport.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
+import type { ChipTheme } from "../src/view/report.ts";
 import { parseLogRecord } from "../src/domain/records.ts";
 import { isRecord } from "../src/domain/textutil.ts";
 import type { LoggedDecision, OutcomeRecord } from "../src/domain/types.ts";
+import type { RouterContext, RouterHost, RouterRegistrar } from "../src/host/port.ts";
 import { DECISIONS_FILE, Store } from "../src/infra/store.ts";
 
 /** What a test's router is given instead of the user's files and environment. */
@@ -144,13 +155,43 @@ export class FakeGateway implements GatewayTransport {
     this.closed = true;
   }
 }
-// ── extension integration (mock host) ───────────────────────────────────────
+// ── the fake host ──────────────────────────────────────────────────────────
+
+/** The fake host's model: just the catalog fields the router reads. */
+type FakeModel = CatalogModel;
+/** The session context the fake host hands to handlers and commands. */
+export type FakeContext = RouterContext<FakeModel>;
+
+/** The events the router subscribes to, each with the payload omp declares for it. */
+interface HostEvents {
+  session_start: SessionStartEvent;
+  session_shutdown: SessionShutdownEvent;
+  input: InputEvent;
+  before_agent_start: BeforeAgentStartEvent;
+  before_subagent_spawn: BeforeSubagentSpawnEvent;
+  auto_retry_start: AutoRetryStartEvent;
+  retry_fallback_applied: RetryFallbackAppliedEvent;
+  agent_end: AgentEndEvent;
+}
+type Handler = (event: unknown, ctx: unknown) => unknown;
+type Renderer = (
+  message: unknown,
+  options: unknown,
+  theme: ChipTheme,
+) => { render(width: number): string[] } | undefined;
+interface Command {
+  handler: (args: string, ctx: never) => unknown;
+}
+
+/**
+ * A host for the router: the members of omp's API it uses (`pi`), a session context (`ctx`), a judge
+ * gateway that answers `classifierChoice()`, and what the router did to the host (`host`). `pi` and
+ * `ctx` are checked against the router's own view of its host (src/host/port.ts), not cast to it.
+ */
 export function mockHost(classifierChoice: () => string | Error) {
-  type Handler = (event: unknown, ctx: unknown) => unknown;
   const handlers: Record<string, Handler> = {};
-  type Command = { handler: (args: string, ctx: unknown) => unknown };
   const commands: Record<string, Command> = {};
-  type FakeModel = CatalogModel;
+  const renderers: Record<string, Renderer> = {};
   const models = facade();
   const host = {
     current: { provider: "p", id: "start" } as FakeModel,
@@ -163,31 +204,58 @@ export function mockHost(classifierChoice: () => string | Error) {
     messages: [] as unknown[],
   };
   const pi = {
-    on: (ev: string, h: Handler) => (handlers[ev] = h),
-    registerCommand: (n: string, def: Command) => (commands[n] = def),
+    // omp types `on` per event; the bus keeps the handlers of all of them, and `emit` is the typed way in.
+    on: (event: string, handler: (event: never, ctx: never) => unknown) => {
+      handlers[event] = handler as Handler;
+    },
+    registerCommand: (name: string, command: Command) => {
+      commands[name] = command;
+    },
     setLabel: () => {},
+    registerMessageRenderer: (type: string, renderer: (message: never, options: never, theme: never) => unknown) => {
+      renderers[type] = renderer as Renderer;
+    },
+    sendMessage: (message: unknown) => {
+      host.messages.push(message);
+    },
     setModel: (m: FakeModel) => {
       host.setModelCalls.push(m);
       host.current = m;
       return Promise.resolve(true);
     },
     getThinkingLevel: () => host.thinking,
-    setThinkingLevel: (l: string) => (host.thinking = l),
-    appendEntry: (_t: string, d: unknown) => host.entries.push(d),
-    sendMessage: (m: unknown) => host.messages.push(m),
-    logger: { warn: (m: string) => host.logs.push(`warn ${m}`), error: (m: string) => host.logs.push(`error ${m}`) },
-  };
-  const ctx = {
+    setThinkingLevel: (level: string) => {
+      host.thinking = level;
+    },
+    appendEntry: (_type: string, data: unknown) => {
+      host.entries.push(data);
+    },
+    logger: {
+      warn: (message: string) => {
+        host.logs.push(`warn ${message}`);
+      },
+      error: (message: string) => {
+        host.logs.push(`error ${message}`);
+      },
+    },
+  } satisfies RouterRegistrar & RouterHost<FakeModel>;
+  const ctx: FakeContext = {
     hasUI: true,
+    mode: "print",
     isIdle: () => true,
     getContextUsage: () => ({ tokens: 1200 }),
-    agent: { kind: "main", name: "main" },
+    agent: { kind: "main" },
     models: { current: () => host.current, resolve: models.resolve, list: models.list },
     sessionManager: { getBranch: () => [], getSessionId: () => "sess-1" },
     ui: {
-      notify: (m: string) => host.notifications.push(m),
-      setStatus: (_k: string, t: string) => (host.status = t),
-      theme: { fg: (_t: string, s: string) => s },
+      notify: (message) => {
+        host.notifications.push(message);
+      },
+      setStatus: (_key, text) => {
+        host.status = text ?? "";
+      },
+      theme: { fg: (_token: string, text: string) => text },
+      custom: () => Promise.reject(new Error("the fake host has no terminal")),
     },
   };
   const gateway = new FakeGateway(() => {
@@ -199,17 +267,27 @@ export function mockHost(classifierChoice: () => string | Error) {
       body: { model: "jev", answers: { tier: { type: "choice", choice: c, confidence: 0.9, probabilities: probs } } },
     };
   });
-  // Test doubles implement only the host members the router touches.
   return {
-    handlers,
-    commands,
     host,
-    ctx: ctx as unknown as ExtensionContext,
-    pi: pi as unknown as ExtensionAPI,
+    pi,
+    ctx,
     gateway,
+    /** The names of the events and commands the router registered. */
+    registered: () => ({ events: Object.keys(handlers), commands: Object.keys(commands) }),
+    /**
+     * Deliver an event as omp would. The payload is checked against omp's type for that event (any
+     * subset of its fields); `context` is anything, because one test hands the handlers a broken one.
+     */
+    emit: <E extends keyof HostEvents>(event: E, payload: Partial<HostEvents[E]>, context: unknown = ctx): unknown =>
+      handlers[event](payload, context),
+    /** Draw a stored message with the renderer the router registered for its type, without colors. */
+    draw: (type: string, message: unknown, width: number): string[] | undefined =>
+      renderers[type](message, {}, { fg: (_token: string, text: string) => text })?.render(width),
+    /** Run a registered slash command. */
+    command: (name: string, args: string, context: unknown = ctx): unknown =>
+      commands[name].handler(args, context as never),
   };
 }
-// A deterministic generator so any failing key sequence reproduces from its seed.
 export function lcg(seed: number): () => number {
   let x = seed >>> 0;
   return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;

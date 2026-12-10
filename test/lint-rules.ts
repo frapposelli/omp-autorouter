@@ -292,6 +292,24 @@ const cases: Case[] = [
     ].join("\n"),
     errors: [/A test that waits on a timer.*`await flush\(\)`.*\{ now \}/s, /A test that waits on a timer/],
   },
+  {
+    name: "assertions: `as unknown as T` is refused in the sources; a value that fits a described type needs none",
+    file: "src/host/extension.ts",
+    code: [
+      "interface Host { setModel(id: string): Promise<boolean> }",
+      "declare const fake: { setModel(id: string): Promise<boolean>; calls: string[] };",
+      "export const bad = fake as unknown as Host;",
+      "export const good: Host = fake;",
+      "",
+    ].join("\n"),
+    errors: [/`as unknown as T` tells the compiler to stop checking.*RouterHost, RouterContext.*src\/host\/port\.ts/s],
+  },
+  {
+    name: "assertions: a test may hand the code a deliberately malformed value",
+    file: "test/config.test.ts",
+    code: "interface Config { enabled: boolean }\nexport const hostile = { enabled: 5 } as unknown as Config;\n",
+    errors: [],
+  },
 ];
 
 const eslint = new ESLint({

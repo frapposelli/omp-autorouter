@@ -438,7 +438,7 @@ bun run format                  # rewrite files in Prettier's style
 
 Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp run check`).
 
-The tests need no network, judge or omp session, and read nothing from your environment or your files: each test gets a directory of its own for its config file and state (`useSandbox` in `test/helpers.ts`), so they pass in any order and one file at a time. There is one test file per part of the router (`test/config.test.ts`, `learning.test.ts`, `models.test.ts`, `evaluator.test.ts`, `gateway.test.ts`, `editor.test.ts`, `router.test.ts`, …): the gateway tests talk to a real child process speaking the stdio protocol, the router tests drive the extension through a fake host.
+The tests need no network, judge or omp session, and read nothing from your environment or your files: each test gets a directory of its own for its config file and state (`useSandbox` in `test/helpers.ts`), so they pass in any order and one file at a time. There is one test file per part of the router (`test/config.test.ts`, `learning.test.ts`, `models.test.ts`, `evaluator.test.ts`, `gateway.test.ts`, `editor.test.ts`, `router.test.ts`, …): the gateway tests talk to a real child process speaking the stdio protocol, the router tests drive the extension through a fake host (`mockHost` in `test/helpers.ts`) that is type-checked against the same description of omp the router itself uses (`src/host/port.ts`), and whose events are checked against omp's own event types.
 
 The sources are in four directories under `src/`, and a directory's name says what its code may depend on:
 
@@ -453,7 +453,7 @@ The sources are in four directories under `src/`, and a directory's name says wh
 
 The static checks, all of which fail the build:
 
-- **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/` holds the cases it must reject (`host-contract.ts`: mistakes against omp's API; `tables.ts`: indexing or serialising a table keyed by names from files).
+- **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/` holds the cases it must reject (`host-contract.ts`: mistakes against omp's API, and that omp and the fake host both fit `src/host/port.ts`; `tables.ts`: indexing or serialising a table keyed by names from files).
 - **Lint** (`bun run lint`, ESLint with typescript-eslint's type-aware rules, configured in `eslint.config.js`). It enforces the table above (and no import cycles), and that only `src/infra` reads the environment, the clock and `Math.random`: everything else is handed them, so a test can fix all three and the repository's other rules. Each rule says in its message what to do instead, and `test/lint-rules.ts` proves each one fires on the form it bans and accepts the form it recommends.
 - **Unused code** (`bun run unused`, knip): an export nothing imports, a file nothing reaches, or a dependency nothing uses is an error. Delete it, or drop the `export` if only its own file uses it.
 - **Format** (`bun run format:check`, Prettier).
