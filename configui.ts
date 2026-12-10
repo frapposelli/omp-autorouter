@@ -324,6 +324,7 @@ export class ConfigUi {
       this.choice("No judge", "routing.onUnavailable", ["keep", "default"] as const, () => r.onUnavailable as "keep" | "default", "When no judge answers: keep the current model or use the default tier."),
       this.choice("Default tier", "routing.defaultTier", names, () => r.defaultTier, "Tier used by the `default` policies."),
       this.toggle("Notify", "routing.notify", () => r.notify, "Show a notification on every switch."),
+      this.toggle("Dry run", "routing.dryRun", () => r.dryRun, "Classify and log every prompt, but never switch models (see what the router would do)."),
     ];
   }
 

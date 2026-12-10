@@ -78,6 +78,16 @@ export interface DecisionRecord {
   reason: string;
   targetSpec: string | null;
   targetModelId: string | null;
+  /** The tier's candidates in order, annotated when rejected ("@slow (circuit open)"). */
+  tried?: string[];
+  /** Thinking level applied (or that a dry run would apply). */
+  thinking?: string;
+  /** Dry run: classified and logged, but nothing was switched. */
+  dryRun?: boolean;
+  /** Dry run: the switch that would have happened (model or thinking differs from the session's). */
+  wouldSwitch?: boolean;
+  /** Models whose circuit was open when this decision was made. */
+  circuit?: string[];
   latencyMs: number;
   /** Context size (tokens, incl. prompt estimate) the switch-fit check used. */
   contextTokens: number;

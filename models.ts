@@ -136,8 +136,8 @@ function applySelect(pool: readonly CatalogModel[], s: TierSelect): CatalogModel
  * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
  * takes the nearest model that also passes the tier's own filters.
  */
-export function autoPick(pool: readonly CatalogModel[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds): CatalogModel | undefined {
-  const eligible = applySelect(pool, s).filter((m) => fits(m, needs));
+export function autoPick(pool: readonly CatalogModel[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds, blocked?: ReadonlySet<string>): CatalogModel | undefined {
+  const eligible = applySelect(pool, s).filter((m) => fits(m, needs) && !blocked?.has(modelKey(m)));
   if (!eligible.length) return undefined;
   if (s.prefer === "cheapest") return eligible[0];
   if (s.prefer === "best") return eligible[eligible.length - 1];
@@ -172,12 +172,14 @@ export function resolveTier(
   facade: ModelFacade,
   pool: readonly CatalogModel[] = buildPool(facade.list(), cfg.models),
   needs?: SwitchNeeds,
+  /** Models whose circuit is open: treated as unavailable, so the next candidate (or nearest pool model) wins. */
+  blocked?: ReadonlySet<string>,
 ): TierResolution {
   const available = new Set(facade.list().map(modelKey));
   const tried: string[] = [];
   for (const spec of tier.model) {
     if (spec === "auto") {
-      const m = autoPick(pool, index, cfg.tiers.length, tier.select, needs);
+      const m = autoPick(pool, index, cfg.tiers.length, tier.select, needs, blocked);
       tried.push(m ? spec : `${spec} (no fit)`);
       if (m) return { model: m, via: "auto", tried };
       continue;
@@ -185,6 +187,10 @@ export function resolveTier(
     const m = facade.resolve(spec);
     if (!m || !available.has(modelKey(m))) {
       tried.push(`${spec} (unavailable)`);
+      continue;
+    }
+    if (blocked?.has(modelKey(m))) {
+      tried.push(`${spec} (circuit open)`);
       continue;
     }
     if (!fits(m, needs)) {

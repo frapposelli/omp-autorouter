@@ -24,6 +24,7 @@ import {
   validateConfig,
   writeUserConfig,
 } from "./config.ts";
+import { CircuitBreaker } from "./breaker.ts";
 import { ClassifierError, SystemOneClient } from "./evaluator.ts";
 import type { LearningState } from "./learning.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
@@ -36,8 +37,8 @@ import type { ChipState, ChipTheme, PresetLayout } from "./statusbar.ts";
 import { renderChip, wovenLayout } from "./statusbar.ts";
 import type { Row } from "./report.ts";
 import { BLANK, jsonRows, kv, outcome, plainRows, renderRows, seg } from "./report.ts";
-import type { LogEntry, TierView } from "./reports.ts";
-import { backtestRows, configChangeRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
+import type { ExplainView, LogEntry, TierView } from "./reports.ts";
+import { backtestRows, breakerRows, configChangeRows, dryRunRows, explainRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
 import type { StatusView } from "./statusview.ts";
 import { statusRows } from "./statusview.ts";
 import type { ConfigUiHost, UiChange } from "./configui.ts";
@@ -58,6 +59,8 @@ interface Pending {
   penalized: boolean;
   settled: boolean;
   fallbackApplied: boolean;
+  /** A retry or fallback already counted against this model's circuit. */
+  failed: boolean;
   /** Redacted, bounded prompt kept in memory only for judge scoring. */
   prompt?: string;
 }
@@ -75,6 +78,9 @@ export class Autorouter {
   private readonly gateway: GatewayTransport;
   /** Session-scoped kill switch toggled by /router on|off (config.enabled is the persistent one). */
   sessionEnabled = true;
+  /** Session override of routing.dryRun (/router dryrun on|off); undefined follows the config. */
+  sessionDry: boolean | undefined;
+  readonly breaker = new CircuitBreaker(() => this.cfg.circuitBreaker);
   private readonly recent = new Map<string, number>();
   private readonly warnedOnce = new Set<string>();
   private pending: Pending | undefined;
@@ -122,6 +128,11 @@ export class Autorouter {
       this.learning = emptyLearning();
     }
     this.client.clearCache();
+  }
+
+  /** Dry run: classify and log, never switch. */
+  get dry(): boolean {
+    return this.sessionDry ?? this.cfg.routing.dryRun;
   }
 
   get active(): boolean {
@@ -215,6 +226,8 @@ export class Autorouter {
     // Prompt estimate (~4 chars/token) on top of what the session already holds.
     const contextTokens = Math.ceil(text.length / 4) + (ctx.getContextUsage()?.tokens ?? 0);
     const needs: SwitchNeeds = { contextTokens, images, currentKey: modelKey(ctx.models.current()) || undefined };
+    const blocked = this.breaker.blocked();
+    const dry = this.dry;
 
     const stateChars = this.stateChars();
     let branch: unknown[] = [];
@@ -253,21 +266,33 @@ export class Autorouter {
     let action: "switch" | "keep" = "keep";
     let target: CatalogModel | undefined;
     let via: string | null = null;
+    let tried: string[] | undefined;
+    let thinking: string | undefined;
+    let wouldSwitch: boolean | undefined;
     if (tier) {
-      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs);
+      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs, blocked);
       target = res.model;
       via = res.via;
+      tried = res.tried;
+      if (target) thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
       if (!target) {
         const tried = res.tried.join(", ");
         this.warnOnce(ctx, `unresolved:${tier.name}:${tried}`, `tier "${tier.name}" [${tried}] has no available model that fits this turn; keeping current model`);
         reason = `unresolved:${tried}`;
+      } else if (dry) {
+        // Everything but the switch: what would change, recorded and shown, never applied.
+        wouldSwitch = modelKey(ctx.models.current()) !== modelKey(target) || (thinking !== undefined && thinking !== "default" && this.pi.getThinkingLevel() !== thinking);
       } else {
         try {
           const switched = await this.apply(target, tier, ctx);
           action = switched ? "switch" : "keep";
-          if (!switched && modelKey(ctx.models.current()) !== modelKey(target)) reason = "setModel_refused";
+          if (!switched && modelKey(ctx.models.current()) !== modelKey(target)) {
+            reason = "setModel_refused";
+            this.noteFailure(ctx, modelKey(target), "switch refused");
+          }
         } catch (err) {
           reason = `setModel_failed:${(err as Error)?.message ?? err}`;
+          this.noteFailure(ctx, modelKey(target), `switch failed: ${(err as Error)?.message ?? err}`);
           this.warnOnce(ctx, `setModel:${modelKey(target)}`, `could not switch to ${modelKey(target)}: ${(err as Error)?.message}`);
         }
       }
@@ -294,6 +319,11 @@ export class Autorouter {
       reason,
       targetSpec: via,
       targetModelId: target ? modelKey(target) : null,
+      tried,
+      thinking,
+      dryRun: dry || undefined,
+      wouldSwitch,
+      circuit: blocked.size ? [...blocked] : undefined,
       latencyMs: Date.now() - started,
       contextTokens,
       rubric: RUBRIC_VERSION,
@@ -302,12 +332,12 @@ export class Autorouter {
     this.lastDecision = decision;
     const current = modelKey(ctx.models.current());
     this.pending =
-      selected && tier && target && current === modelKey(target)
-        ? { decisionId: decision.id, tier: selected, modelKey: current, penalized: false, settled: false, fallbackApplied: false, prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined }
+      !dry && selected && tier && target && current === modelKey(target)
+        ? { decisionId: decision.id, tier: selected, modelKey: current, penalized: false, settled: false, fallbackApplied: false, failed: false, prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined }
         : undefined;
     this.updateStatus(ctx, decision, classification?.cached === true);
-    if (this.cfg.routing.notify && ctx.hasUI && action === "switch")
-      ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
+    if (this.cfg.routing.notify && ctx.hasUI && action === "switch") ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
+    else if (this.cfg.routing.notify && ctx.hasUI && wouldSwitch) ctx.ui.notify(`autorouter (dry run): would switch → ${decision.targetModelId} ${decision.thinking ?? ""}`.trim(), "info");
     return decision;
   }
 
@@ -352,7 +382,7 @@ export class Autorouter {
 
   private chipState(d: DecisionRecord | undefined, cached: boolean): ChipState {
     if (!this.active) return { kind: "off" };
-    if (!d) return { kind: "idle", evaluator: "router" };
+    if (!d) return { kind: "idle", evaluator: this.dry ? "router dry run" : "router" };
     const tier = d.selectedTier ?? d.classified;
     if (!tier) return { kind: "unavailable" };
     return {
@@ -363,6 +393,7 @@ export class Autorouter {
       confidence: d.confidence,
       uncertain: d.reason.startsWith("uncertain"),
       cached,
+      dry: d.dryRun === true,
     };
   }
 
@@ -370,6 +401,55 @@ export class Autorouter {
 
   private stateChars(): number {
     return this.cfg.evaluator.omp.stateChars;
+  }
+
+  breakerView(rest: string[]): Row[] {
+    const c = this.cfg.circuitBreaker;
+    let message: Row | undefined;
+    if (rest[0] === "reset") {
+      const n = this.breaker.reset(rest[1]);
+      message = n ? outcome("ok", rest[1] ? `circuit for ${rest[1]} closed` : `${n} circuit${n === 1 ? "" : "s"} closed`) : outcome("warn", rest[1] ? `no failures on record for ${rest[1]}` : "nothing to reset");
+    } else if (rest[0] !== undefined) return [outcome("warn", "usage: /router breaker [reset [provider/model]]")];
+    return breakerRows({ enabled: c.enabled, failureThreshold: c.failureThreshold, cooldownMs: c.cooldownMs, entries: this.breaker.snapshot(), message });
+  }
+
+  /** `/router explain [id]`: one logged decision in full. The id may be any unique part of it (see /router log). */
+  explainView(query?: string): Row[] {
+    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE);
+    const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision");
+    let d: DecisionRecord | undefined;
+    if (!query) d = this.lastDecision ?? decisions.at(-1);
+    else {
+      const hits = decisions.filter((x) => x.id === query || x.id.includes(query));
+      const exact = hits.find((x) => x.id === query);
+      if (!exact && hits.length > 1) return [outcome("warn", `"${query}" matches ${hits.length} decisions; use more of the id (see /router log)`)];
+      d = exact ?? hits[0];
+    }
+    if (!d) return [outcome("warn", query ? `no decision matches "${query}" (see /router log)` : "no routing decision to explain yet")];
+    const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
+    let learned: ExplainView["learned"];
+    if (d.classified && d.confidence !== null) {
+      const sel = select({ choice: d.classified, confidence: d.confidence, probabilities: d.probabilities }, this.cfg, { bias: d.bias, gates: d.gates }, Math.random, false);
+      learned = { choice: sel.adjustedChoice, confidence: sel.adjustedConfidence, gate: sel.gate };
+    }
+    const id = d.id;
+    return explainRows({
+      id,
+      ts: d.ts,
+      trigger: d.trigger,
+      dry: d.dryRun === true,
+      tiers,
+      classification: d.classified && d.confidence !== null ? { judge: d.evaluatorModel, latencyMs: d.latencyMs, choice: d.classified, confidence: d.confidence, probabilities: d.probabilities } : undefined,
+      bias: d.bias,
+      gates: d.gates,
+      learned,
+      policy: { minConfidence: this.cfg.routing.minConfidence, onUncertain: this.cfg.routing.onUncertain, onUnavailable: this.cfg.routing.onUnavailable, defaultTier: this.cfg.routing.defaultTier },
+      reason: d.reason,
+      selectedTier: d.selectedTier,
+      resolution: { tried: d.tried, via: d.targetSpec, target: d.targetModelId, thinking: d.thinking, action: d.action, wouldSwitch: d.wouldSwitch, circuit: d.circuit, contextTokens: d.contextTokens },
+      outcomes: recs.filter((r): r is OutcomeRecord => r.kind === "outcome" && r.id === id).map((o) => ({ source: o.source, reward: o.reward, note: o.note })),
+      excerpt: d.excerpt,
+    });
   }
 
   async judgesView(): Promise<Row[]> {
@@ -420,22 +500,43 @@ export class Autorouter {
     }
   }
 
-  onRetry(): void {
+  /** A model the router chose failed: count it against its circuit. Notifies once when the circuit opens. */
+  private noteFailure(ctx: ExtensionContext | undefined, key: string, why: string): void {
+    if (!this.breaker.failure(key, why)) return;
+    this.warnOnce(ctx, `circuit:${key}:${Date.now()}`, `circuit open for ${key} (${why}); routing avoids it for ${Math.round(this.cfg.circuitBreaker.cooldownMs / 1000)}s`);
+  }
+
+  /**
+   * Provider auto-retry. Blamed on the model only while the session is still on the one the router
+   * picked: after a manual /model switch the failure is not the router's.
+   */
+  onRetry(currentKey?: string, ctx?: ExtensionContext): void {
     const p = this.pending;
+    if (p && !p.failed && !p.settled && currentKey === p.modelKey) {
+      p.failed = true;
+      this.noteFailure(ctx, p.modelKey, "provider retry");
+    }
     if (!p || p.settled || p.penalized) return;
     p.penalized = true;
     if (this.cfg.learning.retryNegativeWeight > 0)
       this.reward(p.decisionId, p.tier, -this.cfg.learning.retryNegativeWeight, "auto_retry");
   }
 
-  onFallback(): void {
-    if (this.pending) this.pending.fallbackApplied = true;
+  onFallback(ctx?: ExtensionContext): void {
+    const p = this.pending;
+    if (!p) return;
+    p.fallbackApplied = true;
+    if (!p.failed && !p.settled) {
+      p.failed = true;
+      this.noteFailure(ctx, p.modelKey, "provider fallback");
+    }
   }
 
   onAgentEnd(messages?: readonly unknown[]): void {
     const p = this.pending;
     if (!p || p.settled) return;
     p.settled = true;
+    if (!p.failed && !p.penalized) this.breaker.success(p.modelKey);
     if (!p.penalized && this.cfg.learning.autoPositiveWeight > 0)
       this.reward(p.decisionId, p.tier, this.cfg.learning.autoPositiveWeight, "turn_ok");
     if (this.cfg.learning.judgeScoring && this.active && p.prompt) {
@@ -469,6 +570,7 @@ export class Autorouter {
   feedback(good: boolean, note?: string): Row[] {
     const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision").pop();
     if (!d) return [outcome("warn", "no routing decision to rate yet")];
+    if (d.dryRun) return [outcome("warn", `last decision (${d.id}) was a dry run: nothing was routed, so there is nothing to rate`)];
     const tier = d.selectedTier ?? d.classified;
     if (!tier) return [outcome("warn", `last decision (${d.id}) had no tier; nothing to learn`)];
     this.reward(d.id, tier, good ? 1 : -1, "explicit", note);
@@ -491,9 +593,10 @@ export class Autorouter {
 
   tierViews(ctx: ExtensionContext): TierView[] {
     const pool = buildPool(ctx.models.list(), this.cfg.models);
+    const blocked = this.breaker.blocked();
     return this.learnTiers().map((v, i) => {
       const t = this.cfg.tiers[i];
-      const m = resolveTier(t, i, this.cfg, ctx.models, pool).model;
+      const m = resolveTier(t, i, this.cfg, ctx.models, pool, undefined, blocked).model;
       return { ...v, model: m ? modelKey(m) : undefined, thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking, price: m ? price(m) : undefined };
     });
   }
@@ -502,7 +605,7 @@ export class Autorouter {
 
   subagentModel(event: { agent?: { name?: string }; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
     const rs = this.cfg.routing.routeSubagents;
-    if (!this.active || !rs.enabled) return undefined;
+    if (!this.active || !rs.enabled || this.dry) return undefined;
     const name = event.agent?.name;
     const role = event.modelRole;
     const raw = (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ?? (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
@@ -511,7 +614,7 @@ export class Autorouter {
     if (tier) {
       // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
       if (!ctx) return undefined;
-      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models);
+      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, undefined, this.breaker.blocked());
       if (!res.model) {
         this.warnOnce(ctx, `sub:${tier.name}`, `subagent tier "${tier.name}" matched no available model; leaving spawn unchanged`);
         return undefined;
@@ -715,6 +818,15 @@ export class Autorouter {
       }
       case "judges":
         return this.judgesView();
+      case "dryrun": {
+        if (rest[0] === "on" || rest[0] === "off") this.sessionDry = rest[0] === "on";
+        else if (rest[0] !== undefined) return [outcome("warn", "usage: /router dryrun [on|off]")];
+        return dryRunRows({ dry: this.dry, fromConfig: this.sessionDry === undefined });
+      }
+      case "breaker":
+        return this.breakerView(rest);
+      case "explain":
+        return this.explainView(rest[0]);
       case "on":
       case "off": {
         this.sessionEnabled = sub === "on";
@@ -764,7 +876,9 @@ export class Autorouter {
         onUncertain: this.cfg.routing.onUncertain,
         onUnavailable: this.cfg.routing.onUnavailable,
         defaultTier: this.cfg.routing.defaultTier,
+        dryRun: this.dry,
       },
+      breaker: this.breaker.snapshot(),
       learning: { enabled: this.cfg.learning.enabled, minSamples: this.cfg.learning.minSamples, judgeScoring: this.cfg.learning.judgeScoring },
       last: d && {
         tier: d.selectedTier,
@@ -774,6 +888,8 @@ export class Autorouter {
         target: d.targetModelId,
         reason: d.reason,
         latencyMs: d.latencyMs,
+        dry: d.dryRun,
+        wouldSwitch: d.wouldSwitch,
       },
       paths: { config: configPath(), state: this.store.dir },
       warnings: this.warnings,
@@ -845,6 +961,8 @@ export class Autorouter {
       reason: d.reason,
       latencyMs: d.latencyMs,
       reward: outcomes.get(d.id),
+      dry: d.dryRun,
+      wouldSwitch: d.wouldSwitch,
     }));
     return logRows(entries, this.cfg.tiers.length, this.store.file(DECISIONS_FILE));
   }
@@ -1082,12 +1200,12 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   pi.on("auto_retry_start", (_event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
     try {
-      get().onRetry();
+      get().onRetry(modelKey(ctx.models.current()), ctx);
     } catch {}
   });
   pi.on("retry_fallback_applied", (_event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
-    get().onFallback();
+    get().onFallback(ctx);
   });
   pi.on("agent_end", (event, ctx) => {
     if (ctx.agent?.kind !== "main") return;

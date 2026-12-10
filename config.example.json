@@ -61,6 +61,7 @@
     "judgeAnswerChars": 3000,
     "exploreRate": 0
   },
+  "circuitBreaker": { "enabled": true, "failureThreshold": 3, "cooldownMs": 120000 },
   "logging": { "decisions": true, "promptExcerpts": false, "excerptChars": 400 },
   "backtest": { "maxLive": 200, "concurrency": 2 }
 }

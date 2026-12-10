@@ -23,6 +23,8 @@ export type ChipState =
       /** Below the gate: routing fell back (keep/default/escalate). */
       uncertain: boolean;
       cached: boolean;
+      /** Dry run: the tier is what the router would pick; nothing was switched. */
+      dry?: boolean;
     };
 
 const METER_CELLS = 4;
@@ -67,7 +69,8 @@ export function renderChip(state: ChipState, theme: ChipTheme): string {
       const label = theme.fg(token, `${state.tier}${state.uncertain ? "?" : ""}`);
       const conf = state.confidence === null ? "" : ` ${meter(state.confidence, token, theme)}`;
       const cached = state.cached ? theme.fg("dim", ` ${g.cached}`) : "";
-      return `${theme.fg(token, g.icon)} ${label}${conf}${cached}`;
+      const dry = state.dry ? theme.fg("dim", " dry") : "";
+      return `${theme.fg(token, g.icon)} ${label}${conf}${cached}${dry}`;
     }
   }
 }

@@ -9,7 +9,8 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { corpusBacktest, offlineBacktest } from "../backtest.ts";
 import type { AutorouterConfig } from "../config.ts";
-import { DEFAULT_CONFIG, deepMerge, loadConfig, setPath, validateConfig } from "../config.ts";
+import { DEFAULT_CONFIG, deepMerge, loadConfig, setPath, suggestKey, unknownKeyWarnings, validateConfig } from "../config.ts";
+import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
 import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
@@ -509,7 +510,8 @@ test("status view: sections, tier colors, learning highlights, truncation, plain
       { name: "standard", rank: 1, candidates: ["auto"], model: "anthropic/claude-sonnet-5-5", thinking: "low", price: 12, bias: -0.3, gate: 0.1, n: 9, positive: 5, negative: 4 },
       { name: "complex", rank: 2, candidates: ["@x", "auto"], thinking: "high", bias: 0, gate: 0, n: 0, positive: 0, negative: 0 },
     ],
-    routing: { minConfidence: 0.5, onUncertain: "default", onUnavailable: "keep", defaultTier: "standard" },
+    routing: { minConfidence: 0.5, onUncertain: "default", onUnavailable: "keep", defaultTier: "standard", dryRun: false },
+    breaker: [],
     learning: { enabled: true, minSamples: 5, judgeScoring: false },
     last: { tier: "simple", classified: "simple", confidence: 0.98, action: "switch", target: "local/qwen4-35b-a3b", reason: "classified", latencyMs: 543 },
     paths: { config: "/c.json", state: "/s" },
@@ -1035,6 +1037,201 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   assert.match(screen()[0], /Router models/, "back on the section list: the new tier's page no longer exists");
   assert.ok(screen().every((r) => [...r].length <= 100));
   router.endHistory();
+});
+
+test("unknown settings warn with a did-you-mean hint; the defaults and the example config are clean", () => {
+  assert.deepEqual(unknownKeyWarnings(DEFAULT_CONFIG), []);
+  assert.deepEqual(unknownKeyWarnings(JSON.parse(fs.readFileSync(new URL("../config.example.json", import.meta.url), "utf8"))), []);
+  const w = unknownKeyWarnings({
+    enabeld: true,
+    routing: { minConfidance: 0.6, routeSubagents: { byRole: { anything: "goes" }, byAgentName: { x: "y" }, enabld: true } },
+    evaluator: { omp: { timeoutMS: 100 }, backend: "old" },
+    tiers: [{ name: "a", model: "auto", critera: "x", select: { prefr: "best" } }],
+    zzzzzzzz: 1,
+  });
+  assert.deepEqual(w, [
+    'enabeld: unknown setting, ignored (did you mean "enabled"?)',
+    'routing.minConfidance: unknown setting, ignored (did you mean "minConfidence"?)',
+    'routing.routeSubagents.enabld: unknown setting, ignored (did you mean "enabled"?)',
+    'evaluator.omp.timeoutMS: unknown setting, ignored (did you mean "timeoutMs"?)',
+    "evaluator.backend: unknown setting, ignored",
+    'tiers[0].critera: unknown setting, ignored (did you mean "criteria"?)',
+    'tiers[0].select.prefr: unknown setting, ignored (did you mean "prefer"?)',
+    "zzzzzzzz: unknown setting, ignored",
+  ]);
+  assert.equal(suggestKey("confidenceTreshold", ["minConfidence", "confidenceThreshold"]), "confidenceThreshold");
+  assert.equal(suggestKey("completelyDifferent", ["enabled", "routing"]), undefined);
+  // through the loader, and through validateConfig for the editor's per-section filter
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { minConfidance: 0.9 } }));
+  const loaded = loadConfig(process.env.OMP_AUTOROUTER_CONFIG!);
+  assert.ok(loaded.warnings.some((x) => x.startsWith("routing.minConfidance: unknown setting")));
+  assert.equal(loaded.config.routing.minConfidence, 0.5, "the typo did not change the setting");
+  assert.deepEqual(validateConfig(DEFAULT_CONFIG).warnings, []);
+});
+test("circuit breaker: opens after N failures in a row, half-opens after the cooldown, trial decides", () => {
+  let now = 1_000;
+  const cfg = { enabled: true, failureThreshold: 2, cooldownMs: 10_000 };
+  const b = new CircuitBreaker(() => cfg, () => now);
+  assert.equal(b.failure("a/x", "provider retry"), false);
+  assert.equal(b.state("a/x"), "closed");
+  assert.equal(b.failure("a/x", "provider retry"), true, "the failure that opens it says so");
+  assert.equal(b.failure("a/x", "again"), false, "already open");
+  assert.deepEqual([...b.blocked()], ["a/x"]);
+  now += 9_999;
+  assert.equal(b.state("a/x"), "open");
+  assert.equal(b.snapshot()[0].retryInMs, 1);
+  now += 1;
+  assert.equal(b.state("a/x"), "half-open");
+  assert.deepEqual([...b.blocked()], [], "half-open allows the trial");
+  assert.equal(b.failure("a/x", "trial failed"), true, "a failed trial reopens with a fresh cooldown");
+  assert.equal(b.state("a/x"), "open");
+  now += 10_000;
+  b.success("a/x");
+  assert.equal(b.state("a/x"), "closed");
+  assert.deepEqual(b.snapshot(), []);
+  // a success in between resets the streak; other models are independent; disabled never opens
+  b.failure("a/y", "f");
+  b.success("a/y");
+  assert.equal(b.failure("a/y", "f"), false);
+  b.failure("b/z", "f");
+  b.failure("b/z", "f");
+  assert.deepEqual(b.snapshot().map((s) => [s.key, s.state]), [["b/z", "open"], ["a/y", "closed"]]);
+  assert.equal(b.reset("b/z"), 1);
+  assert.equal(b.reset(), 1);
+  const off = new CircuitBreaker(() => ({ ...cfg, enabled: false }), () => now);
+  off.failure("a/x", "f");
+  off.failure("a/x", "f");
+  assert.equal(off.blocked().size, 0);
+});
+test("circuit breaker: blocked models are skipped; auto takes the nearest model without shifting other tiers", () => {
+  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
+  const base = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
+  const blocked = new Set([base[1]]);
+  const after = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade(), undefined, undefined, blocked).model));
+  assert.equal(after[0], base[0]);
+  assert.equal(after[2], base[2], "other tiers keep their models");
+  assert.notEqual(after[1], base[1]);
+  assert.ok(after[1], "the tier still resolves, to the nearest pool model");
+  const pinned = { ...cfg.tiers[1], model: ["cloud/mid-2", "local/qwen"] };
+  const r = resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2"]));
+  assert.equal(key(r.model), "local/qwen");
+  assert.deepEqual(r.tried, ["cloud/mid-2 (circuit open)", "local/qwen"]);
+  assert.equal(resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2", "local/qwen"])).model, undefined);
+});
+test("circuit breaker: retries on the router's model open the circuit; routing then avoids it; manual switches are not blamed", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 2, cooldownMs: 60_000 } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  const d1 = await router.route("rename the variable foo to bar in utils", m.ctx, "input");
+  assert.equal(d1?.targetModelId, "local/qwen");
+  assert.deepEqual(d1?.tried, ["auto"]);
+  router.onRetry("someone/else", m.ctx); // the session is no longer on the router's pick: not its failure
+  assert.equal(router.breaker.state("local/qwen"), "closed");
+  router.onRetry("local/qwen", m.ctx);
+  assert.equal(router.breaker.snapshot()[0].failures, 1);
+  router.onRetry("local/qwen", m.ctx);
+  assert.equal(router.breaker.snapshot()[0].failures, 1, "one failure per routed turn");
+  await router.route("rename the variable bar to baz in helpers", m.ctx, "input");
+  router.onFallback(m.ctx);
+  assert.equal(router.breaker.state("local/qwen"), "open", "second failing turn opens the circuit");
+  assert.ok(m.host.notifications.some((n) => /circuit open for local\/qwen \(provider fallback\)/.test(n)), m.host.notifications.join("|"));
+  const d3 = await router.route("rename the variable baz to qux in config", m.ctx, "input");
+  assert.notEqual(d3?.targetModelId, "local/qwen");
+  assert.ok(d3?.targetModelId, "still routed, to the nearest model");
+  assert.deepEqual(d3?.circuit, ["local/qwen"]);
+  assert.match(d3?.tried?.[0] ?? "", /auto/);
+  // a clean turn on another model leaves its circuit closed; reset closes the open one
+  router.onAgentEnd();
+  assert.equal(router.breaker.state(d3?.targetModelId ?? ""), "closed");
+  assert.match(plainRows(router.breakerView([])), /✗ local\/qwen\s+open, trial in/);
+  assert.match(plainRows(router.breakerView(["reset"])), /1 circuit closed/);
+  assert.equal(router.breaker.blocked().size, 0);
+  assert.match(plainRows(router.breakerView(["reset", "nope/model"])), /no failures on record/);
+});
+test("circuit breaker: a refused switch counts as a failure; a clean turn clears the streak", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 3 } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  const pi = m.pi as unknown as { setModel: (x: CatalogModel) => Promise<boolean> };
+  const real = pi.setModel;
+  pi.setModel = async () => false;
+  const d = await router.route("fix the typo in the readme heading", m.ctx, "input");
+  assert.equal(d?.reason, "setModel_refused");
+  assert.equal(router.breaker.snapshot()[0]?.lastFailure, "switch refused");
+  pi.setModel = real;
+  await router.route("fix the other typo in the readme body", m.ctx, "input");
+  router.onAgentEnd();
+  assert.deepEqual(router.breaker.snapshot(), [], "success closes the circuit and forgets the failures");
+});
+test("dry run: classifies and logs, never switches, learns nothing; the session toggle overrides the config", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { dryRun: true, notify: true } }));
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  const d = await router.route("why does the scheduler deadlock under load, dry?", m.ctx, "input");
+  assert.equal(m.host.setModelCalls.length, 0);
+  assert.equal(key(m.host.current), "p/start");
+  assert.equal(m.host.thinking, "medium");
+  assert.deepEqual([d?.dryRun, d?.wouldSwitch, d?.action, d?.selectedTier, d?.targetModelId, d?.thinking], [true, true, "keep", "complex", "cloud/top", "high"]);
+  assert.match(m.host.status, /complex.* dry/);
+  assert.ok(m.host.notifications.some((n) => /dry run.*would switch → cloud\/top high/.test(n)), m.host.notifications.join("|"));
+  router.onAgentEnd();
+  assert.deepEqual(router.learning.tiers, {}, "no turn_ok outcome for a turn that was not routed");
+  assert.match(plainRows(router.feedback(true)), /was a dry run/);
+  assert.match(renderStatusPlain(router.statusView(m.ctx)), /dry run/);
+  assert.match(plainRows(router.logView(1)), /⊘ would → cloud\/top/);
+  const toggled = plainRows((await router.command("dryrun off", m.ctx)) as never);
+  assert.match(toggled, /dry run off/);
+  const live = await router.route("why does the scheduler deadlock under load, live?", m.ctx, "input");
+  assert.equal(live?.action, "switch");
+  assert.equal(key(m.host.current), "cloud/top");
+  assert.equal(live?.dryRun, undefined);
+  assert.match(plainRows((await router.command("dryrun on", m.ctx)) as never), /dry run on/);
+  assert.match(plainRows((await router.command("dryrun maybe", m.ctx)) as never), /usage/);
+  // nothing would change when the session is already on the target
+  const same = await router.route("why does the scheduler deadlock under load, again?", m.ctx, "input");
+  assert.deepEqual([same?.dryRun, same?.wouldSwitch], [true, false]);
+});
+test("/router explain: one decision in full, in the style of the other reports", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
+  let choice = "complex";
+  const m = mockHost(() => choice);
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  const d = await router.route("explain this decision for me please", m.ctx, "input:interactive");
+  router.feedback(false, "too slow");
+  const text = plainRows((await router.command("explain", m.ctx)) as never);
+  for (const section of ["Classification", "Learning", "Policy", "Resolution", "Outcome"]) assert.match(text, new RegExp(`── ${section} `));
+  assert.ok(text.includes(`◈ decision  ${d?.id}`));
+  assert.match(text, /judge\s+jev\s+·\s+\d+ms/);
+  assert.match(text, /◈ complex\s+█+░*\s+0\.900\s+◀ judge/);
+  assert.match(text, /because\s+confident enough: routed to complex/);
+  assert.match(text, /✓ auto\s+picked/);
+  assert.match(text, /result\s+→ switched to cloud\/top\s+·\s+thinking high/);
+  assert.match(text, /−1\.00\s+explicit\s+too slow/);
+  // by (partial) id, as shown by /router log; unknown and ambiguous ids say so
+  const part = (d?.id ?? "").slice(-6);
+  assert.match(plainRows((await router.command(`explain ${part}`, m.ctx)) as never), new RegExp(`decision  ${d?.id}`));
+  assert.match(plainRows((await router.command("explain zzzz-nope", m.ctx)) as never), /no decision matches/);
+  assert.match(plainRows((await router.command("explain -", m.ctx)) as never), /matches \d+ decisions/);
+  assert.match(plainRows(router.logView(5)), new RegExp(`${d?.id}`));
+  // below the gate, unresolved and dry decisions explain themselves
+  choice = "simple";
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { minConfidence: 0.95, dryRun: true } }));
+  router.reload();
+  await router.route("explain the uncertain dry one please", m.ctx, "input");
+  const dry = plainRows((await router.command("explain", m.ctx)) as never);
+  assert.match(dry, /dry run/);
+  assert.match(dry, /because\s+below the gate \(confidence 0\.90, needs ≥ 0\.95\): used the default tier standard/);
+  assert.match(dry, /⊘ would switch to/);
+  assert.match(dry, /nothing was routed, so there is no outcome/);
+  // widths
+  const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
+  const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
+  for (const w of [24, 60]) for (const r of renderRows(router.explainView(), tag, w)) assert.ok([...strip(r)].length <= w, `explain row too wide at ${w}`);
+  assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning>  ·  dry run<\/>/);
 });
 
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {

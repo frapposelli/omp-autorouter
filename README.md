@@ -12,6 +12,10 @@ The classifier contract matches [claude-autorouter](https://github.com/frapposel
 - [Classifier from omp's judge models](#classifier-from-omps-judge-models)
 - [Model selection (any provider)](#model-selection-any-provider)
 - [Routing flow](#routing-flow)
+  - [Dry run](#dry-run)
+  - [Circuit breaker](#circuit-breaker)
+  - [Config validation](#config-validation)
+  - [/router explain](#router-explain)
   - [/router status](#router-status)
   - [Status line chip](#status-line-chip)
 - [Learning](#learning)
@@ -149,6 +153,22 @@ Per tier you can edit the criteria text the judge reads (`⏎` on Criteria opens
 - Per-session state resets when the session changes (`/new`, resume, switch).
 - Every decision is appended to `decisions.jsonl` and recorded as an `omp-autorouter.decision` session entry.
 
+### Dry run
+
+Set `routing.dryRun: true` (or run `/router dryrun on` for the current session) to see what the router would do without letting it act. Every prompt is still classified and logged, the chip shows the tier with a dim `dry`, and `/router status`, `/router log` and `/router explain` mark the decision as `⊘ would switch to …`. Models and thinking are never changed, so nothing is learned from those turns and `/router good|bad` has nothing to rate. With `routing.notify` on you get a "would switch" notification instead of a switch. Subagent mappings are not applied either. Turn it off with `/router dryrun off`; the `/router models` editor has a Dry run toggle under Policy.
+
+### Circuit breaker
+
+A model that keeps failing right after the router switched to it is taken out of rotation. The router counts a failure when omp retries or falls back while the session is still on the model the router picked (after a manual `/model` switch the failure is not blamed on it) and when a model switch is refused. `circuitBreaker.failureThreshold` failures in a row (default 3) open the circuit for `circuitBreaker.cooldownMs` (default 2 minutes). While a circuit is open, a tier skips that model: it uses its next candidate, or for `auto` the nearest model in the pool, without moving the other tiers. After the cooldown the circuit is half-open and the next switch to the model is a trial: a clean turn closes the circuit, a failure reopens it. A notification tells you when a circuit opens. `/router breaker` shows the state of every model with failures on record, `/router breaker reset [provider/model]` closes circuits early, and `circuitBreaker.enabled: false` turns the feature off. The state is in memory and starts fresh with each omp process.
+
+### Config validation
+
+A setting the router does not know (usually a typo such as `routing.minConfidance`) is reported as a config warning, with a "did you mean" suggestion, instead of silently keeping its default. Warnings show in `/router status`, after `/router reload` and after `/router config set`. List items (`tiers`) are checked against the tier shape; the subagent mapping tables accept any key.
+
+### `/router explain`
+
+`/router explain [id]` shows one decision in full: the judge and its probability bars, the learned bias and gates that applied, the policy outcome in words, the tier's candidate models with the reason each was accepted or rejected (including `circuit open`), the result, and the rewards the decision received. With no argument it explains the last decision; otherwise pass any unique part of an id from `/router log`.
+
 ### `/router status`
 
 A sectioned report drawn with your theme's colors: evaluator, session model, one row per tier (resolved model, thinking, price, learned bias and gate, with raised gates and negative outcomes highlighted), policy, last decision with a confidence meter, file paths and config warnings. Tier colors match the status-line chip. Outside the TUI, or if the renderer is unavailable, the same report is shown as plain text.
@@ -235,7 +255,10 @@ Reports are written to the state dir as markdown.
 /router reload               re-read config + learning state
 /router config show [path] | set <path> <json|value> | unset <path>
 /router test <prompt>        classify without switching
-/router log [n]              recent decisions with rewards
+/router log [n]              recent decisions with rewards and ids
+/router explain [id]         why one decision went the way it did (default: the last)
+/router dryrun [on|off]      classify and log without ever switching models
+/router breaker [reset [provider/model]]   models taken out of rotation after repeated failures
 /router good|bad [note]      rate the last routing decision
 /router learn [show|reset|rebuild]
 /router backtest [--live] [--corpus] [--limit N]

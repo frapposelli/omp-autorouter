@@ -71,6 +71,11 @@ export interface AutorouterConfig {
     dedupeMs: number;
     routeWhileStreaming: boolean;
     notify: boolean;
+    /**
+     * Classify and log every decision (and show what would happen) but never switch models or
+     * thinking. Learning ignores dry-run turns: nothing was routed.
+     */
+    dryRun: boolean;
     /** Regex sources; prompts matching any are never routed. */
     skipPatterns: string[];
     /** Minimum prompt length (chars) worth classifying; shorter prompts keep the current model. */
@@ -105,6 +110,13 @@ export interface AutorouterConfig {
     judgeAnswerChars: number;
     exploreRate: number;
   };
+  /**
+   * Per-model circuit breaker: a model that fails `failureThreshold` times in a row (provider retry
+   * or fallback while the session is on the model the router picked, or a refused switch) is skipped
+   * for `cooldownMs`; tiers then use their next candidate or the nearest model in the pool.
+   * After the cooldown one trial switch is allowed: success closes the circuit, failure reopens it.
+   */
+  circuitBreaker: { enabled: boolean; failureThreshold: number; cooldownMs: number };
   logging: { decisions: boolean; promptExcerpts: boolean; excerptChars: number };
   backtest: { maxLive: number; concurrency: number };
 }
@@ -158,6 +170,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     dedupeMs: 10_000,
     routeWhileStreaming: false,
     notify: false,
+    dryRun: false,
     skipPatterns: [],
     minPromptChars: 1,
     routeSubagents: { enabled: false, byRole: {}, byAgentName: {} },
@@ -177,6 +190,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     judgeAnswerChars: 3000,
     exploreRate: 0,
   },
+  circuitBreaker: { enabled: true, failureThreshold: 3, cooldownMs: 120_000 },
   logging: { decisions: true, promptExcerpts: false, excerptChars: 400 },
   backtest: { maxLive: 200, concurrency: 2 },
 };
@@ -263,7 +277,7 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
 
 /** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
 export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: string[] } {
-  const w: string[] = [];
+  const w: string[] = unknownKeyWarnings(raw);
   const d = DEFAULT_CONFIG;
   const c = structuredClone(raw);
 
@@ -351,6 +365,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   r.minPromptChars = Math.floor(clampNum(w, "routing.minPromptChars", r.minPromptChars, 0, 100_000, 1));
   r.routeWhileStreaming = r.routeWhileStreaming === true;
   r.notify = r.notify === true;
+  r.dryRun = r.dryRun === true;
   r.skipPatterns = (Array.isArray(r.skipPatterns) ? r.skipPatterns : []).filter((p, i) => {
     try {
       new RegExp(String(p));
@@ -379,6 +394,11 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, 0, 1, 0.5);
   l.judgeAnswerChars = Math.floor(clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, 200, 20_000, 3000));
   l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, 0, 0.5, 0);
+
+  const cb = c.circuitBreaker;
+  cb.enabled = cb.enabled !== false;
+  cb.failureThreshold = Math.floor(clampNum(w, "circuitBreaker.failureThreshold", cb.failureThreshold, 1, 100, 3));
+  cb.cooldownMs = clampNum(w, "circuitBreaker.cooldownMs", cb.cooldownMs, 1000, 86_400_000, 120_000);
 
   c.logging.decisions = c.logging.decisions !== false;
   c.logging.promptExcerpts = c.logging.promptExcerpts === true;
@@ -491,4 +511,60 @@ export function tierNameError(name: string, names: readonly string[], selfIndex?
   if (!TIER_NAME.test(name)) return "start with a letter; then letters, digits, - or _ (max 24)";
   const clash = names.findIndex((n, i) => i !== selfIndex && n.toLowerCase() === name.toLowerCase());
   return clash >= 0 ? `"${names[clash]}" already exists` : undefined;
+}
+
+/** Levenshtein distance, for "did you mean" suggestions. */
+function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+}
+
+/** The known key closest to `key` (case-insensitive), when it is plausibly a typo of it. */
+export function suggestKey(key: string, known: readonly string[]): string | undefined {
+  const k = key.toLowerCase();
+  let best: string | undefined;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const cand of known) {
+    const d = editDistance(k, cand.toLowerCase());
+    if (d < bestDist) {
+      best = cand;
+      bestDist = d;
+    }
+  }
+  return best !== undefined && bestDist <= Math.max(2, Math.floor(best.length / 3)) ? best : undefined;
+}
+
+/**
+ * Warn about settings that are not part of the config (usually typos, which would otherwise silently
+ * keep their default), with a "did you mean" hint. `schema` is the defaults; an empty default object
+ * (`routeSubagents.byRole`) is a free-form map; list items follow the shape of the default's first item.
+ */
+export function unknownKeyWarnings(raw: unknown, schema: unknown = DEFAULT_CONFIG, where = ""): string[] {
+  if (Array.isArray(raw) && Array.isArray(schema)) {
+    const shape: unknown = schema[0];
+    return isRecord(shape) ? raw.flatMap((item, i) => unknownKeyWarnings(item, shape, `${where}[${i}]`)) : [];
+  }
+  if (!isRecord(raw) || !isRecord(schema)) return [];
+  const known = Object.keys(schema);
+  if (!known.length) return [];
+  const out: string[] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    const at = where ? `${where}.${key}` : key;
+    if (!Object.hasOwn(schema, key)) {
+      const hint = suggestKey(key, known);
+      out.push(`${at}: unknown setting, ignored${hint ? ` (did you mean "${hint}"?)` : ""}`);
+    } else {
+      out.push(...unknownKeyWarnings(value, schema[key], at));
+    }
+  }
+  return out;
 }
