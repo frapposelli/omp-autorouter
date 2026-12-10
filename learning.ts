@@ -56,17 +56,27 @@ function stats(s: LearningState, tier: string): TierStats {
 }
 
 /**
- * Outcome sources that only accumulate statistics. A clean turn says nothing about whether a
- * different tier would have done better, and it arrives on every turn of the most-used tier:
- * letting it move bias would ratchet routing toward whatever is routed most often.
+ * Outcome sources that only accumulate statistics. A provider retry says the provider hiccuped, not
+ * that the tier was wrong (the circuit breaker deals with a failing model); as a penalty it would
+ * arrive on a fixed share of the busiest tier's turns and push that tier's bias and gate one way.
  */
-export const STATS_ONLY_SOURCES: Record<string, true> = { turn_ok: true };
+export const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
+
+/**
+ * A clean turn. It never moves bias: it says nothing about whether another tier would have done
+ * better, and it arrives on every turn of the most-used tier, so it would ratchet routing toward
+ * whatever is routed most. It does let a raised gate decay, which is the counterweight to the
+ * penalties (overrides, `/router bad`) that raise gates: without it a gate could only ever go up
+ * unless the user remembered to run `/router good`.
+ */
+export const CLEAN_TURN_SOURCE = "turn_ok";
 
 /**
  * Apply one reward (−1…+1) to the tier a decision routed to.
- * - Statistics always accumulate.
- * - Rewards from quality signals (not STATS_ONLY_SOURCES), once the tier has `minSamples` outcomes,
- *   move bias by lr·reward and raise the gate on negatives (gateLr·|r|) / lower it on positives (gateLr·r/2).
+ * - Statistics always accumulate; a reward that is not a finite number is ignored outright.
+ * - Once the tier has `minSamples` outcomes: quality signals move bias by lr·reward and raise the gate
+ *   on negatives (gateLr·|r|) / lower it on positives (gateLr·r/2); a clean turn only lowers the gate
+ *   (gateLr·r/2); STATS_ONLY_SOURCES move nothing.
  * - Biases are re-centered (mean 0 across configured tiers) so global drift cannot change argmax.
  */
 export function applyReward(
@@ -78,7 +88,7 @@ export function applyReward(
   ts = Date.now(),
 ): void {
   const names = cfg.tiers.map((t) => t.name);
-  if (!names.includes(tier)) return;
+  if (!names.includes(tier) || !Number.isFinite(reward)) return;
   const r = Math.max(-1, Math.min(1, reward));
   const t = stats(s, tier);
   t.n++;
@@ -89,6 +99,10 @@ export function applyReward(
   if (Object.hasOwn(STATS_ONLY_SOURCES, source) || t.n < cfg.learning.minSamples) return;
 
   const L = cfg.learning;
+  if (source === CLEAN_TURN_SOURCE) {
+    if (r > 0) t.gate = clamp(t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
+    return;
+  }
   if (source.startsWith("judge_")) {
     applyVerdict(s, cfg, tier, source.slice(6), Math.abs(r));
     return;
@@ -106,7 +120,7 @@ export function applyReward(
  * - insufficient: routed tier down, the tier above up (it should have gone higher).
  * - overkill: routed tier down, the tier below up.
  * - ok: lowers the routed tier's gate only. No bias, so a busy tier cannot ratchet from clean turns.
- * Verdicts never raise a gate (only explicit/override/retry negatives do), so judge noise cannot
+ * Verdicts never raise a gate (only explicit and override negatives do), so judge noise cannot
  * push gates toward maxGate.
  */
 function applyVerdict(s: LearningState, cfg: AutorouterConfig, tier: string, verdict: string, weight: number): void {

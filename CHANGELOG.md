@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
 - Redaction missed common secret shapes: `DB_PASSWORD=…`, `"apiKey": "…"`, quoted values with spaces, `token=…`,
   passwords in URLs, JWTs, `Authorization: Basic`, key blocks without an END line, and GitHub fine-grained, GitLab,
   Stripe, Hugging Face, npm and PyPI tokens. Private-key scanning is now linear.
+- Several omp processes sharing the state directory erased each other's learning: each wrote its own in-memory copy
+  of `learning.json`. Updates are now applied to the file as it is on disk, under a lock.
+- Learning drifted one way: provider retries lowered a tier's bias and raised its gate, and nothing automatic brought
+  a gate back down, so a busy tier could end up starved. Retries are now recorded in stats only, and clean turns let a
+  raised gate decay (they still never move bias). Run `/router learn rebuild` once to drop drift from older versions.
+- A reward that is not a finite number (a damaged log line) turned every bias into NaN on `/router learn rebuild`.
+- Undo in the editor rolled back everything learned since the change; it now restores only the stats that a tier
+  rename or delete moved. Renaming a tier to its own name no longer deletes its stats.
 - Exceptions in the `retry_fallback_applied` and `session_shutdown` handlers, and in `/router` output, are contained.
 
 ## [0.2.0] - 2026-12-10

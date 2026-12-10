@@ -4,6 +4,33 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+const LOCK_WAIT_MS = 400;
+const STALE_LOCK_MS = 5000;
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+/** Create `lock` exclusively, waiting briefly for another holder. False when it could not be had in time. */
+function acquireLock(lock: string): boolean {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(lock, "wx", 0o600));
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+    }
+    try {
+      if (Date.now() - fs.statSync(lock).mtimeMs > STALE_LOCK_MS) {
+        fs.unlinkSync(lock);
+        continue;
+      }
+    } catch {
+      continue; // released between the two calls
+    }
+    if (Date.now() >= deadline) return false;
+    Atomics.wait(pause, 0, 0, 4);
+  }
+}
+
 export class Store {
   constructor(readonly dir: string) {}
 
@@ -60,6 +87,32 @@ export class Store {
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(tmp, file);
+  }
+
+  /**
+   * Read-modify-write of a JSON document under a lock file, so two omp processes sharing the state
+   * directory cannot overwrite each other's update with a stale in-memory copy. `fn` gets the document
+   * as it is on disk now. The lock is advisory and short-lived: one older than STALE_LOCK_MS (its
+   * holder died) is taken over, and after LOCK_WAIT_MS the update goes ahead unlocked rather than
+   * stall the session.
+   */
+  update<T>(name: string, fn: (current: unknown) => T): T {
+    this.ensureDir();
+    const lock = `${this.file(name)}.lock`;
+    const held = acquireLock(lock);
+    try {
+      const next = fn(this.readJson(name));
+      this.writeJson(name, next);
+      return next;
+    } finally {
+      if (held) {
+        try {
+          fs.unlinkSync(lock);
+        } catch {
+          // Already gone (taken over as stale): nothing to release.
+        }
+      }
+    }
   }
 
   writeText(name: string, text: string): string {

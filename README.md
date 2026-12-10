@@ -207,8 +207,12 @@ Quality signals update them, but only after `minSamples` outcomes for that tier.
 |---|---|
 | `/router good` / `/router bad [note]` | +1 / −1 |
 | You switch models by hand after a routed turn | −`overrideNegativeWeight` |
-| The provider auto-retries during the routed turn | −`retryNegativeWeight` |
-| The turn ends with neither of the above | +`autoPositiveWeight`, recorded in stats only |
+| The provider auto-retries during the routed turn | −`retryNegativeWeight`, recorded in stats only: a retry is a provider problem, which the [circuit breaker](#circuit-breaker) handles |
+| The turn ends with neither of the above | +`autoPositiveWeight`: never moves bias, and lowers a raised gate a little (`gateLr`·weight/2) |
+
+Penalties raise a tier's gate and clean turns let it come back down, so a gate does not stay raised forever after a few overrides. Bias only moves on the first two signals and on judge verdicts.
+
+Several omp processes can share the state directory: each update is applied to the learning file as it is on disk at that moment, under a short lock, so they do not overwrite each other. If you used a version before this change, run `/router learn rebuild` once: it replays the outcome log under the current rules and drops any drift that provider retries caused.
 
 ### Judge scoring (opt-in)
 

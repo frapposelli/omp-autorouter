@@ -26,7 +26,7 @@ import {
 } from "./config.ts";
 import { CircuitBreaker } from "./breaker.ts";
 import { ClassifierError, SystemOneClient } from "./evaluator.ts";
-import type { LearningState } from "./learning.ts";
+import type { LearningState, TierStats } from "./learning.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
 import type { CatalogModel, SwitchNeeds } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
@@ -63,6 +63,20 @@ interface Pending {
   failed: boolean;
   /** Redacted, bounded prompt kept in memory only for judge scoring. */
   prompt?: string;
+}
+
+/** One undoable editor change: the config file before it, and the learned stats it moved or dropped. */
+interface HistoryEntry {
+  label: string;
+  user: Record<string, unknown>;
+  learn?: { kind: "rename"; from: string; to: string } | { kind: "delete"; name: string; stats: TierStats };
+}
+
+/** Carry a tier's learned stats to another name (a rename, or its undo). */
+function moveStats(s: LearningState, from: string, to: string): void {
+  if (from === to || !Object.hasOwn(s.tiers, from)) return;
+  s.tiers[to] = s.tiers[from];
+  delete s.tiers[from];
 }
 
 function newId(): string {
@@ -473,19 +487,32 @@ export class Autorouter {
     } catch (err) {
       this.warnOnce(undefined, "store", `cannot write outcomes: ${(err as Error).message}`);
     }
-    if (this.cfg.learning.enabled) {
-      applyReward(this.learning, this.cfg, tier, reward, source);
-      this.saveLearning();
-    }
+    if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, tier, reward, source));
     return o;
   }
 
-  saveLearning(): void {
+  /**
+   * Change the learning state and save it. `fn` is applied to the state as it is on disk now, under
+   * the store's lock, not to this process's copy: several omp processes share the file, and writing a
+   * copy loaded minutes ago would erase what the others learned since.
+   */
+  private mutateLearning(fn: (s: LearningState) => LearningState | void): void {
     try {
-      this.store.writeJson(LEARNING_FILE, this.learning);
+      this.learning = this.store.update(LEARNING_FILE, (raw) => {
+        const s = parseLearning(raw);
+        return fn(s) ?? s;
+      });
     } catch (err) {
+      // Not persisted (read-only or full disk): still learn for the rest of this process.
+      this.learning = fn(this.learning) ?? this.learning;
       this.warnOnce(undefined, "store-learning", `cannot write learning state: ${(err as Error).message}`);
     }
+  }
+
+  /** Replace the stored learning state with this process's copy (tests and tools; routing uses mutateLearning). */
+  saveLearning(): void {
+    const mine = this.learning;
+    this.mutateLearning(() => mine);
   }
 
   /** The user switched models by hand after a routed turn → the routing was likely wrong. */
@@ -651,7 +678,7 @@ export class Autorouter {
   applyChange(change: UiChange): string[] {
     const file = configPath();
     const user = readUserConfig(file);
-    const snapshot = this.history && { label: describeChange(change, this.cfg.tiers.map((t) => t.name)), user: structuredClone(user), learning: structuredClone(this.learning) };
+    const snapshot: HistoryEntry | undefined = this.history && { label: describeChange(change, this.cfg.tiers.map((t) => t.name)), user: structuredClone(user) };
     let scope: string;
     if (change.kind === "set") {
       setPath(user, change.path, change.value);
@@ -661,7 +688,7 @@ export class Autorouter {
       scope = change.path;
     } else if (change.kind !== "tier") {
       const tiers = structuredClone(this.cfg.tiers);
-      const failure = this.tierStructure(change, tiers, user);
+      const failure = this.tierStructure(change, tiers, user, snapshot);
       if (failure !== undefined) return failure ? [failure] : [];
       user.tiers = tiers;
       scope = "tiers";
@@ -684,7 +711,7 @@ export class Autorouter {
   }
 
   /** Changes made while the editor is open, newest last; undefined outside the editor. */
-  private history: Array<{ label: string; user: Record<string, unknown>; learning: LearningState }> | undefined;
+  private history: HistoryEntry[] | undefined;
 
   beginHistory(): void {
     this.history = [];
@@ -703,8 +730,14 @@ export class Autorouter {
     const snap = this.history?.pop();
     if (!snap) return undefined;
     writeUserConfig(configPath(), snap.user);
-    this.learning = snap.learning;
-    this.saveLearning();
+    // Only the stats the change itself moved are put back; everything learned since stays.
+    const learn = snap.learn;
+    if (learn?.kind === "rename") this.mutateLearning((s) => moveStats(s, learn.to, learn.from));
+    else if (learn?.kind === "delete") {
+      this.mutateLearning((s) => {
+        if (!Object.hasOwn(s.tiers, learn.name)) s.tiers[learn.name] = learn.stats;
+      });
+    }
     this.reload();
     return snap.label;
   }
@@ -714,7 +747,7 @@ export class Autorouter {
    * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns a
    * refusal message, "" for a no-op, or undefined when `tiers`/`user` were edited.
    */
-  private tierStructure(change: Exclude<UiChange, { kind: "set" | "unset" | "tier" }>, tiers: TierConfig[], user: Record<string, unknown>): string | undefined {
+  private tierStructure(change: Exclude<UiChange, { kind: "set" | "unset" | "tier" }>, tiers: TierConfig[], user: Record<string, unknown>, undo?: HistoryEntry): string | undefined {
     const names = tiers.map((t) => t.name);
     const retarget = (from: string, to: string): void => {
       if (this.cfg.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
@@ -735,16 +768,14 @@ export class Autorouter {
       case "renameTier": {
         const old = tiers[change.index]?.name;
         if (old === undefined) return "no such tier";
+        if (old === change.name) return "";
         const bad = tierNameError(change.name, names, change.index);
         if (bad) return bad;
-        tiers[change.index].name = change.name;
-        retarget(old, change.name);
-        const st = this.learning.tiers[old];
-        if (st) {
-          this.learning.tiers[change.name] = st;
-          delete this.learning.tiers[old];
-          this.saveLearning();
-        }
+        const to = change.name;
+        tiers[change.index].name = to;
+        retarget(old, to);
+        this.mutateLearning((s) => moveStats(s, old, to));
+        if (undo) undo.learn = { kind: "rename", from: old, to };
         return undefined;
       }
       case "deleteTier": {
@@ -752,10 +783,11 @@ export class Autorouter {
         const [gone] = tiers.splice(change.index, 1);
         if (!gone) return "no such tier";
         retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
-        if (this.learning.tiers[gone.name]) {
-          delete this.learning.tiers[gone.name];
-          this.saveLearning();
-        }
+        this.mutateLearning((s) => {
+          if (!Object.hasOwn(s.tiers, gone.name)) return;
+          if (undo) undo.learn = { kind: "delete", name: gone.name, stats: s.tiers[gone.name] };
+          delete s.tiers[gone.name];
+        });
         return undefined;
       }
       case "moveTier": {
@@ -972,14 +1004,12 @@ export class Autorouter {
     const show = (message?: Row): Row[] => learnRows({ tiers: this.learnTiers(), ...this.learnMeta(), message });
     if (op === "show") return show();
     if (op === "reset") {
-      this.learning = emptyLearning();
-      this.saveLearning();
+      this.mutateLearning(() => emptyLearning());
       return show(outcome("ok", "learning state reset"));
     }
     if (op === "rebuild") {
       const outcomes = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE).filter((r): r is OutcomeRecord => r.kind === "outcome");
-      this.learning = replayOutcomes(outcomes, this.cfg);
-      this.saveLearning();
+      this.mutateLearning(() => replayOutcomes(outcomes, this.cfg));
       return show(outcome("ok", `rebuilt from ${outcomes.length} outcomes`));
     }
     return [outcome("warn", "usage: /router learn [show|reset|rebuild]")];

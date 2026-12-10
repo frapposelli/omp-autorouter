@@ -95,9 +95,9 @@ export interface AutorouterConfig {
     minSamples: number;
     /** Penalty when the user manually switches away from the routed model before the next prompt. */
     overrideNegativeWeight: number;
-    /** Penalty when the routed model needs a provider auto-retry during the turn. */
+    /** Logged when the routed model needs a provider auto-retry during the turn. Statistics only: it moves no bias or gate. */
     retryNegativeWeight: number;
-    /** Reward for a turn that ends without either penalty. */
+    /** Reward for a turn that ends without either penalty. Moves no bias; lets a raised gate decay (gateLr·weight/2 per turn). */
     autoPositiveWeight: number;
     /**
      * Off by default. After each routed turn, ask the omp judge model whether the answer was
