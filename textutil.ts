@@ -8,29 +8,78 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
-const SECRET_PATTERNS: Array<[RegExp, string]> = [
-  [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted:key]"],
-  [/\b(?:rk|pk|proj)-[A-Za-z0-9_-]{16,}\b/g, "[redacted:key]"],
-  [/\bAKIA[0-9A-Z]{16}\b/g, "[redacted:aws]"],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[redacted:github]"],
-  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[redacted:slack]"],
-  [/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[redacted:google]"],
+/** Credentials recognisable by their own shape, wherever they appear. */
+const TOKEN_PATTERNS: Array<[RegExp, string]> = [
+  [/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted:key]"],
+  [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}/g, "[redacted:key]"],
+  [/\b(?:rk|pk|proj)-[A-Za-z0-9_-]{16,}/g, "[redacted:key]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[redacted:aws]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "[redacted:github]"],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "[redacted:github]"],
+  [/\bglpat-[A-Za-z0-9_-]{16,}/g, "[redacted:gitlab]"],
+  [/\bxox[abeprs]-[A-Za-z0-9-]{10,}/g, "[redacted:slack]"],
+  [/\bxapp-[A-Za-z0-9-]{10,}/g, "[redacted:slack]"],
+  [/\bAIza[0-9A-Za-z_-]{30,}/g, "[redacted:google]"],
+  [/\b(?:hf|npm)_[A-Za-z0-9]{20,}/g, "[redacted:token]"],
+  [/\bpypi-[A-Za-z0-9_-]{20,}/g, "[redacted:token]"],
+  // JSON Web Tokens: three base64url parts, the first always starting with `{"` (eyJ).
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/g, "[redacted:jwt]"],
+  [/\b(authorization["']?[ \t]*[:=][ \t]*["']?(?:(?:basic|bearer|digest|token)[ \t]+)?)[^\s"',]{6,}/gi, "$1[redacted]"],
   [/\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "bearer [redacted]"],
-  [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-    "[redacted:key]",
-  ],
-  [
-    /\b((?:api[_-]?key|apikey|secret[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|password|passwd|pwd)\s*[=:]\s*)(["']?)[^\s"',;}\]]{6,}\2/gi,
-    "$1$2[redacted]",
-  ],
+  // scheme://user:password@host
+  [/\b([a-z][a-z0-9+.-]{1,30}:\/\/[^\s/:@]{1,200}):[^\s/@]{1,400}@/gi, "$1:[redacted]@"],
 ];
 
-/** Scrub credential-shaped substrings from text before it leaves the machine. */
+/**
+ * `name = value` / `"name": "value"` where the name says the value is a credential. The keyword may
+ * sit anywhere in the name (DB_PASSWORD, clientSecret, AWS_SECRET_ACCESS_KEY). Groups: keyword,
+ * rest of the name, separator, value (quoted, or up to the next whitespace).
+ */
+const ASSIGNMENT =
+  /(pass(?:word|wd|phrase)|pwd|secret|token|credential|api[_-]?key|apikey|access[_-]?key|private[_-]?key|signing[_-]?key|encryption[_-]?key|auth[_-]?key)([A-Za-z0-9_-]{0,32})(["']?[ \t]*[:=][ \t]*)("(?:[^"\\\n]|\\.){1,400}"|'(?:[^'\\\n]|\\.){1,400}'|[^\s"'`]{1,400})/gi;
+const STRONG_NAME = /^(?:pass|pwd|secret)/i;
+const NOT_A_SECRET = /^(?:true|false|null|none|nil|undefined|yes|no|on|off)$/i;
+const NUMBER = /^\d+(?:\.\d+)?$/;
+
+function redactAssignment(match: string, keyword: string, rest: string, separator: string, value: string): string {
+  // "tokenizer: x", "secretary: y": the keyword is only the start of a longer lowercase word.
+  if (/^[a-z]/.test(rest) && !/^s(?:$|[_-])/.test(rest)) return match;
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+  const inner = (quote ? value.slice(1, -1) : value).replace(/[,;)\]}]+$/, "");
+  if (NOT_A_SECRET.test(inner)) return match;
+  // Names like `token`/`apiKey` also label counts and types (max_tokens=4096, token: string).
+  if (!STRONG_NAME.test(keyword) && (NUMBER.test(inner) || inner.length < 8)) return match;
+  return `${keyword}${rest}${separator}${quote}[redacted]${quote}`;
+}
+
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
+
+/** Private key blocks (PEM, OpenSSH, PGP). One pass; a block with no END line is cut to the end of the text. */
+function redactPrivateKeys(text: string): string {
+  if (!text.includes("PRIVATE KEY")) return text;
+  let out = "";
+  let pos = 0;
+  PEM_BEGIN.lastIndex = 0;
+  for (let m = PEM_BEGIN.exec(text); m; m = PEM_BEGIN.exec(text)) {
+    out += `${text.slice(pos, m.index)}[redacted:key]`;
+    const end = text.indexOf("-----END ", PEM_BEGIN.lastIndex);
+    const close = end < 0 ? -1 : text.indexOf("-----", end + 9);
+    pos = close < 0 ? text.length : close + 5;
+    if (pos >= text.length) break;
+    PEM_BEGIN.lastIndex = pos;
+  }
+  return out + text.slice(pos);
+}
+
+/**
+ * Best-effort scrub of credential-shaped substrings from text before it leaves the machine: known
+ * token formats, private key blocks, URL passwords, and values assigned to credential-like names.
+ * It cannot recognise a secret that has no telltale shape or name.
+ */
 export function redact(text: string): string {
-  let out = String(text ?? "");
-  for (const [re, rep] of SECRET_PATTERNS) out = out.replace(re, rep);
-  return out;
+  let out = redactPrivateKeys(String(text ?? ""));
+  for (const [re, rep] of TOKEN_PATTERNS) out = out.replace(re, rep);
+  return out.replace(ASSIGNMENT, redactAssignment);
 }
 
 /** Head+tail excerpt with an omission marker; never exceeds ~maxChars + marker. */

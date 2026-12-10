@@ -6,9 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- README Privacy section now states what the judge receives and what is stored, describes redaction as best-effort,
+  and no longer claims a 64 KiB response cap that was never enforced.
+
 ### Fixed
 - A config section of the wrong type (`"routing": null`, `"evaluator": 5`) made the extension fail to load, so
   `/router` was not available to repair the file. Such a section now falls back to its defaults with a warning.
+- Redaction missed common secret shapes: `DB_PASSWORD=…`, `"apiKey": "…"`, quoted values with spaces, `token=…`,
+  passwords in URLs, JWTs, `Authorization: Basic`, key blocks without an END line, and GitHub fine-grained, GitLab,
+  Stripe, Hugging Face, npm and PyPI tokens. Private-key scanning is now linear.
 - Exceptions in the `retry_fallback_applied` and `session_shutdown` handlers, and in `/router` output, are contained.
 
 ## [0.2.0] - 2026-12-10

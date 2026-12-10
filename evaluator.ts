@@ -9,7 +9,6 @@ import { GatewayUnavailableError } from "./gateway.ts";
 import { hash64, isRecord } from "./textutil.ts";
 import type { Classification, Questions, SystemOneState } from "./types.ts";
 
-export const RESPONSE_LIMIT = 64 * 1024;
 /** How long `omp` is skipped after it could not answer at all (no judge, credential or gateway). */
 export const OMP_BACKOFF_MS = 5 * 60_000;
 

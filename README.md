@@ -99,7 +99,7 @@ providers:
 
 Then set `modelRoles.judge: my-judge/my-model` in config.yml, or `evaluator.omp.model: ["my-judge/my-model"]` in the router config.
 
-`/router judges` lists the judge models omp holds credentials for and shows the current evaluator. Each decision logs the judge that answered as `evaluatorModel`. Whichever judge you choose receives the redacted task excerpt, and the router does not check whether a judge is local or a cloud proxy.
+`/router judges` lists the judge models omp holds credentials for and shows the current evaluator. Each decision logs the judge that answered as `evaluatorModel`. Whichever judge you choose receives the task excerpt described under [Privacy](#privacy), and the router does not check whether a judge is local or a cloud proxy.
 
 ## Model selection (any provider)
 
@@ -243,8 +243,13 @@ Reports are written to the state dir as markdown.
 
 ## Privacy
 
-- Secrets (API keys, tokens, private keys, `password=` values) are redacted before any text is sent.
-- Request state is size-bounded, and responses are capped at 64 KiB.
+What leaves the machine, and where it is stored:
+
+- **To the judge, on every routed prompt:** the prompt, the session's first user message and up to `evaluator.historyMessages` (default 6) recent user and assistant messages, each cut to an excerpt, plus the tier names and criteria. The whole request is bounded by `evaluator.omp.stateChars` (default 12,000 characters). Tool output is not included.
+- **To the judge, with `learning.judgeScoring` on:** also the prompt excerpt and the start of the final answer (`judgeAnswerChars`).
+- **Redaction is best-effort.** Before any of that text is sent or logged, the router replaces what it can recognise as a credential: known token formats (OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Hugging Face, npm, PyPI, JWTs), private key blocks, `Authorization` headers, passwords in URLs, and values assigned to names containing `password`, `secret`, `token`, `api_key` and similar (`DB_PASSWORD=…`, `"apiKey": "…"`). A secret with no telltale shape or name is not recognised, so do not rely on this for prompts that must not leave the machine; use a judge you host yourself.
+- **On disk** (`decisions.jsonl` in the state directory, and as a session entry): every decision with a hash of the prompt, the session id, the judge's answer and the models involved. Prompt text is stored only with `logging.promptExcerpts: true` (off by default), redacted the same way. `logging.decisions: false` stops recording decisions; feedback outcomes (tier, reward, source and your optional note) are still recorded, because learning is rebuilt from them.
+- Whichever judge you configure receives this text; the router does not check whether it is local or a cloud service.
 
 ## Commands
 
