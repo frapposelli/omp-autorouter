@@ -98,6 +98,8 @@ All notable changes to this project are documented here. The format follows
   shared mutable flags. A test runs every sequence of up to four events (54,240) against its rules.
 - Editing the config file and undoing an edit is its own class (`ConfigEditor`, `src/host/configedit.ts`), with
   four named things it needs from the router.
+- `src/host/extension.ts` (1,716 lines) is now four files: `router.ts` (the router), `commands.ts` (the `/router`
+  subcommands and reports), `configedit.ts` and `extension.ts` (the wiring into omp, 220 lines).
 
 ## [0.3.0] - 2026-12-10
 

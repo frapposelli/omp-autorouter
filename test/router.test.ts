@@ -19,7 +19,10 @@ import * as path from "node:path";
 import type { ChangeResult } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, getPath, validateConfig, warningText } from "../src/domain/config.ts";
 import { readUserConfig } from "../src/infra/configfile.ts";
-import { Autorouter, registerAutorouter } from "../src/host/extension.ts";
+import type { CatalogModel } from "../src/domain/models.ts";
+import { RouterCommands } from "../src/host/commands.ts";
+import { registerAutorouter } from "../src/host/extension.ts";
+import { Autorouter } from "../src/host/router.ts";
 import { defaultGatewayCommand } from "../src/infra/gateway.ts";
 import { applyReward, emptyLearning, parseLearning } from "../src/domain/learning.ts";
 import { renderStatusPlain } from "../src/view/statusview.ts";
@@ -28,6 +31,8 @@ import { plainRows, renderRows, storedRows } from "../src/view/report.ts";
 import { hash64, normalizeForHash } from "../src/domain/textutil.ts";
 
 const box = useSandbox();
+/** The `/router` commands of a router. */
+const commands = (router: Autorouter<CatalogModel>) => new RouterCommands(router);
 
 /** The rows of a command that answered with a report (some answer with a one-line notice instead). */
 function rows(result: Row[] | string): Row[] {
@@ -81,7 +86,7 @@ test("integration: input routes to tier model + thinking; dedupes before_agent_s
   assert.equal(log.decisions[0].excerpt, undefined, "no prompt text logged by default");
   assert.equal(m.host.entries.length, 2);
 
-  const fb = router.feedback(false, "too weak");
+  const fb = commands(router).feedback(false, "too weak");
   assert.match(plainRows(fb), /−1 for simple/);
   assert.equal(d2?.selectedTier, "simple");
 });
@@ -132,8 +137,12 @@ test("session switch while a classification is in flight: the old session's answ
   assert.equal(await inFlight, undefined, "no decision for a session that is gone");
   assert.equal(m.host.setModelCalls.length, 0, "the new session's model was not switched");
   assert.equal(key(m.host.current), "p/start");
-  assert.equal(router.statusView(otherSession(m)).last, undefined, "no stale last decision");
-  assert.equal(plainRows(router.feedback(false)).includes("recorded"), false, "nothing of the old session to rate");
+  assert.equal(commands(router).statusView(otherSession(m)).last, undefined, "no stale last decision");
+  assert.equal(
+    plainRows(commands(router).feedback(false)).includes("recorded"),
+    false,
+    "nothing of the old session to rate",
+  );
   assert.equal(fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "", before, "nothing logged");
   // and the next prompt of the new session routes normally
   m.gateway.hold = undefined;
@@ -147,18 +156,18 @@ test("per-session switches reset with the session; /router bad only rates this s
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
   const d1 = await router.route("design the sharding scheme for the orders table", m.ctx, "input");
   assert.ok(d1);
-  await router.command("off", m.ctx);
-  await router.command("dryrun on", m.ctx);
+  await commands(router).command("off", m.ctx);
+  await commands(router).command("dryrun on", m.ctx);
   assert.deepEqual([router.active, router.dry], [false, true]);
   const s2 = otherSession(m);
   router.syncSession(s2);
   assert.deepEqual([router.active, router.dry], [true, false], "/new starts from the configuration again");
   // the log still holds session 1's decision, but it is not session 2's to rate
-  const rated = plainRows(router.feedback(false));
+  const rated = plainRows(commands(router).feedback(false));
   assert.match(rated, /no routing decision to rate yet/);
   assert.equal(router.learning.tiers.get("complex")?.n ?? 0, 0, "no penalty was recorded against session 1's decision");
   const d2 = await router.route("design the replication scheme for the orders table", s2, "input");
-  assert.match(plainRows(router.feedback(false)), new RegExp(`decision ${d2?.id}`));
+  assert.match(plainRows(commands(router).feedback(false)), new RegExp(`decision ${d2?.id}`));
   // config-level dry run is not touched by a session change
   fs.writeFileSync(box.configFile, JSON.stringify({ routing: { dryRun: true } }));
   router.reload();
@@ -406,7 +415,7 @@ test("/router config set: seeds tiers from the effective ones, refuses changes t
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
   const file = () => readUserConfig(box.configFile);
-  const out = plainRows(router.configCommand(["set", "tiers.0.thinking", "high"]));
+  const out = plainRows(commands(router).configCommand(["set", "tiers.0.thinking", "high"]));
   assert.match(out, /tiers\.0\.thinking = "high"/);
   assert.deepEqual(
     [getPath(file(), "tiers.2.name"), getPath(file(), "tiers.3")],
@@ -426,24 +435,27 @@ test("/router config set: seeds tiers from the effective ones, refuses changes t
     ["set", "tiers.1.name", "9 lives"],
     ["set", "tiers.1.model", "[]"],
   ]) {
-    const refused = plainRows(router.configCommand(bad));
+    const refused = plainRows(commands(router).configCommand(bad));
     assert.match(refused, /not saved: /, `${bad.join(" ")} → ${refused}`);
     assert.doesNotMatch(refused, / = /, "a refused change is not reported as made");
     assert.equal(fs.readFileSync(box.configFile, "utf8"), before, `${bad.join(" ")} must not touch the file`);
   }
   // A value that is only adjusted is saved, and the adjustment is reported.
-  const clamped = plainRows(router.configCommand(["set", "routing.minConfidence", "7"]));
+  const clamped = plainRows(commands(router).configCommand(["set", "routing.minConfidence", "7"]));
   assert.match(clamped, /routing\.minConfidence = 1\n/);
   assert.match(clamped, /! routing\.minConfidence: 7 out of range \[0, 1\], clamped to 1/);
-  router.configCommand(["unset", "routing.minConfidence"]);
+  commands(router).configCommand(["unset", "routing.minConfidence"]);
   // removing a tier by path is fine down to two tiers; below that the file would stop meaning what it says
-  assert.match(plainRows(router.configCommand(["unset", "tiers.2"])), /tiers\.2 reset to default/);
+  assert.match(plainRows(commands(router).configCommand(["unset", "tiers.2"])), /tiers\.2 reset to default/);
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
     ["simple", "standard"],
   );
   const two = fs.readFileSync(box.configFile, "utf8");
-  assert.match(plainRows(router.configCommand(["unset", "tiers.1"])), /not saved: tiers: need at least 2 valid tiers/);
+  assert.match(
+    plainRows(commands(router).configCommand(["unset", "tiers.1"])),
+    /not saved: tiers: need at least 2 valid tiers/,
+  );
   assert.equal(fs.readFileSync(box.configFile, "utf8"), two);
 });
 test("decisions carry a keyed prompt hash and the log is rotated by logging.maxBytes", async () => {
@@ -562,10 +574,10 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
     false,
     "the clean turn made the model forget its failure",
   );
-  assert.match(plainRows(router.breakerView([])), /✗ local\/qwen\s+open, trial in/);
-  assert.match(plainRows(router.breakerView(["reset"])), /1 circuit closed/);
+  assert.match(plainRows(commands(router).breakerView([])), /✗ local\/qwen\s+open, trial in/);
+  assert.match(plainRows(commands(router).breakerView(["reset"])), /1 circuit closed/);
   assert.equal(router.breaker.blocked().size, 0);
-  assert.match(plainRows(router.breakerView(["reset", "nope/model"])), /no failures on record/);
+  assert.match(plainRows(commands(router).breakerView(["reset", "nope/model"])), /no failures on record/);
 });
 test("circuit breaker: a turn that ends in an error is a failure, never a clean turn", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ circuitBreaker: { failureThreshold: 2 } }));
@@ -652,7 +664,10 @@ test("the router takes its clock, randomness, config file and state directory fr
   assert.equal(router.reward({ id: "weo-9", tier: "simple", reward: 1, source: "explicit" }).ts, 43_500);
   assert.equal(router.learning.updatedAt, 43_500);
   // A config edit goes to the given file, and the path shown is that file.
-  assert.match(plainRows(router.configCommand(["set", "routing.notify", "true"])), new RegExp(`file\\s+${configFile}`));
+  assert.match(
+    plainRows(commands(router).configCommand(["set", "routing.notify", "true"])),
+    new RegExp(`file\\s+${configFile}`),
+  );
   assert.deepEqual(readUserConfig(configFile).routing, { notify: true });
   assert.deepEqual(readUserConfig(box.configFile), { enabled: false });
 });
@@ -675,17 +690,17 @@ test("dry run: classifies and logs, never switches, learns nothing; the session 
   );
   router.onAgentEnd();
   assert.equal(router.learning.tiers.size, 0, "no turn_ok outcome for a turn that was not routed");
-  assert.match(plainRows(router.feedback(true)), /was a dry run/);
-  assert.match(renderStatusPlain(router.statusView(m.ctx)), /dry run/);
-  assert.match(plainRows(router.logView(1)), /⊘ would → cloud\/top/);
-  const toggled = plainRows(rows(await router.command("dryrun off", m.ctx)));
+  assert.match(plainRows(commands(router).feedback(true)), /was a dry run/);
+  assert.match(renderStatusPlain(commands(router).statusView(m.ctx)), /dry run/);
+  assert.match(plainRows(commands(router).logView(1)), /⊘ would → cloud\/top/);
+  const toggled = plainRows(rows(await commands(router).command("dryrun off", m.ctx)));
   assert.match(toggled, /dry run off/);
   const live = await router.route("why does the scheduler deadlock under load, live?", m.ctx, "input");
   assert.equal(live?.action, "switch");
   assert.equal(key(m.host.current), "cloud/top");
   assert.equal(live?.dryRun, undefined);
-  assert.match(plainRows(rows(await router.command("dryrun on", m.ctx))), /dry run on/);
-  assert.match(plainRows(rows(await router.command("dryrun maybe", m.ctx))), /usage/);
+  assert.match(plainRows(rows(await commands(router).command("dryrun on", m.ctx))), /dry run on/);
+  assert.match(plainRows(rows(await commands(router).command("dryrun maybe", m.ctx))), /usage/);
   // nothing would change when the session is already on the target
   const same = await router.route("why does the scheduler deadlock under load, again?", m.ctx, "input");
   assert.deepEqual([same?.dryRun, same?.wouldSwitch], [true, false]);
@@ -696,8 +711,8 @@ test("/router explain: one decision in full, in the style of the other reports",
   const m = mockHost(() => choice);
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
   const d = await router.route("explain this decision for me please", m.ctx, "input:interactive");
-  router.feedback(false, "too slow");
-  const text = plainRows(rows(await router.command("explain", m.ctx)));
+  commands(router).feedback(false, "too slow");
+  const text = plainRows(rows(await commands(router).command("explain", m.ctx)));
   for (const section of ["Classification", "Learning", "Policy", "Resolution", "Outcome"])
     assert.match(text, new RegExp(`── ${section} `));
   assert.ok(text.includes(`◈ decision  ${d?.id}`));
@@ -709,26 +724,30 @@ test("/router explain: one decision in full, in the style of the other reports",
   assert.match(text, /−1\.00\s+explicit\s+too slow/);
   // by (partial) id, as shown by /router log; unknown and ambiguous ids say so
   const part = (d?.id ?? "").slice(-6);
-  assert.match(plainRows(rows(await router.command(`explain ${part}`, m.ctx))), new RegExp(`decision  ${d?.id}`));
-  assert.match(plainRows(rows(await router.command("explain zzzz-nope", m.ctx))), /no decision matches/);
-  assert.match(plainRows(router.logView(5)), new RegExp(`${d?.id}`));
+  assert.match(
+    plainRows(rows(await commands(router).command(`explain ${part}`, m.ctx))),
+    new RegExp(`decision  ${d?.id}`),
+  );
+  assert.match(plainRows(rows(await commands(router).command("explain zzzz-nope", m.ctx))), /no decision matches/);
+  assert.match(plainRows(commands(router).logView(5)), new RegExp(`${d?.id}`));
   // below the gate, unresolved and dry decisions explain themselves
   choice = "simple";
   fs.writeFileSync(box.configFile, JSON.stringify({ routing: { minConfidence: 0.95, dryRun: true } }));
   router.reload();
   await router.route("explain the uncertain dry one please", m.ctx, "input");
-  const dry = plainRows(rows(await router.command("explain", m.ctx)));
+  const dry = plainRows(rows(await commands(router).command("explain", m.ctx)));
   assert.match(dry, /dry run/);
   assert.match(dry, /because\s+below the gate \(confidence 0\.90, needs ≥ 0\.95\): used the default tier standard/);
   assert.match(dry, /⊘ would switch to/);
   assert.match(dry, /nothing was routed, so there is no outcome/);
   // every id holds a "-": with two decisions logged that is not enough to pick one
-  assert.match(plainRows(rows(await router.command("explain -", m.ctx))), /"-" matches 2 decisions/);
+  assert.match(plainRows(rows(await commands(router).command("explain -", m.ctx))), /"-" matches 2 decisions/);
   // widths
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
   for (const w of [24, 60])
-    for (const r of renderRows(router.explainView(), tag, w)) assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
-  assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning> {2}· {2}dry run<\/>/);
+    for (const r of renderRows(commands(router).explainView(), tag, w))
+      assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
+  assert.match(renderRows(commands(router).explainView(), tag, 100).join("\n"), /<warning> {2}· {2}dry run<\/>/);
 });
 test("prompt excerpts are redacted in the decision log and kept out of the session entry; the default gateway command is the omp binary", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ logging: { promptExcerpts: true, excerptChars: 300 } }));
@@ -901,13 +920,13 @@ test("a decision log with lines from elsewhere: the reports and the rebuild use 
       .map((r) => JSON.stringify(r))
       .join("\n"),
   );
-  const log = plainRows(router.logView(10));
+  const log = plainRows(commands(router).logView(10));
   assert.match(log, /Recent decisions \(1\)/);
   assert.match(log, /mabc-1/);
   assert.doesNotMatch(log, /v2-format|no-confidence/);
-  assert.match(plainRows(router.learnCommand(["rebuild"])), /rebuilt from 1 outcomes/);
+  assert.match(plainRows(commands(router).learnCommand(["rebuild"])), /rebuilt from 1 outcomes/);
   assert.deepEqual([router.learning.tiers.get("simple")!.n, router.learning.tiers.get("simple")!.negative], [1, 1]);
-  assert.match(plainRows(router.explainView("mabc")), /mabc-1/);
+  assert.match(plainRows(commands(router).explainView("mabc")), /mabc-1/);
 });
 test("learning file: two routers sharing a state directory do not erase each other's updates", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ learning: { minSamples: 0 } }));
@@ -933,7 +952,7 @@ test("learning file: two routers sharing a state directory do not erase each oth
   a.reward({ id: "a5", tier: "standard", reward: 1, source: "explicit" });
   assert.equal(a.learning.tiers.get("simple")!.n, 1, "and A picks up B's");
   // reset and rebuild go through the same path
-  b.learnCommand(["reset"]);
+  commands(b).learnCommand(["reset"]);
   a.reward({ id: "a6", tier: "complex", reward: -1, source: "explicit" });
   assert.equal(a.learning.tiers.get("complex")!.n, 1, "a reset in one process is not undone by the other's stale copy");
   assert.equal(fs.existsSync(path.join(box.stateDir, "learning.json.lock")), false, "the lock is released");

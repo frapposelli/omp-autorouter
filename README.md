@@ -447,7 +447,7 @@ The sources are in four directories under `src/`, and a directory's name says wh
 | `src/domain` | routing logic: config schema, policy, learning, breaker, model selection, the classifier client | `src/domain`, `node:crypto` |
 | `src/view` | terminal rows, reports, the status chip, the `/router models` editor | `src/view`, `src/domain` |
 | `src/infra` | the state files, the config file, the judge gateway process | `src/infra`, `src/domain`, Node built-ins |
-| `src/host` | wiring into omp: events, the `/router` command, the status line | everything; omp's packages as types or through `import()` |
+| `src/host` | the router (`router.ts`), the `/router` command (`commands.ts`), config edits (`configedit.ts`), what the router needs of omp (`port.ts`) and the wiring into omp (`extension.ts`) | everything; omp's packages as types or through `import()` |
 
 `index.ts` at the root only re-exports the extension, because that is the path omp loads.
 

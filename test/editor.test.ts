@@ -6,7 +6,9 @@ import * as fs from "node:fs";
 import type { ChangeResult, ConfigChange } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, warningText } from "../src/domain/config.ts";
 import { loadConfig, readUserConfig } from "../src/infra/configfile.ts";
-import { Autorouter } from "../src/host/extension.ts";
+import type { CatalogModel } from "../src/domain/models.ts";
+import { RouterCommands } from "../src/host/commands.ts";
+import { Autorouter } from "../src/host/router.ts";
 import { ConfigUi, guardView } from "../src/view/configui.ts";
 import type { Env, Nav } from "../src/view/configfsm.ts";
 import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../src/view/configfsm.ts";
@@ -15,6 +17,8 @@ import { graphemes } from "../src/view/report.ts";
 import { errorMessage } from "../src/domain/textutil.ts";
 
 const box = useSandbox();
+/** The `/router` commands of a router. */
+const commands = (router: Autorouter<CatalogModel>) => new RouterCommands(router);
 
 const ALL_KEYS = [
   "\x1b[A",
@@ -897,7 +901,7 @@ test("editor: configure() always ends the undo history, falls back when the node
 
   // 1. the host rejects the dialog: the error surfaces, and later changes are not recorded as undoable
   await assert.rejects(
-    router.configure(
+    commands(router).configure(
       withCustom(async () => Promise.reject(new Error("dialog aborted"))),
       noNode,
     ),
@@ -908,7 +912,7 @@ test("editor: configure() always ends the undo history, falls back when the node
 
   // 2. the node view throws while mounting: the plain keys-only view is used instead
   let frames = 0;
-  const saved = await router.configure(
+  const saved = await commands(router).configure(
     withCustom(
       mount((view) => {
         frames = view.render(100).length;
@@ -941,7 +945,7 @@ test("editor: configure() always ends the undo history, falls back when the node
     },
   } as typeof m.ctx.models;
   await assert.rejects(
-    router.configure(
+    commands(router).configure(
       withCustom(
         mount((view) => {
           assert.doesNotThrow(() => view.render(100));

@@ -5,7 +5,7 @@ import type { BeforeSubagentSpawnEvent, ExtensionAPI, ExtensionContext } from "@
 import type { CatalogModel } from "../../src/domain/models.ts";
 import { resolveTier } from "../../src/domain/models.ts";
 import { DEFAULT_CONFIG } from "../../src/domain/config.ts";
-import { Autorouter } from "../../src/host/extension.ts";
+import { Autorouter } from "../../src/host/router.ts";
 import type { HostModel, RouterContext, RouterHost, RouterRegistrar } from "../../src/host/port.ts";
 import { mockHost } from "../helpers.ts";
 

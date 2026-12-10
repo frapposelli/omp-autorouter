@@ -138,7 +138,7 @@ const IMPORTS = {
     group: ["**/configview.tsx"],
     allowTypeImports: true,
     message:
-      "configview.tsx needs omp's JSX runtime, which only exists inside omp. Load it with a dynamic `import()` and handle its absence, as Autorouter.configure does in src/host/extension.ts.",
+      "configview.tsx needs omp's JSX runtime, which only exists inside omp. Load it with a dynamic `import()` and handle its absence, as RouterCommands.configure does in src/host/commands.ts.",
   },
   host: {
     group: ["**/host/**"],
