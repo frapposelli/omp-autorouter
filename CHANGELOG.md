@@ -14,6 +14,13 @@ All notable changes to this project are documented here. The format follows
 - Example output and test fixtures no longer carry a machine-specific provider name, and commits are attributed to a
   GitHub noreply address. The history was rewritten for this, so commit ids changed again.
 
+### Tests
+- Tests that could not fail were replaced: replay is now compared with online learning (not with itself), widths are
+  checked against the runtime's own cell width with CJK and emoji fixtures, the gateway test no longer re-injects
+  `BUN_BE_BUN` itself, the judge-scoring test covers a middle tier and a secret in the answer, and the editor storm runs
+  against the real router (adds, renames, deletes, undo, short terminals) and checks the config file after every step.
+  New coverage: the breaker's half-open trial through the router, redacted excerpts in the log, `parseCliValue`.
+
 ### Fixed
 - A classification still running when the session changed (`/new`, resume, switch) applied its answer to the new
   session: it switched the new session's model and planted a stale decision that a later manual model change was
