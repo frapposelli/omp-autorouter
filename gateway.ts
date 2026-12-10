@@ -3,7 +3,7 @@
 // body to each judgment API. One child per router; it exits on its own when our stdin closes.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { cleanText } from "./textutil.ts";
+import { cleanText, isRecord } from "./textutil.ts";
 
 export interface GatewayResponse {
   status: number;
@@ -12,7 +12,7 @@ export interface GatewayResponse {
 
 /** The request surface the classifier needs; tests substitute their own. */
 export interface GatewayTransport {
-  request(path: string, body: unknown | undefined, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse>;
+  request(path: string, body: unknown, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse>;
   close(): void;
 }
 
@@ -72,12 +72,13 @@ export class StdioGateway implements GatewayTransport {
     this.child = child;
     let isReady = false;
     const onLine = (line: string) => {
-      let msg: { ready?: boolean; id?: unknown; status?: unknown; body?: unknown };
+      let msg: unknown;
       try {
         msg = JSON.parse(line);
       } catch {
         return;
       }
+      if (!isRecord(msg)) return;
       if (msg.ready === true) {
         isReady = true;
         resolve();
@@ -129,7 +130,7 @@ export class StdioGateway implements GatewayTransport {
     return promise;
   }
 
-  async request(path: string, body: unknown | undefined, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse> {
+  async request(path: string, body: unknown, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse> {
     // One deadline covers startup and the request: a gateway that never reports ready must not
     // hold every prompt until the host's handler budget.
     const signals = [opts.signal, opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined].filter((s): s is AbortSignal => !!s);

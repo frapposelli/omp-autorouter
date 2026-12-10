@@ -277,7 +277,7 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
   if (v !== undefined && !isRecord(v)) warnings.push(`${where}: expected an object, ignored`);
   const prefer = s.prefer === undefined ? "position" : s.prefer;
   if (prefer !== "position" && prefer !== "cheapest" && prefer !== "best")
-    warnings.push(`${where}.prefer: unknown "${String(prefer)}", using "position"`);
+    warnings.push(`${where}.prefer: unknown ${JSON.stringify(prefer)}, using "position"`);
   return {
     include: stringList(warnings, `${where}.include`, s.include),
     exclude: stringList(warnings, `${where}.exclude`, s.exclude),
@@ -363,7 +363,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         name: t.name,
         model: candidates,
         select: validateSelect(w, `tiers[${i}].select`, t.select),
-        thinking: thinking as ThinkingLevel,
+        thinking: thinking,
         criteria: boundedCriteria(w, i, t.criteria, t.name),
       });
     }
@@ -458,7 +458,7 @@ export function readUserConfig(file: string): Record<string, unknown> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw err;
   }
-  const parsed = JSON.parse(text);
+  const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed)) throw new Error(`${file}: top level must be a JSON object`);
   return parsed;
 }

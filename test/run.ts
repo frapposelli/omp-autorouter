@@ -508,7 +508,7 @@ test("integration: classifier failure keeps the current model; factory wires han
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const d = await router.route("implement retries", m.ctx, "input");
   assert.equal(d?.action, "keep");
-  assert.match(d!.reason, /^unavailable:http/);
+  assert.match(d.reason, /^unavailable:http/);
   assert.equal(m.host.setModelCalls.length, 0);
   assert.equal(m.host.notifications.length, 1);
 
@@ -1409,13 +1409,13 @@ test("handlers never throw: a broken config still registers /router, and a hosti
   // Route one prompt so a retry/fallback has a routed model to blame; opening the circuit notifies through ctx.
   await m.handlers.input({ text: "why does the scheduler deadlock under heavy load?", source: "interactive" }, m.ctx);
   assert.equal(key(m.host.current), "cloud/top");
-  const hostile = new Proxy(m.ctx as object, {
+  const hostile = new Proxy(m.ctx, {
     get(target, prop) {
       if (prop === "agent") return { kind: "main", name: "main" };
       if (prop === "models") return Reflect.get(target, prop);
       throw new Error(`ctx.${String(prop)} exploded`);
     },
-  }) as unknown as ExtensionContext;
+  });
   const events: Array<[string, unknown]> = [
     ["retry_fallback_applied", {}],
     ["auto_retry_start", {}],
@@ -1712,7 +1712,7 @@ test("unknown settings warn with a did-you-mean hint; the defaults and the examp
   assert.equal(suggestKey("completelyDifferent", ["enabled", "routing"]), undefined);
   // through the loader, and through validateConfig for the editor's per-section filter
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { minConfidance: 0.9 } }));
-  const loaded = loadConfig(process.env.OMP_AUTOROUTER_CONFIG!);
+  const loaded = loadConfig(process.env.OMP_AUTOROUTER_CONFIG);
   assert.ok(loaded.warnings.some((x) => x.startsWith("routing.minConfidance: unknown setting")));
   assert.equal(loaded.config.routing.minConfidence, 0.5, "the typo did not change the setting");
   assert.deepEqual(validateConfig(DEFAULT_CONFIG).warnings, []);
@@ -1921,7 +1921,7 @@ test("/router explain: one decision in full, in the style of the other reports",
   // widths
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
   for (const w of [24, 60]) for (const r of renderRows(router.explainView(), tag, w)) assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
-  assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning>  ·  dry run<\/>/);
+  assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning> {2}· {2}dry run<\/>/);
 });
 
 /** An editor over the default config with a stub host; `over` replaces host members. */

@@ -45,7 +45,7 @@ import type { ConfigUiHost, GuardedView, UiChange } from "./configui.ts";
 import { ConfigUi, guardView } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
-import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
+import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState, ThinkingLevel } from "./types.ts";
 
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
@@ -296,9 +296,9 @@ export class Autorouter {
     const dry = this.dry;
 
     const stateChars = this.stateChars();
-    let branch: unknown[] = [];
+    let branch: unknown[];
     try {
-      branch = ctx.sessionManager.getBranch() as unknown[];
+      branch = ctx.sessionManager.getBranch();
     } catch {
       branch = [];
     }
@@ -337,7 +337,7 @@ export class Autorouter {
     let target: HostModel | undefined;
     let via: string | null = null;
     let tried: string[] | undefined;
-    let thinking: string | undefined;
+    let thinking: ThinkingLevel | undefined;
     let wouldSwitch: boolean | undefined;
     if (tier) {
       const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs, blocked);
@@ -1293,7 +1293,7 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
     return { render: (width: number) => renderRows(rows, theme, Math.max(1, width - 1)).map((r) => ` ${r}`) };
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", (_event, ctx) => {
     try {
       const r = get();
       if (ctx.agent?.kind !== "main") return;

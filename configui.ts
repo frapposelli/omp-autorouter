@@ -337,8 +337,8 @@ export class ConfigUi {
         adjust: (d) => setAct("routing.minConfidence", Math.max(0, Math.min(1, Math.round((r.minConfidence + d * 0.05) * 100) / 100))),
         reset: unsetAct("routing.minConfidence"),
       },
-      this.choice("Uncertain", "routing.onUncertain", ["default", "keep", "escalate"] as const, () => r.onUncertain as "default" | "keep" | "escalate", "Below the confidence: use the default tier, keep the current model, or go one tier up."),
-      this.choice("No judge", "routing.onUnavailable", ["keep", "default"] as const, () => r.onUnavailable as "keep" | "default", "When no judge answers: keep the current model or use the default tier."),
+      this.choice("Uncertain", "routing.onUncertain", ["default", "keep", "escalate"] as const, () => r.onUncertain, "Below the confidence: use the default tier, keep the current model, or go one tier up."),
+      this.choice("No judge", "routing.onUnavailable", ["keep", "default"] as const, () => r.onUnavailable, "When no judge answers: keep the current model or use the default tier."),
       this.choice("Default tier", "routing.defaultTier", names, () => r.defaultTier, "Tier used by the `default` policies."),
       this.toggle("Notify", "routing.notify", () => r.notify, "Show a notification on every switch."),
       this.toggle("Dry run", "routing.dryRun", () => r.dryRun, "Classify and log every prompt, but never switch models (see what the router would do)."),
@@ -632,7 +632,6 @@ export class ConfigUi {
       rightHits.splice(0, rightHits.length, ...rightHits.slice(from, from + body));
     }
     const b = (t: string): Seg => seg(t, "dim");
-    let undoSpan: { row: number; c0: number; c1: number } | undefined;
     const out: Row[] = [];
     const room = narrow ? W - 3 : lw - 1;
     const crumb = this.breadcrumb();
@@ -658,7 +657,7 @@ export class ConfigUi {
     const undoLabel = depth ? ` ↶ undo (${depth}) ` : "";
     const undoW = cells(undoLabel);
     out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2 - undoW), ...(undoLabel ? [seg(undoLabel, "accent")] : []), b("│")]);
-    undoSpan = undoLabel ? { row: body + 2, c0: W - 1 - undoW, c1: W - 2 } : undefined;
+    const undoSpan = undoLabel ? { row: body + 2, c0: W - 1 - undoW, c1: W - 2 } : undefined;
     out.push([b(`╰${"─".repeat(W - 2)}╯`)]);
     this.layout = { lw: narrow ? 0 : lw, left: leftHits, right: rightHits, body, undo: undoSpan };
     return out.map((r) => paint(fitRow(r, W), this.theme));

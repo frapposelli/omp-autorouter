@@ -237,7 +237,7 @@ export class SystemOneClient {
       const res = await this.gateway.request("/v1/models", undefined, { timeoutMs });
       const rows = isRecord(res.body) && Array.isArray(res.body.data) ? res.body.data : [];
       return rows
-        .filter((r): r is Record<string, unknown> => isRecord(r) && r.kind === "judge" && typeof r.id === "string")
+        .filter((r): r is Record<string, unknown> & { id: string } => isRecord(r) && r.kind === "judge" && typeof r.id === "string")
         .map((r) => ({ id: cleanText(r.id, 120), api: typeof r.api === "string" ? cleanText(r.api, 40) : undefined }));
     } finally {
       // Listing may be the only thing that ever started the ~300 MB child (/router judges, the editor): do not
