@@ -23,7 +23,7 @@ import type { CatalogModel } from "../src/domain/models.ts";
 import { RouterCommands } from "../src/host/commands.ts";
 import { registerAutorouter } from "../src/host/extension.ts";
 import { Autorouter } from "../src/host/router.ts";
-import { defaultGatewayCommand } from "../src/infra/gateway.ts";
+import { gatewayCommand } from "../src/infra/gateway.ts";
 import { applyReward, emptyLearning, parseLearning } from "../src/domain/learning.ts";
 import { renderStatusPlain } from "../src/view/statusview.ts";
 import type { Row } from "../src/view/report.ts";
@@ -768,9 +768,25 @@ test("prompt excerpts are redacted in the decision log and kept out of the sessi
     m.host.entries.length === 1 && !JSON.stringify(m.host.entries[0]).includes("excerpt"),
     "the session entry carries no prompt text",
   );
-  const cmd = defaultGatewayCommand();
+  const cmd = gatewayCommand({}).command;
   assert.deepEqual(cmd.slice(1), ["auth-gateway", "stdio"]);
   assert.ok(cmd[0] === process.execPath || cmd[0] === "omp");
+});
+test("OMP_AUTOROUTER_GATEWAY replaces the gateway command; a value that is not a command is reported and not used", () => {
+  assert.deepEqual(gatewayCommand({ OMP_AUTOROUTER_GATEWAY: '["bun", "scripts/fake-judge.ts"]' }), {
+    command: ["bun", "scripts/fake-judge.ts"],
+  });
+  for (const bad of ["bun scripts/fake-judge.ts", "[]", '["bun", 5]', '{"cmd":"bun"}']) {
+    const { command, problem } = gatewayCommand({ OMP_AUTOROUTER_GATEWAY: bad });
+    assert.deepEqual(command.slice(1), ["auth-gateway", "stdio"], bad);
+    assert.match(problem ?? "", /not a JSON array of strings/, bad);
+  }
+  // The router says so where its other configuration problems are shown.
+  const router = new Autorouter(mockHost(() => "simple").pi, {
+    ...box.deps,
+    env: { OMP_AUTOROUTER_GATEWAY: "not json" },
+  });
+  assert.ok(router.warnings.some((w) => w.includes("OMP_AUTOROUTER_GATEWAY")));
 });
 test("circuit breaker at the router level: after the cooldown the next switch is a trial that closes or reopens the circuit", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ circuitBreaker: { failureThreshold: 1, cooldownMs: 10_000 } }));

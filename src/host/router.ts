@@ -22,7 +22,7 @@ import type { Turn, TurnEvent } from "../domain/turn.ts";
 import { startTurn, turnStep } from "../domain/turn.ts";
 import type { Classification, DecisionRecord, LoggedDecision, OutcomeRecord, ThinkingLevel } from "../domain/types.ts";
 import { configPath, loadConfig, stateDir } from "../infra/configfile.ts";
-import { StdioGateway, defaultGatewayCommand } from "../infra/gateway.ts";
+import { StdioGateway, gatewayCommand } from "../infra/gateway.ts";
 import { DECISIONS_FILE, LEARNING_FILE, Store } from "../infra/store.ts";
 import { system } from "../infra/system.ts";
 import type { ChipState } from "../view/statusbar.ts";
@@ -78,6 +78,8 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   private readonly random: () => number;
   readonly configFile: string;
   private readonly env: NodeJS.ProcessEnv;
+  /** Why OMP_AUTOROUTER_GATEWAY was not used, when it was set and could not be. */
+  private readonly gatewayProblem: string | undefined;
   /** Session-scoped kill switch toggled by /router on|off (config.enabled is the persistent one). */
   sessionEnabled = true;
   /** Session override of routing.dryRun (/router dryrun on|off); undefined follows the config. */
@@ -106,10 +108,12 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   ) {
     this.now = deps.now ?? system.now;
     this.random = deps.random ?? system.random;
-    this.configFile = deps.configFile ?? configPath();
     this.env = deps.env ?? system.env;
-    this.store = new Store(deps.stateDir ?? stateDir());
-    this.gateway = deps.gateway ?? new StdioGateway(defaultGatewayCommand());
+    this.configFile = deps.configFile ?? configPath(this.env);
+    this.store = new Store(deps.stateDir ?? stateDir(this.env));
+    const gateway = gatewayCommand(this.env);
+    this.gatewayProblem = deps.gateway ? undefined : gateway.problem;
+    this.gateway = deps.gateway ?? new StdioGateway(gateway.command);
     this.client = new SystemOneClient({ gateway: this.gateway, now: this.now });
     this.breaker = new CircuitBreaker(() => this.cfg.circuitBreaker, this.now);
     this.config = new ConfigEditor({
@@ -144,6 +148,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     const { config, warnings } = loadConfig(this.configFile, this.env);
     this.cfg = config;
     this.warnings = warnings.map(warningText);
+    if (this.gatewayProblem) this.warnings.push(this.gatewayProblem);
     try {
       this.learning = parseLearning(this.store.readJson(LEARNING_FILE));
     } catch (err) {

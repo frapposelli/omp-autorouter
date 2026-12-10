@@ -243,7 +243,7 @@ export const boundaries = [
     rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }, "codeAsText") },
   },
   {
-    files: ["test/**"],
+    files: ["test/**", "e2e/**"],
     // Tests hand the code deliberately malformed values, which takes a double assertion.
     rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_TESTS }, "doubleAssertion") },
   },

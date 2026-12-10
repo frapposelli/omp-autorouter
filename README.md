@@ -429,16 +429,21 @@ What leaves the machine, and where it is stored:
 
 ```
 bun install                     # once: the development tools and omp's type declarations
-bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests
+bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests, end to end
 bun test                        # the tests alone (need no install)
 bun test test/editor.test.ts    # one file
 bun test -t "circuit breaker"   # the tests whose name matches
+bun run e2e                     # the extension in a real omp (the pinned one), with a scripted judge
+bun run sandbox -- "/router status" "/router test tier:complex design the cache"
+                                # that same real omp for your own commands: prints each report
 bun run format                  # rewrite files in Prettier's style
 ```
 
 Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp run check`).
 
 The tests need no network, judge or omp session, and read nothing from your environment or your files: each test gets a directory of its own for its config file and state (`useSandbox` in `test/helpers.ts`), so they pass in any order and one file at a time. There is one test file per part of the router (`test/config.test.ts`, `learning.test.ts`, `models.test.ts`, `evaluator.test.ts`, `gateway.test.ts`, `editor.test.ts`, `router.test.ts`, …): the gateway tests talk to a real child process speaking the stdio protocol, the router tests drive the extension through a fake host (`mockHost` in `test/helpers.ts`) that is type-checked against the same description of omp the router itself uses (`src/host/port.ts`), and whose events are checked against omp's own event types.
+
+`bun run sandbox` and `bun run e2e` start the omp pinned in `devDependencies` in RPC mode with this working tree as its only extension, an empty home directory, a config file and state directory of their own, and `scripts/fake-judge.ts` in place of `omp auth-gateway` (through `OMP_AUTOROUTER_GATEWAY`, a JSON array naming the command to run instead). Nothing of yours is read and no model is called: only `/router …` commands are accepted, and those never reach the agent. The judge answers by rule: `tier:<name>` in the prompt picks that tier, `confidence:<n>` sets the confidence, `--judge down` makes every request fail. `--omp omp` runs your installed omp instead of the pinned one; `--keep` leaves the directory behind for inspection.
 
 The sources are in four directories under `src/`, and a directory's name says what its code may depend on:
 

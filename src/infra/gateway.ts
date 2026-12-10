@@ -188,8 +188,27 @@ export class StdioGateway implements GatewayTransport {
   }
 }
 
-/** The omp executable running this extension (compiled Bun binary) or `omp` from PATH. */
-export function defaultGatewayCommand(): string[] {
+/**
+ * The command that speaks the judge gateway protocol: `omp auth-gateway stdio`, run with the omp
+ * executable this extension is loaded in (a compiled Bun binary) or `omp` from PATH.
+ * OMP_AUTOROUTER_GATEWAY, a JSON array of strings, replaces it: `bun run sandbox` uses that to put a
+ * scripted judge behind a real omp. A value that is not such an array is not used, and `problem` says so.
+ */
+export function gatewayCommand(env: NodeJS.ProcessEnv = process.env): { command: string[]; problem?: string } {
   const exe = /(^|\/)omp$/.test(process.execPath) ? process.execPath : "omp";
-  return [exe, "auth-gateway", "stdio"];
+  const own = [exe, "auth-gateway", "stdio"];
+  const raw = env.OMP_AUTOROUTER_GATEWAY;
+  if (!raw) return { command: own };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = undefined;
+  }
+  if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((x): x is string => typeof x === "string"))
+    return { command: parsed };
+  return {
+    command: own,
+    problem: 'OMP_AUTOROUTER_GATEWAY is not a JSON array of strings (like ["cmd", "arg"]): using omp\'s own gateway',
+  };
 }

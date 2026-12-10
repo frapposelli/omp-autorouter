@@ -19,14 +19,16 @@
   ],
   "main": "index.ts",
   "scripts": {
-    "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun test",
+    "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun test && bun run e2e",
     "typecheck": "tsc -p .",
     "lint": "eslint .",
     "unused": "knip",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "bun test",
-    "test:lint": "bun test/lint-rules.ts"
+    "test:lint": "bun test/lint-rules.ts",
+    "e2e": "bun test ./e2e/host.e2e.ts",
+    "sandbox": "bun scripts/sandbox.ts"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": "*",

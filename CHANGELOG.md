@@ -104,6 +104,10 @@ All notable changes to this project are documented here. The format follows
   (changing the wording without a new version fails), the newest release in `CHANGELOG.md` is `version` in
   `package.json`, and the workflow pins its actions to commits, uses the Bun the types describe, and runs every step
   of `bun run check`. A pushed `v*` tag must equal the package version.
+- `bun run sandbox -- "/router …"` runs `/router` commands in a real omp (the one pinned in `devDependencies`) with
+  this working tree as its only extension, an empty home directory and a scripted judge, and prints each report.
+  `bun run e2e` asserts on the same thing and runs in CI. For both, `OMP_AUTOROUTER_GATEWAY` (a JSON array) names a
+  command to run in place of `omp auth-gateway stdio`.
 
 ## [0.3.0] - 2026-12-10
 
