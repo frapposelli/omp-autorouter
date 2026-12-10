@@ -84,6 +84,22 @@ function moveStats(s: LearningState, from: string, to: string): void {
   delete s.tiers[from];
 }
 
+const SKIP_TTL_MS = 10 * 60_000;
+
+/** Non-empty trimmed lowercase lines: what a submission looks like once it is queued and joined with others. */
+function textLines(text: string): string[] {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** `needle` occurs in `hay` as consecutive whole entries. */
+function containsRun(hay: readonly string[], needle: readonly string[]): boolean {
+  for (let i = 0; i + needle.length <= hay.length; i++) if (needle.every((n, k) => hay[i + k] === n)) return true;
+  return false;
+}
+
 function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -106,8 +122,10 @@ export class Autorouter {
   private lastDecision: DecisionRecord | undefined;
   private lastClassifierError: string | undefined;
   private sessionId = "";
-  /** Normalized texts of submissions `input` skipped; consumed by the matching before_agent_start. */
-  private readonly skipped = new Set<string>();
+  /** Bumped when the session changes; a classification that finishes in another epoch is dropped. */
+  private epoch = 0;
+  /** Submissions `input` skipped, as lines; consumed by the matching before_agent_start. */
+  private skipped: Array<{ lines: string[]; at: number }> = [];
   /** In-flight judge scoring jobs; drained (briefly) at shutdown so short-lived `omp -p` runs still record them. */
   private readonly scoring = new Set<Promise<void>>();
 
@@ -196,27 +214,28 @@ export class Autorouter {
 
   /**
    * Record a submission `input` deliberately did not route (a steer/follow-up while streaming), so the
-   * `before_agent_start` that fires when its batch is dequeued — possibly much later, possibly joined
-   * with other queued messages — does not route it mid-run either.
+   * `before_agent_start` that fires when its batch is dequeued (possibly much later, possibly joined
+   * with other queued messages) does not route it mid-run either. Kept as whole lines, so a short steer
+   * ("ok") cannot suppress a later prompt that merely contains it; entries expire after ten minutes.
    */
-  markSkipped(text: string): void {
-    const t = normalizeForHash(text);
-    if (!t) return;
-    this.skipped.add(t);
-    if (this.skipped.size > 64) this.skipped.delete(this.skipped.values().next().value as string);
+  markSkipped(text: string, now = Date.now()): void {
+    const lines = textLines(text);
+    if (!lines.length) return;
+    this.skipped.push({ lines, at: now });
+    if (this.skipped.length > 64) this.skipped.shift();
   }
 
-  /** True (and consumed) when a dequeued batch contains a submission `input` skipped. */
-  private consumeSkipped(text: string): boolean {
-    if (!this.skipped.size) return false;
-    const batch = normalizeForHash(text);
+  /** True (and consumed) when a dequeued batch contains, as whole consecutive lines, a submission `input` skipped. */
+  private consumeSkipped(text: string, now = Date.now()): boolean {
+    this.skipped = this.skipped.filter((s) => now - s.at < SKIP_TTL_MS);
+    if (!this.skipped.length) return false;
+    const batch = textLines(text);
     let hit = false;
-    for (const s of this.skipped) {
-      if (batch.includes(s)) {
-        this.skipped.delete(s);
-        hit = true;
-      }
-    }
+    this.skipped = this.skipped.filter((s) => {
+      const found = containsRun(batch, s.lines);
+      hit ||= found;
+      return !found;
+    });
     return hit;
   }
 
@@ -225,16 +244,22 @@ export class Autorouter {
     const sid = safeSessionId(ctx);
     if (sid === this.sessionId) return;
     this.sessionId = sid;
+    // Anything still in flight for the old session must not act on this one (see `route`).
+    this.epoch++;
     this.pending = undefined;
     this.lastDecision = undefined;
     this.recent.clear();
-    this.skipped.clear();
+    this.skipped = [];
+    // `/router off` and `/router dryrun` are per session: a new session starts from the configuration.
+    this.sessionEnabled = true;
+    this.sessionDry = undefined;
   }
 
   async route(text: string, ctx: ExtensionContext, trigger: string, images = false): Promise<DecisionRecord | undefined> {
     if (!this.active) return undefined;
     if (ctx.agent && ctx.agent.kind !== "main") return undefined;
     this.syncSession(ctx);
+    const epoch = this.epoch;
     if (this.skipReason(text)) return undefined;
     if (this.consumeSkipped(text)) return undefined;
     const now = Date.now();
@@ -280,6 +305,10 @@ export class Autorouter {
       reason = `unavailable:${err instanceof ClassifierError ? err.code : "error"}`;
       if (this.cfg.routing.onUnavailable === "default") selected = this.cfg.routing.defaultTier;
     }
+
+    // The session changed while the judge was thinking (/new, resume): this answer belongs to a session
+    // that is gone, and applying it would switch the new session's model and plant a stale decision.
+    if (this.epoch !== epoch || safeSessionId(ctx) !== this.sessionId) return undefined;
 
     const tier = this.tier(selected);
     let action: "switch" | "keep" = "keep";
@@ -600,7 +629,8 @@ export class Autorouter {
   }
 
   feedback(good: boolean, note?: string): Row[] {
-    const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision").pop();
+    // Only this session's decisions can be rated: the log also holds other sessions' and other processes'.
+    const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision" && r.sessionId === this.sessionId).pop();
     if (!d) return [outcome("warn", "no routing decision to rate yet")];
     if (d.dryRun) return [outcome("warn", `last decision (${d.id}) was a dry run: nothing was routed, so there is nothing to rate`)];
     const tier = d.selectedTier ?? d.classified;

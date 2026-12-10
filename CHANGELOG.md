@@ -15,6 +15,13 @@ All notable changes to this project are documented here. The format follows
   GitHub noreply address. The history was rewritten for this, so commit ids changed again.
 
 ### Fixed
+- A classification still running when the session changed (`/new`, resume, switch) applied its answer to the new
+  session: it switched the new session's model and planted a stale decision that a later manual model change was
+  judged against. The answer is now dropped.
+- `/router off` and `/router dryrun` survived `/new`; they now reset with the session, as documented.
+  `/router good|bad` could rate another session's (or process's) decision from the log; it only rates this session's.
+- A steer typed while the agent was streaming suppressed any later prompt containing its text (a steer "ok" swallowed
+  "why does the token refresh…"). Skipped steers are now matched as whole lines and expire after ten minutes.
 - A config section of the wrong type (`"routing": null`, `"evaluator": 5`) made the extension fail to load, so
   `/router` was not available to repair the file. Such a section now falls back to its defaults with a warning.
 - Redaction missed common secret shapes: `DB_PASSWORD=…`, `"apiKey": "…"`, quoted values with spaces, `token=…`,

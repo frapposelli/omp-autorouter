@@ -392,9 +392,12 @@ test("thinking is clamped to each model's supported efforts", () => {
 class FakeGateway implements GatewayTransport {
   calls: Array<{ path: string; body: unknown }> = [];
   closed = false;
+  /** When set, replies wait for it: a classification "in flight". */
+  hold: Promise<void> | undefined;
   constructor(private readonly reply: (path: string, body: unknown) => GatewayResponse | Error) {}
   async request(path: string, body: unknown): Promise<GatewayResponse> {
     this.calls.push({ path, body });
+    if (this.hold) await this.hold;
     const r = this.reply(path, body);
     if (r instanceof Error) throw r;
     return r;
@@ -504,6 +507,86 @@ test("integration: classifier failure keeps the current model; factory wires han
   await m.commands.router.handler("config set routing.minConfidence 0.6", m.ctx);
   assert.equal(JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8")).routing.minConfidence, 0.6);
 });
+const otherSession = (m: ReturnType<typeof mockHost>, id = "sess-2") => ({ ...(m.ctx as object), sessionManager: { getBranch: () => [], getSessionId: () => id } }) as unknown as ExtensionContext;
+
+test("session switch while a classification is in flight: the old session's answer is dropped", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  router.saveLearning();
+  const logPath = path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl");
+  const before = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
+  const release = Promise.withResolvers<void>();
+  m.gateway.hold = release.promise;
+  const inFlight = router.route("design the sharding scheme for the orders table", m.ctx, "input");
+  await tick(5);
+  assert.equal(m.gateway.calls.length, 1, "the judge is being asked");
+  router.syncSession(otherSession(m)); // /new, resume or session switch
+  release.resolve();
+  assert.equal(await inFlight, undefined, "no decision for a session that is gone");
+  assert.equal(m.host.setModelCalls.length, 0, "the new session's model was not switched");
+  assert.equal(key(m.host.current), "p/start");
+  assert.equal(router.statusView(otherSession(m)).last, undefined, "no stale last decision");
+  assert.equal(plainRows(router.feedback(false)).includes("recorded"), false, "nothing of the old session to rate");
+  assert.equal(fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "", before, "nothing logged");
+  // and the next prompt of the new session routes normally
+  m.gateway.hold = undefined;
+  const d = await router.route("design the replication scheme for the orders table", otherSession(m), "input");
+  assert.equal(d?.action, "switch");
+  assert.equal(d?.sessionId, "sess-2");
+});
+test("per-session switches reset with the session; /router bad only rates this session's decisions", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  router.saveLearning();
+  const d1 = await router.route("design the sharding scheme for the orders table", m.ctx, "input");
+  assert.ok(d1);
+  await router.command("off", m.ctx);
+  await router.command("dryrun on", m.ctx);
+  assert.deepEqual([router.active, router.dry], [false, true]);
+  const s2 = otherSession(m);
+  router.syncSession(s2);
+  assert.deepEqual([router.active, router.dry], [true, false], "/new starts from the configuration again");
+  // the log still holds session 1's decision, but it is not session 2's to rate
+  const rated = plainRows(router.feedback(false));
+  assert.match(rated, /no routing decision to rate yet/);
+  assert.equal(router.learning.tiers.complex?.n ?? 0, 0, "no penalty was recorded against session 1's decision");
+  const d2 = await router.route("design the replication scheme for the orders table", s2, "input");
+  assert.match(plainRows(router.feedback(false)), new RegExp(`decision ${d2?.id}`));
+  // config-level dry run is not touched by a session change
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { dryRun: true } }));
+  router.reload();
+  router.syncSession(otherSession(m, "sess-3"));
+  assert.equal(router.dry, true);
+});
+test("skipped steers match whole lines and expire: a short steer does not swallow later prompts", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "complex");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  router.saveLearning();
+  const route = (text: string) => router.route(text, m.ctx, "before_agent_start");
+  router.syncSession(m.ctx); // as the input handler does before it marks a steer
+  router.markSkipped("ok");
+  assert.ok(await route("why does the token refresh deadlock under load?"), "'token' contains 'ok' but is not the line 'ok'");
+  assert.equal(await route("first note\r\n  OK  \r\nsecond note"), undefined, "the steer as one of the lines of a joined batch is consumed");
+  assert.ok(await route("another real prompt about the scheduler"), "consumed once");
+  // multi-line steer: all its lines, in order
+  router.markSkipped("step one\nstep two");
+  assert.ok(await route("step two\nstep one"), "same lines in another order is a different message");
+  assert.equal(await route("preface\n\nstep one\nstep two"), undefined);
+  // entries expire
+  router.markSkipped("remember to rerun the benchmarks", Date.now() - 11 * 60_000);
+  assert.ok(await route("remember to rerun the benchmarks"), "a steer older than ten minutes is forgotten");
+  router.markSkipped("");
+  router.markSkipped("   \n ");
+  assert.ok(await route("a prompt after empty steers"));
+});
+
 test("subagent mapping resolves tier names and role aliases", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } } }));
   const m = mockHost(() => "simple");
