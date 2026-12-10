@@ -692,10 +692,10 @@ export class Autorouter {
 
   // ── subagents ────────────────────────────────────────────────────────────
 
-  subagentModel(event: { agent?: { name?: string }; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
+  subagentModel(event: { agent?: string; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
     const rs = this.cfg.routing.routeSubagents;
     if (!this.active || !rs.enabled || this.dry) return undefined;
-    const name = event.agent?.name;
+    const name = event.agent;
     const role = event.modelRole;
     const raw = (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ?? (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
     if (!raw) return undefined;

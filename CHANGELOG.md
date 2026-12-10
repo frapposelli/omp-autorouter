@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- `routing.routeSubagents.byAgentName` never matched: omp's `before_subagent_spawn` event carries the agent name as a
+  string, and the router read it as an object. Mappings by agent name now apply; `byRole` was unaffected.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

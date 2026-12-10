@@ -606,9 +606,18 @@ test("subagent mapping resolves tier names and role aliases", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } } }));
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
-  assert.equal(router.subagentModel({ agent: { name: "explore" } }, m.ctx)?.model, "local/qwen");
+  assert.equal(router.subagentModel({ agent: "explore" }, m.ctx)?.model, "local/qwen");
   assert.equal(router.subagentModel({ modelRole: "task" }, m.ctx)?.model, "x/y");
-  assert.equal(router.subagentModel({ agent: { name: "other" } }, m.ctx), undefined);
+  assert.equal(router.subagentModel({ agent: "other" }, m.ctx), undefined);
+});
+test("before_subagent_spawn: the event omp emits (agent is the definition name) reaches byAgentName", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" } } } }));
+  const m = mockHost(() => "simple");
+  registerAutorouter(m.pi, { gateway: m.gateway });
+  // The event as omp's structured-subagent dispatch builds it.
+  const spawn = (agent: string) => m.handlers.before_subagent_spawn({ type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] }, m.ctx);
+  assert.equal(spawn("explore")?.model, "local/qwen");
+  assert.equal(spawn("other"), undefined);
 });
 
 // ── omp judge models through `omp auth-gateway stdio` ───────────────────────
@@ -1414,7 +1423,7 @@ test("handlers never throw: a broken config still registers /router, and a hosti
     ["session_start", {}],
     ["input", { text: "another prompt that needs routing please", source: "interactive" }],
     ["before_agent_start", { prompt: "yet another prompt that needs routing" }],
-    ["before_subagent_spawn", { agent: { name: "x" } }],
+    ["before_subagent_spawn", { agent: "x" }],
     ["session_shutdown", {}],
   ];
   for (const [name, event] of events) await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
