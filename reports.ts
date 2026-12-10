@@ -1,6 +1,6 @@
 // Row builders for every `/router` subcommand. Pure data in, rows out (see report.ts).
 
-import type { LiveReport, OfflineReport } from "./backtest.ts";
+import type { CorpusReport, LiveReport, OfflineReport } from "./backtest.ts";
 import { percentile } from "./backtest.ts";
 import type { Row, Seg } from "./report.ts";
 import { BLANK, biasSeg, kv, meter, outcome, seg, title, tierToken } from "./report.ts";
@@ -300,7 +300,7 @@ const pct = (n: number, d: number) => (d ? `${((100 * n) / d).toFixed(1)}%` : "n
 export function backtestRows(v: {
   offline: OfflineReport;
   live?: LiveReport;
-  corpus?: LiveReport & { labeled: number; distribution: Record<string, number> };
+  corpus?: CorpusReport;
   tiers: string[];
   corpusFile: string;
   corpusEmpty: boolean;
@@ -353,6 +353,7 @@ export function backtestRows(v: {
   }
   if (v.corpus) {
     rows.push(...matrix(v.corpus, `Corpus`, v.corpus.labeled));
+    if (v.corpus.unknownLabels) rows.push([seg(`  ! ${v.corpus.unknownLabels} item${v.corpus.unknownLabels === 1 ? " has" : "s have"} an expected tier that is not configured; scored as unlabeled`, "warning")]);
     if (v.corpusEmpty) rows.push([seg("  empty: add {\"prompt\",\"expected\"} lines to ", "warning"), seg(v.corpusFile, "dim")]);
   }
   rows.push(BLANK, kv("report", seg(v.reportFile, "dim")));

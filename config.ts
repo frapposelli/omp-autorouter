@@ -325,6 +325,10 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         w.push(`tiers[${i}]: missing/invalid name, skipped`);
         continue;
       }
+      if (isReservedName(t.name)) {
+        w.push(`tiers[${i}]: "${t.name}" is a reserved name, skipped`);
+        continue;
+      }
       if (seen.has(t.name)) {
         w.push(`tiers[${i}]: duplicate name "${t.name}", skipped`);
         continue;
@@ -528,11 +532,20 @@ export function unsetPath(obj: Record<string, unknown>, dotted: string): boolean
   return true;
 }
 
+/**
+ * Names every JavaScript object already has (`constructor`, `toString`, `valueOf`, …). Tier names key
+ * the learning and report tables, where such a name would read or overwrite a built-in.
+ */
+export function isReservedName(name: string): boolean {
+  return name in Object.prototype;
+}
+
 const TIER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,23}$/;
 
 /** Why `name` cannot be a tier name (the judge answers with it), or undefined when it is fine. */
 export function tierNameError(name: string, names: readonly string[], selfIndex?: number): string | undefined {
   if (!TIER_NAME.test(name)) return "start with a letter; then letters, digits, - or _ (max 24)";
+  if (isReservedName(name)) return `"${name}" is a reserved name`;
   const clash = names.findIndex((n, i) => i !== selfIndex && n.toLowerCase() === name.toLowerCase());
   return clash >= 0 ? `"${names[clash]}" already exists` : undefined;
 }

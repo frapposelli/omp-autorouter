@@ -112,9 +112,9 @@ How the pool is built for `auto`:
 1. Start from every authenticated model.
 2. Filter it with `models.include`, `models.exclude`, and `models.maxCost`. Globs match `provider/id`; cost is input + output USD per 1M tokens.
 3. When `latestOnly` is on, keep only the newest revision of each model family.
-4. Rank the rest by price, then revision, then context window.
+4. Rank the rest by price. Models of the same price are ranked by the parameter count in their id when both name one (`…-9b` below `…-35b`), then by revision and context window.
 
-By default (`select.prefer: "position"`), tiers are spread evenly across that ranking. The lowest tier gets the cheapest model, which is often a free local one. The highest tier gets the most capable model. Per-tier `select` narrows the choice: `include`, `exclude`, `minContext`, `maxCost`, `requireReasoning`, and `prefer` (`position`, `cheapest`, or `best`). Each tier's thinking level is clamped to the efforts its model supports. For example, `off` on a model that requires an effort becomes that model's lowest effort.
+By default (`select.prefer: "position"`), tiers are spread evenly across that ranking. The lowest tier gets the cheapest model, which is often a free local one. The highest tier gets the most capable model. Models that cost the same (several free local models, or a flat-rate plan) are still spread across the tiers. A model that is listed twice, as a local file path and as its alias, counts once, and the alias is used. With equal prices and no size in the names the router has nothing to rank by, so pin those tiers by hand. Per-tier `select` narrows the choice: `include`, `exclude`, `minContext`, `maxCost`, `requireReasoning`, and `prefer` (`position`, `cheapest`, or `best`). Each tier's thinking level is clamped to the efforts its model supports. For example, `off` on a model that requires an effort becomes that model's lowest effort.
 
 Candidates are also checked against the turn itself. A model is skipped, and the next candidate or nearest pool model is used, in two cases:
 - the current context plus the prompt would fill more than 75% of the model's window, because switching would force omp to compact history first;

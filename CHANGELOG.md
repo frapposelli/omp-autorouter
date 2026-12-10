@@ -24,6 +24,12 @@ All notable changes to this project are documented here. The format follows
 - A reward that is not a finite number (a damaged log line) turned every bias into NaN on `/router learn rebuild`.
 - Undo in the editor rolled back everything learned since the change; it now restores only the stats that a tier
   rename or delete moved. Renaming a tier to its own name no longer deletes its stats.
+- With several models at the same price (free local models, a flat-rate plan) every tier resolved to the same model.
+  Equal-priced models are now spread across the tiers, ranked by the parameter count in their names when present;
+  only a model listed twice (file path and alias) is treated as one.
+- A tier named `constructor`, `toString` or similar corrupted the learning state; such names are now refused.
+  A corpus line with `"expected": "__proto__"` could modify `Object.prototype` for the whole omp process; labels
+  that are not configured tiers are now scored as unlabeled and reported, and count tables only use own keys.
 - Exceptions in the `retry_fallback_applied` and `session_shutdown` handlers, and in `/router` output, are contained.
 
 ## [0.2.0] - 2026-12-10

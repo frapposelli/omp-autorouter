@@ -29,8 +29,18 @@ function key(t: string | null): string {
   return t ?? "(keep)";
 }
 
+/**
+ * Count tables are keyed by text read from files (log entries, corpus labels), so every access is to
+ * an own property: a key such as `__proto__` or `constructor` is counted like any other and can never
+ * reach Object.prototype.
+ */
+function setOwn<T>(m: Record<string, T>, k: string, v: T): T {
+  Object.defineProperty(m, k, { value: v, writable: true, enumerable: true, configurable: true });
+  return v;
+}
+
 function bump(m: Record<string, number>, k: string): void {
-  m[k] = (m[k] ?? 0) + 1;
+  setOwn(m, k, (Object.hasOwn(m, k) ? m[k] : 0) + 1);
 }
 
 /** Net reward per decision id (sum of all its outcomes). */
@@ -107,6 +117,13 @@ export interface LiveReport {
   errorSamples: string[];
 }
 
+export interface CorpusReport extends LiveReport {
+  labeled: number;
+  /** Items whose `expected` is not a configured tier; scored as unlabeled. */
+  unknownLabels: number;
+  distribution: Record<string, number>;
+}
+
 function emptyLive(): LiveReport {
   return { attempted: 0, ok: 0, errors: 0, agree: 0, confusion: {}, latencies: [], errorSamples: [] };
 }
@@ -115,8 +132,7 @@ function record(rep: LiveReport, expected: string, got: string, latencyMs: numbe
   rep.ok++;
   rep.latencies.push(latencyMs);
   if (expected === got) rep.agree++;
-  rep.confusion[expected] ??= {};
-  bump(rep.confusion[expected], got);
+  bump(Object.hasOwn(rep.confusion, expected) ? rep.confusion[expected] : setOwn(rep.confusion, expected, {}), got);
 }
 
 /** Re-classify logged prompt excerpts; compares against the originally classified tier. */
@@ -141,9 +157,13 @@ export async function liveBacktest(
   return rep;
 }
 
-/** Score a labeled corpus; unlabeled items only contribute to the distribution/latency. */
-export async function corpusBacktest(items: readonly CorpusItem[], cfg: AutorouterConfig, classify: Classify): Promise<LiveReport & { labeled: number; distribution: Record<string, number> }> {
-  const rep = { ...emptyLive(), labeled: 0, distribution: {} as Record<string, number> };
+/**
+ * Score a labeled corpus; unlabeled items only contribute to the distribution/latency. A label that is
+ * not a configured tier cannot be scored: the item counts as unlabeled and is reported in `unknownLabels`.
+ */
+export async function corpusBacktest(items: readonly CorpusItem[], cfg: AutorouterConfig, classify: Classify): Promise<CorpusReport> {
+  const rep: CorpusReport = { ...emptyLive(), labeled: 0, unknownLabels: 0, distribution: {} };
+  const tiers = new Set(cfg.tiers.map((t) => t.name));
   const usable = items.filter((i) => typeof i?.prompt === "string" && i.prompt.trim()).slice(0, cfg.backtest.maxLive);
   rep.attempted = usable.length;
   const stateChars = cfg.evaluator.omp.stateChars;
@@ -151,10 +171,11 @@ export async function corpusBacktest(items: readonly CorpusItem[], cfg: Autorout
     try {
       const c = await classify(buildState({ prompt: item.prompt, historyMessages: 0, stateChars }));
       bump(rep.distribution, c.choice);
-      if (item.expected) {
+      if (typeof item.expected === "string" && tiers.has(item.expected)) {
         rep.labeled++;
         record(rep, item.expected, c.choice, c.latencyMs);
       } else {
+        if (item.expected !== undefined && item.expected !== null && item.expected !== "") rep.unknownLabels++;
         rep.ok++;
         rep.latencies.push(c.latencyMs);
       }

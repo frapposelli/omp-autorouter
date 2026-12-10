@@ -8,9 +8,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { corpusBacktest, offlineBacktest } from "../backtest.ts";
+import { corpusBacktest, liveBacktest, offlineBacktest } from "../backtest.ts";
 import type { AutorouterConfig } from "../config.ts";
-import { DEFAULT_CONFIG, deepMerge, loadConfig, setPath, suggestKey, unknownKeyWarnings, validateConfig } from "../config.ts";
+import { DEFAULT_CONFIG, deepMerge, isReservedName, loadConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, validateConfig } from "../config.ts";
 import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
@@ -19,7 +19,7 @@ import { GatewayUnavailableError, StdioGateway } from "../gateway.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../learning.ts";
 import { Store } from "../store.ts";
 import type { CatalogModel } from "../models.ts";
-import { buildPool, effectiveThinking, resolveTier } from "../models.ts";
+import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../models.ts";
 import { select } from "../policy.ts";
 import { buildState } from "../state.ts";
 import type { Weave } from "../statusbar.ts";
@@ -273,6 +273,7 @@ test("corpus backtest builds a confusion matrix", async () => {
     async (s) => ({ source: "omp", choice: s.current_task === "race" ? "standard" : "simple", confidence: 0.9, probabilities: null, latencyMs: 5 }),
   );
   assert.equal(r.labeled, 2);
+  assert.equal(r.unknownLabels, 0);
   assert.equal(r.agree, 1);
   assert.equal(r.confusion.complex.standard, 1);
 });
@@ -306,6 +307,67 @@ test("auto spreads default tiers across providers; complex requires reasoning", 
   assert.deepEqual(picks, ["local/qwen", "cloud/mid-2", "cloud/top"]);
   const capped = cfgWith({ tiers: [{ name: "a", model: "auto" }, { name: "b", model: "auto", select: { maxCost: 15, prefer: "best" } }] });
   assert.deepEqual(capped.tiers.map((t, i) => key(resolveTier(t, i, capped, facade()).model)), ["local/qwen", "cloud/mid-2"]);
+});
+test("auto: models of the same price still spread the tiers; only a model listed twice collapses", () => {
+  const cfg = cfgWith({});
+  const pick = (list: CatalogModel[]) => cfg.tiers.map((t, i) => key(resolveTier({ ...t, select: { ...t.select, requireReasoning: false } }, i, cfg, facade(list)).model));
+  const free = (id: string): CatalogModel => ({ provider: "local", id, cost: { input: 0, output: 0 } });
+  // Five free local models, listed out of order: ranked by the parameter count in their names.
+  assert.deepEqual(pick([free("big-35b"), free("tiny-1b"), free("huge-70b"), free("small-3b"), free("mid-9b")]), ["local/tiny-1b", "local/mid-9b", "local/huge-70b"]);
+  // Three models at one (zero) price with nothing to rank them by: three different models, not one.
+  const flat = pick([free("haiku"), free("sonnet"), free("opus")]);
+  assert.equal(new Set(flat).size, 3, `collapsed: ${flat.join(", ")}`);
+  // Same for a paid flat-rate pool.
+  const paid = pick(["a", "bb", "ccc", "dddd"].map((id) => ({ provider: "sub", id, cost: { input: 3, output: 3 } })));
+  assert.equal(new Set(paid).size, 3, `collapsed: ${paid.join(", ")}`);
+  // A model listed twice (file path and alias) is one model: the alias is used, the other tiers are unaffected.
+  const twice = pick([free("/models/Qwen4-35B-A3B/UD-Q4.gguf"), free("qwen4-35b-a3b"), { provider: "cloud", id: "mid", cost: { input: 2, output: 10 } }, { provider: "cloud", id: "top", cost: { input: 5, output: 25 } }]);
+  assert.deepEqual(twice, ["local/qwen4-35b-a3b", "cloud/mid", "cloud/top"]);
+  // Two different free models are not "the same model" just because the price matches.
+  assert.deepEqual(pick([free("alpha-7b"), free("beta-7b"), { provider: "cloud", id: "top", cost: { input: 5, output: 25 } }]).slice(0, 2).sort(), ["local/alpha-7b", "local/beta-7b"]);
+  assert.deepEqual(["qwen4-35b-a3b", "lfm2.5-350m", "gemma-3-1b", "/m/Llama-3.1-70B-Instruct", "claude-opus-5-5", "phi-4"].map(sizeHint), [35, 0.35, 1, 70, undefined, undefined]);
+});
+test("reserved names cannot become tiers, and file-supplied keys never reach Object.prototype", async () => {
+  for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
+    assert.equal(isReservedName(name), true);
+    assert.match(tierNameError(name, ["simple"]) ?? "", /reserved name/);
+  }
+  assert.equal(isReservedName("complex"), false);
+  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: [{ name: "constructor", model: "auto" }, { name: "simple", model: "auto" }, { name: "complex", model: "auto" }] }) as AutorouterConfig);
+  assert.deepEqual(config.tiers.map((t) => t.name), ["simple", "complex"]);
+  assert.ok(warnings.some((w) => /"constructor" is a reserved name/.test(w)));
+
+  // Learning: a hostile state file and a tier list that somehow holds a reserved name do no harm.
+  const cfg = cfgWith({ learning: { minSamples: 0 } });
+  const hostile = { ...cfg, tiers: [...cfg.tiers, { ...cfg.tiers[2], name: "constructor" }] };
+  const s = parseLearning(JSON.parse('{"v":1,"updatedAt":1,"tiers":{"constructor":{"bias":9,"gate":9,"n":9},"__proto__":{"bias":9},"complex":{"bias":0.2,"gate":0.1,"n":3,"rewardSum":0,"positive":0,"negative":0}}}'));
+  assert.deepEqual(Object.keys(s.tiers), ["complex"]);
+  applyReward(s, hostile, "constructor", -1, "explicit");
+  applyReward(s, hostile, "complex", -1, "explicit");
+  assert.deepEqual(Object.keys(s.tiers).sort(), ["complex", "simple", "standard"]);
+  for (const v of Object.values(tierParams(s, hostile).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
+  assert.equal(typeof Object, "function");
+  assert.equal(Object.hasOwn(Object, "n"), false, "Object itself was not used as a stats record");
+
+  // Backtests: labels and logged tier names come from files.
+  const judge = async () => ({ source: "omp" as const, choice: "simple", confidence: 0.9, probabilities: null, latencyMs: 1 });
+  const corpus = await corpusBacktest(
+    [{ prompt: "a", expected: "__proto__" }, { prompt: "b", expected: "constructor" }, { prompt: "c", expected: "complex" }, { prompt: "d", expected: "no-such-tier" }, { prompt: "e" }],
+    cfg,
+    judge,
+  );
+  assert.deepEqual([corpus.labeled, corpus.unknownLabels, corpus.agree, corpus.ok], [1, 3, 0, 5]);
+  assert.deepEqual(Object.keys(corpus.confusion), ["complex"]);
+  assert.equal(corpus.confusion.complex.simple, 1);
+  const decision = (classified: string) => ({ v: 1, kind: "decision", id: classified, ts: 1, excerpt: "some prompt", classified, selectedTier: classified, confidence: 0.9, probabilities: null, reason: "classified" }) as never;
+  const live = await liveBacktest([decision("__proto__"), decision("constructor"), decision("complex")], cfg, judge);
+  assert.deepEqual(Object.keys(live.confusion).sort(), ["__proto__", "complex", "constructor"]);
+  assert.equal(live.confusion.constructor.simple, 1, "an odd logged name is counted like any other");
+  assert.equal(Object.hasOwn(Object.prototype, "simple"), false, "Object.prototype is untouched");
+  assert.equal(({} as Record<string, unknown>).simple, undefined);
+  assert.equal(Object.hasOwn(Object, "simple"), false);
+  const offline = offlineBacktest([{ ...(decision("complex") as object), selectedTier: "constructor" } as never, decision("complex")], [], cfg, tierParams(s, cfg));
+  assert.deepEqual(offline.before, { constructor: 1, complex: 1 });
 });
 test("explicit candidate lists fall back past unresolvable or unauthenticated models", () => {
   const cfg = cfgWith({ tiers: [{ name: "a", model: ["@missing", "cloud/mid-1", "cloud/top"] }, { name: "b", model: ["@fast"] }] });

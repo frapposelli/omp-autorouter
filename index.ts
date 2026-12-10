@@ -5,7 +5,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayTransport } from "./gateway.ts";
 import { StdioGateway, defaultGatewayCommand } from "./gateway.ts";
-import type { LiveReport } from "./backtest.ts";
+import type { CorpusReport, LiveReport } from "./backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, renderLive, renderOffline } from "./backtest.ts";
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import {
@@ -1035,7 +1035,7 @@ export class Autorouter {
       liveReport = await liveBacktest(decisions, this.cfg, classify);
       sections.push(renderLive("Live re-classification of logged excerpts", liveReport, tiers), "");
     }
-    let corpusReport: Awaited<ReturnType<typeof corpusBacktest>> | undefined;
+    let corpusReport: CorpusReport | undefined;
     let corpusItems = 0;
     if (corpus) {
       const items = this.store.readJsonl<CorpusItem>(CORPUS_FILE);

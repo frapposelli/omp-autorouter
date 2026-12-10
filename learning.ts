@@ -3,6 +3,7 @@
 // Pure module.
 
 import type { AutorouterConfig } from "./config.ts";
+import { isReservedName } from "./config.ts";
 import type { TierParams } from "./policy.ts";
 import { isRecord } from "./textutil.ts";
 import type { OutcomeRecord } from "./types.ts";
@@ -32,7 +33,7 @@ export function parseLearning(raw: unknown): LearningState {
   const s = emptyLearning();
   if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.tiers)) return s;
   for (const [name, t] of Object.entries(raw.tiers)) {
-    if (!isRecord(t)) continue;
+    if (!isRecord(t) || isReservedName(name)) continue;
     s.tiers[name] = {
       bias: finite(t.bias),
       gate: finite(t.gate),
@@ -51,7 +52,8 @@ function finite(v: unknown): number {
 }
 
 function stats(s: LearningState, tier: string): TierStats {
-  s.tiers[tier] ??= { bias: 0, gate: 0, n: 0, rewardSum: 0, positive: 0, negative: 0 };
+  // Own entries only: `s.tiers.constructor` would otherwise find Object's and "update" a built-in.
+  if (!Object.hasOwn(s.tiers, tier)) s.tiers[tier] = { bias: 0, gate: 0, n: 0, rewardSum: 0, positive: 0, negative: 0 };
   return s.tiers[tier];
 }
 
@@ -87,7 +89,7 @@ export function applyReward(
   source: string,
   ts = Date.now(),
 ): void {
-  const names = cfg.tiers.map((t) => t.name);
+  const names = cfg.tiers.map((t) => t.name).filter((n) => !isReservedName(n));
   if (!names.includes(tier) || !Number.isFinite(reward)) return;
   const r = Math.max(-1, Math.min(1, reward));
   const t = stats(s, tier);
@@ -148,8 +150,9 @@ export function tierParams(s: LearningState, cfg: AutorouterConfig): TierParams 
   const bias: Record<string, number> = {};
   const gates: Record<string, number> = {};
   for (const { name } of cfg.tiers) {
-    bias[name] = s.tiers[name]?.bias ?? 0;
-    gates[name] = s.tiers[name]?.gate ?? 0;
+    const t = Object.hasOwn(s.tiers, name) ? s.tiers[name] : undefined;
+    bias[name] = t?.bias ?? 0;
+    gates[name] = t?.gate ?? 0;
   }
   return { bias, gates };
 }

@@ -96,14 +96,39 @@ function latestOnly(models: readonly CatalogModel[]): CatalogModel[] {
   return [...best.values()];
 }
 
-/** Ascending capability: price, then newer revision, then shorter id, then larger context. */
+/**
+ * Parameter count named in a model id, in billions ("qwen4-35b-a3b" → 35, "lfm2.5-350m" → 0.35).
+ * Among models of the same price (free local ones above all) it is the only capability signal there is.
+ */
+export function sizeHint(id: string): number | undefined {
+  const m = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)([bm])(?![a-z0-9])/i.exec(id);
+  if (!m) return undefined;
+  const n = Number.parseFloat(m[1]);
+  return m[2].toLowerCase() === "b" ? n : n / 1000;
+}
+
+/** Ascending capability: price, then parameter count when both ids name one, then newer revision, shorter id, larger context. */
 function capabilityOrder(a: CatalogModel, b: CatalogModel): number {
+  const sa = sizeHint(a.id);
+  const sb = sizeHint(b.id);
   return (
     price(a) - price(b) ||
+    (sa !== undefined && sb !== undefined ? sa - sb : 0) ||
     compareRevision(a.identity?.revision, b.identity?.revision) ||
     b.id.length - a.id.length ||
     (a.contextWindow ?? 0) - (b.contextWindow ?? 0)
   );
+}
+
+/**
+ * The same model listed twice: equal price, and one id is a path that contains the other
+ * ("/models/Qwen4-35B-A3B/x.gguf" and its alias "qwen4-35b-a3b", or "openai/gpt-x" behind a proxy).
+ */
+function sameModel(a: CatalogModel, b: CatalogModel): boolean {
+  if (a === b) return true;
+  if (price(a) !== price(b)) return false;
+  const [long, short] = a.id.length >= b.id.length ? [a.id.toLowerCase(), b.id.toLowerCase()] : [b.id.toLowerCase(), a.id.toLowerCase()];
+  return short.length >= 3 && long.includes("/") && long.includes(short);
 }
 
 /** The global pool every `auto` tier draws from, ordered by ascending capability. */
@@ -151,9 +176,9 @@ export function autoPick(pool: readonly CatalogModel[], index: number, count: nu
       bestDist = d;
     }
   }
-  // Same price, different capability (e.g. a local model listed twice): take the strongest.
-  const p = price(best);
-  return eligible.findLast((m) => price(m) === p) ?? best;
+  // A model listed twice ranks as two entries; take the later one (the alias, not the file path).
+  // Other models of the same price keep their own place, so equal prices still spread the tiers.
+  return eligible.findLast((m) => sameModel(m, best)) ?? best;
 }
 
 export interface TierResolution {
