@@ -73,6 +73,9 @@ export const STATS_ONLY_SOURCES: Record<string, true> = { auto_retry: true };
  */
 export const CLEAN_TURN_SOURCE = "turn_ok";
 
+/** Outcome sources from `verify` and the verdict each one maps to (see applyVerdict). */
+export const VERIFY_VERDICTS: Record<string, "insufficient" | "ok"> = { verify_fail: "insufficient", verify_pass: "ok" };
+
 /**
  * Apply one reward (−1…+1) to the tier a decision routed to.
  * - Statistics always accumulate; a reward that is not a finite number is ignored outright.
@@ -107,6 +110,13 @@ export function applyReward(
   }
   if (source.startsWith("judge_")) {
     applyVerdict(s, cfg, tier, source.slice(6), Math.abs(r));
+    return;
+  }
+  // Verification is directional like a judge verdict, but objective: failing checks say the tier
+  // was not enough for the work, passing checks say it was (gate decay only, so the busiest tier
+  // cannot ratchet from passes).
+  if (Object.hasOwn(VERIFY_VERDICTS, source)) {
+    applyVerdict(s, cfg, tier, VERIFY_VERDICTS[source], Math.abs(r));
     return;
   }
   t.bias = clamp(t.bias + L.lr * r, -L.maxBias, L.maxBias);

@@ -85,6 +85,35 @@ function moveStats(s: LearningState, from: string, to: string): void {
 }
 
 const SKIP_TTL_MS = 10 * 60_000;
+/** First line of the continuation `verify` hands the agent; a prompt carrying it is never routed. */
+export const VERIFY_MARKER = "[autorouter verify]";
+/** Tools whose successful result means the run changed files (`verify.onlyAfterEdits`). */
+const EDIT_TOOLS: Record<string, true> = { edit: true, write: true, ast_edit: true, resolve: true, task: true };
+/** Task assignments remembered between the `task` tool call and its subagents' spawns. */
+const MAX_TASK_TEXTS = 64;
+
+/** Verification state for the latest routed prompt of the session. */
+interface VerifyRun {
+  /** Decision the next verification result is credited to (moves to the escalated decision). */
+  decisionId: string | undefined;
+  tier: string | null;
+  /** Verification passes run for this prompt. */
+  attempts: number;
+  /** Failures since the last escalation. */
+  failures: number;
+  /** Files changed since the last pass. */
+  dirty: boolean;
+}
+
+type CheckResult = { ok: true } | { ok: false; command: string; code: number; killed: boolean; output: string; aborted?: boolean };
+
+/** Subagent spawn as omp 19.4 sends it (`agent` is the agent name); the object form is accepted too. */
+export interface SubagentSpawnLike {
+  agent?: string | { name?: string };
+  modelRole?: string;
+  parentToolCallId?: string;
+  itemIndex?: number;
+}
 const SKIP_MATCH_CHARS = 4000;
 const FATAL_CONFIG_WARNING = /need at least 2 valid tiers|expected an object, using defaults|reserved name, skipped|duplicate name/;
 
@@ -130,6 +159,9 @@ export class Autorouter {
   private skipped: Array<{ lines: string[]; at: number }> = [];
   /** In-flight judge scoring jobs; drained (briefly) at shutdown so short-lived `omp -p` runs still record them. */
   private readonly scoring = new Set<Promise<void>>();
+  /** `task` tool assignments by `<toolCallId>:<item index>`, consumed when that subagent spawns. */
+  private readonly taskTexts = new Map<string, string>();
+  private verifyRun: VerifyRun | undefined;
 
   constructor(
     private readonly pi: ExtensionAPI,
@@ -263,6 +295,8 @@ export class Autorouter {
     this.lastDecision = undefined;
     this.recent.clear();
     this.skipped = [];
+    this.taskTexts.clear();
+    this.verifyRun = undefined;
     // `/router off` and `/router dryrun` are per session: a new session starts from the configuration.
     this.sessionEnabled = true;
     this.sessionDry = undefined;
@@ -274,6 +308,8 @@ export class Autorouter {
     this.syncSession(ctx);
     const epoch = this.epoch;
     if (this.skipReason(text)) return undefined;
+    // A verification continuation is part of the run it checks, not a new prompt.
+    if (text.includes(VERIFY_MARKER)) return undefined;
     if (this.consumeSkipped(text)) return undefined;
     const now = Date.now();
     if (this.seen(text, now)) return undefined;
@@ -396,6 +432,8 @@ export class Autorouter {
       !dry && selected && tier && target && current === modelKey(target)
         ? { decisionId: decision.id, tier: selected, modelKey: current, penalized: false, settled: false, fallbackApplied: false, failed: false, prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined }
         : undefined;
+    // A new prompt starts a new verification run; in a dry run nothing was routed, so nothing is verified.
+    this.verifyRun = dry ? undefined : { decisionId: this.pending?.decisionId, tier: this.pending?.tier ?? null, attempts: 0, failures: 0, dirty: false };
     this.updateStatus(ctx, decision, classification?.cached === true);
     if (this.cfg.routing.notify && ctx.hasUI && action === "switch") ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
     else if (this.cfg.routing.notify && ctx.hasUI && wouldSwitch) ctx.ui.notify(`autorouter (dry run): would switch → ${decision.targetModelId} ${decision.thinking ?? ""}`.trim(), "info");
@@ -692,13 +730,50 @@ export class Autorouter {
 
   // ── subagents ────────────────────────────────────────────────────────────
 
-  subagentModel(event: { agent?: { name?: string }; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
+  /**
+   * Remember the assignments of a `task` tool call so each subagent it spawns can be classified on
+   * its own work (`routing.routeSubagents.classify`). Flat calls are item 0; batches prefix the
+   * shared `context` to every item.
+   */
+  noteTaskCall(event: { toolName?: string; toolCallId?: string; input?: unknown }): void {
+    if (event.toolName !== "task" || !event.toolCallId || !isRecord(event.input)) return;
     const rs = this.cfg.routing.routeSubagents;
-    if (!this.active || !rs.enabled || this.dry) return undefined;
-    const name = event.agent?.name;
+    if (!this.active || !rs.enabled || !rs.classify) return;
+    const input = event.input;
+    const context = typeof input.context === "string" ? input.context.trim() : "";
+    const items: unknown[] = Array.isArray(input.tasks) ? input.tasks : [input];
+    items.forEach((item, i) => {
+      if (!isRecord(item) || typeof item.task !== "string" || !item.task.trim()) return;
+      this.taskTexts.set(`${event.toolCallId}:${i}`, [context, item.task.trim()].filter(Boolean).join("\n\n"));
+    });
+    // Spawns that never happen (a refused call) must not keep text forever.
+    for (const k of this.taskTexts.keys()) {
+      if (this.taskTexts.size <= MAX_TASK_TEXTS) break;
+      this.taskTexts.delete(k);
+    }
+  }
+
+  /**
+   * Model for a subagent spawn. Explicit mappings (byAgentName, then byRole) win; otherwise, with
+   * `classify` on, a role-routed `task` spawn is classified on its own assignment and gets that
+   * tier's model. A spawn the caller pinned to a model (no role), or with no known assignment, is
+   * left unchanged.
+   */
+  async subagentModel(event: SubagentSpawnLike, ctx?: ExtensionContext): Promise<{ model: string; note: string } | undefined> {
+    const rs = this.cfg.routing.routeSubagents;
+    const textKey = event.parentToolCallId !== undefined ? `${event.parentToolCallId}:${event.itemIndex ?? 0}` : undefined;
+    const text = textKey ? this.taskTexts.get(textKey) : undefined;
+    if (textKey) this.taskTexts.delete(textKey);
+    if (!this.active || !rs.enabled) return undefined;
+    // omp sends the agent name as a string; older builds and tests pass { name }.
+    const name = typeof event.agent === "string" ? event.agent : event.agent?.name;
     const role = event.modelRole;
     const raw = (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ?? (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
-    if (!raw) return undefined;
+    if (!raw) {
+      if (!rs.classify || !text || !ctx || role === undefined) return undefined;
+      return this.routeSubagent(text, name ?? "task", ctx);
+    }
+    if (this.dry) return undefined;
     const tier = this.tier(raw);
     if (tier) {
       // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
@@ -721,6 +796,205 @@ export class Autorouter {
     return { model: raw, note: `autorouter: mapped → ${raw}` };
   }
 
+  /**
+   * Classify one subagent assignment and resolve its tier. The child starts with a fresh context, so
+   * only its own assignment is sent to the judge and counted for the fit check. Logged like any
+   * decision (trigger `subagent:<agent>`), but it does not become the session's last decision:
+   * `/router good|bad` keeps rating what the user asked for.
+   */
+  private async routeSubagent(text: string, agent: string, ctx: ExtensionContext): Promise<{ model: string; note: string } | undefined> {
+    this.syncSession(ctx);
+    const epoch = this.epoch;
+    const dry = this.dry;
+    const params = tierParams(this.learning, this.cfg);
+    const state = buildState({ prompt: text, branch: [], historyMessages: 0, stateChars: this.stateChars() });
+    const started = Date.now();
+    let classification: Classification | undefined;
+    let selected: string | null = null;
+    let reason: string;
+    try {
+      classification = await this.client.classify(state, this.cfg);
+      this.lastClassifierError = undefined;
+      const sel = select(classification, this.cfg, params);
+      selected = sel.tier;
+      reason = sel.reason;
+    } catch (err) {
+      const msg = err instanceof ClassifierError ? `${err.code}: ${err.message}` : String((err as Error)?.message ?? err);
+      this.lastClassifierError = msg;
+      reason = `unavailable:${err instanceof ClassifierError ? err.code : "error"}`;
+      if (this.cfg.routing.onUnavailable === "default") selected = this.cfg.routing.defaultTier;
+    }
+    if (this.epoch !== epoch || safeSessionId(ctx) !== this.sessionId) return undefined;
+    const tier = this.tier(selected);
+    const blocked = this.breaker.blocked();
+    const res = tier ? resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, { contextTokens: Math.ceil(text.length / 4), images: false }, blocked) : undefined;
+    if (tier && !res?.model) reason = `unresolved:${res?.tried.join(", ") ?? ""}`;
+    const target = res?.model;
+    const thinking = target && tier ? (this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking) : undefined;
+    const decision: DecisionRecord = {
+      v: 1,
+      kind: "decision",
+      id: newId(),
+      ts: started,
+      sessionId: safeSessionId(ctx),
+      trigger: `subagent:${agent}`,
+      promptHash: this.store.keyedHash(normalizeForHash(text)),
+      excerpt: this.cfg.logging.promptExcerpts ? excerpt(redact(text), this.cfg.logging.excerptChars) : undefined,
+      evaluator: classification ? classification.source : "none",
+      evaluatorModel: classification?.model ?? null,
+      classified: classification?.choice ?? null,
+      confidence: classification?.confidence ?? null,
+      probabilities: classification?.probabilities ?? null,
+      bias: params.bias,
+      gates: params.gates,
+      selectedTier: selected,
+      // The spawn's model is replaced, not the session's: "switch" means the child got this tier's model.
+      action: target && !dry ? "switch" : "keep",
+      reason,
+      targetSpec: res?.via ?? null,
+      targetModelId: target ? modelKey(target) : null,
+      tried: res?.tried,
+      thinking,
+      dryRun: dry || undefined,
+      wouldSwitch: dry && target ? true : undefined,
+      circuit: blocked.size ? [...blocked] : undefined,
+      latencyMs: Date.now() - started,
+      contextTokens: Math.ceil(text.length / 4),
+      rubric: RUBRIC_VERSION,
+    };
+    this.persist(decision);
+    if (!target || dry || !tier) return undefined;
+    return { model: modelKey(target), note: `autorouter: ${agent} classified ${tier.name} (${res?.via}) → ${modelKey(target)}` };
+  }
+
+  // ── verification ─────────────────────────────────────────────────────────
+
+  /** A tool finished in the main session: a successful edit marks the run as needing verification. */
+  noteToolResult(event: { toolName?: string; isError?: boolean }): void {
+    if (this.verifyRun && event.toolName && Object.hasOwn(EDIT_TOOLS, event.toolName) && !event.isError) this.verifyRun.dirty = true;
+  }
+
+  /**
+   * The main agent is about to stop. Run the configured checks; on failure, credit the routed tier
+   * with a failure, escalate one tier after `escalateAfter` failures, and hand the agent the failing
+   * output as a continuation, up to `maxAttempts` passes per prompt.
+   */
+  async onSessionStop(ctx: ExtensionContext, signal?: AbortSignal): Promise<{ continue: true; additionalContext: string } | undefined> {
+    const v = this.cfg.verify;
+    const run = this.verifyRun;
+    if (!this.active || this.dry || !v.enabled || !v.commands.length || !run) return undefined;
+    if (v.onlyAfterEdits && !run.dirty) return undefined;
+    if (run.attempts >= v.maxAttempts) return undefined;
+    run.attempts++;
+    run.dirty = false;
+    const result = await this.runChecks(ctx, signal);
+    // The session moved on (/new) or the stop was aborted while the checks ran: nothing to report.
+    if (this.verifyRun !== run || signal?.aborted || (!result.ok && result.aborted)) return undefined;
+    const weight = this.cfg.learning.verifyWeight;
+    if (result.ok) {
+      if (run.decisionId && run.tier && weight > 0) this.reward(run.decisionId, run.tier, weight, "verify_pass", `attempt ${run.attempts}`);
+      if (ctx.hasUI) ctx.ui.notify(`autorouter: checks pass (attempt ${run.attempts})`, "info");
+      this.verifyRun = undefined;
+      return undefined;
+    }
+    const what = `\`${result.command}\` ${result.killed ? "timed out" : `exited with code ${result.code}`}`;
+    if (run.decisionId && run.tier && weight > 0) this.reward(run.decisionId, run.tier, -weight, "verify_fail", `${result.command} → ${result.killed ? "timeout" : result.code}`);
+    run.failures++;
+    if (run.attempts >= v.maxAttempts) {
+      this.warnOnce(ctx, `verify:${run.decisionId}:${run.attempts}`, `checks still failing after ${run.attempts} attempt${run.attempts === 1 ? "" : "s"} (${what}); stopping`);
+      return undefined;
+    }
+    let escalated: string | undefined;
+    if (v.escalateAfter > 0 && run.failures >= v.escalateAfter) escalated = await this.escalate(run, ctx);
+    const lines = [
+      VERIFY_MARKER,
+      `Verification failed (attempt ${run.attempts} of ${v.maxAttempts}): ${what}.`,
+      result.output ? `Output (last ${v.outputChars} characters):\n${result.output}` : "No output.",
+      "Find the cause, fix it, and finish the task. The same checks run again when you stop.",
+    ];
+    if (escalated) lines.push(`(The session moved up to tier ${escalated} for this attempt.)`);
+    return { continue: true, additionalContext: lines.join("\n\n") };
+  }
+
+  /** Run `verify.commands` in order with `sh -c`; the first failure ends the pass. */
+  private async runChecks(ctx: ExtensionContext, signal?: AbortSignal): Promise<CheckResult> {
+    const v = this.cfg.verify;
+    for (const command of v.commands) {
+      let r: { stdout: string; stderr: string; code: number; killed: boolean };
+      try {
+        r = await this.pi.exec("sh", ["-c", command], { timeout: v.timeoutMs, cwd: ctx.cwd, signal });
+      } catch (err) {
+        return { ok: false, command, code: -1, killed: false, output: `could not run: ${(err as Error)?.message ?? err}`, aborted: signal?.aborted };
+      }
+      if (signal?.aborted) return { ok: false, command, code: r.code, killed: r.killed, output: "", aborted: true };
+      if (r.code !== 0 || r.killed) {
+        const out = [r.stdout, r.stderr].map((x) => String(x ?? "").trimEnd()).filter(Boolean).join("\n");
+        return { ok: false, command, code: r.code, killed: r.killed, output: out.length > v.outputChars ? `…${out.slice(-v.outputChars)}` : out };
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Move the session one tier above the run's tier, logged as a decision (trigger `verify`) that
+   * later verification results are credited to. Returns "tier (provider/id)", or undefined when
+   * there is no tier above, no model fits, or the switch was refused.
+   */
+  private async escalate(run: VerifyRun, ctx: ExtensionContext): Promise<string | undefined> {
+    const i = this.cfg.tiers.findIndex((t) => t.name === run.tier);
+    const next = i >= 0 ? this.cfg.tiers[i + 1] : undefined;
+    if (!next) return undefined;
+    const currentKey = modelKey(ctx.models.current()) || undefined;
+    const contextTokens = ctx.getContextUsage()?.tokens ?? 0;
+    const blocked = this.breaker.blocked();
+    const res = resolveTier(next, i + 1, this.cfg, ctx.models, undefined, { contextTokens, images: false, currentKey }, blocked);
+    if (!res.model) return undefined;
+    try {
+      await this.apply(res.model, next, ctx);
+    } catch (err) {
+      this.noteFailure(ctx, modelKey(res.model), `switch failed: ${(err as Error)?.message ?? err}`);
+      return undefined;
+    }
+    const target = modelKey(res.model);
+    if (modelKey(ctx.models.current()) !== target) return undefined;
+    const params = tierParams(this.learning, this.cfg);
+    const decision: DecisionRecord = {
+      v: 1,
+      kind: "decision",
+      id: newId(),
+      ts: Date.now(),
+      sessionId: safeSessionId(ctx),
+      trigger: "verify",
+      promptHash: "",
+      evaluator: "none",
+      evaluatorModel: null,
+      classified: null,
+      confidence: null,
+      probabilities: null,
+      bias: params.bias,
+      gates: params.gates,
+      selectedTier: next.name,
+      action: "switch",
+      reason: `escalate:verify_fail ${run.tier}→${next.name}`,
+      targetSpec: res.via,
+      targetModelId: target,
+      tried: res.tried,
+      thinking: this.cfg.models.clampThinking ? effectiveThinking(next.thinking, res.model) : next.thinking,
+      latencyMs: 0,
+      contextTokens,
+      rubric: RUBRIC_VERSION,
+    };
+    this.persist(decision);
+    this.lastDecision = decision;
+    // The next prompt must not read this switch as a manual override of the previous decision.
+    this.pending = { decisionId: decision.id, tier: next.name, modelKey: target, penalized: false, settled: false, fallbackApplied: false, failed: false };
+    run.decisionId = decision.id;
+    run.tier = next.name;
+    run.failures = 0;
+    this.updateStatus(ctx, decision);
+    if (ctx.hasUI) ctx.ui.notify(`autorouter: checks failing, moving up to ${next.name} → ${target}`, "warning");
+    return `${next.name} (${target})`;
+  }
 
   modelsView(ctx: ExtensionContext): Row[] {
     const all = ctx.models.list();
@@ -1324,11 +1598,38 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
     return undefined;
   });
 
-  pi.on("before_subagent_spawn", (event, ctx) => {
+  pi.on("before_subagent_spawn", async (event, ctx) => {
     try {
-      return get().subagentModel(event, ctx);
+      return await get().subagentModel(event, ctx);
     } catch (err) {
       pi.logger?.error?.(`autorouter before_subagent_spawn: ${(err as Error)?.message}`);
+      return undefined;
+    }
+  });
+
+  // `task` assignments, so each subagent can be classified on its own step (routeSubagents.classify).
+  pi.on("tool_call", (event, _ctx) => {
+    try {
+      get().noteTaskCall(event);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter tool_call: ${(err as Error)?.message}`);
+    }
+    return undefined;
+  });
+  pi.on("tool_result", (event, ctx) => {
+    try {
+      if (ctx.agent?.kind === "main") get().noteToolResult(event);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter tool_result: ${(err as Error)?.message}`);
+    }
+    return undefined;
+  });
+  pi.on("session_stop", async (event, ctx) => {
+    try {
+      if (ctx.agent && ctx.agent.kind !== "main") return undefined;
+      return await get().onSessionStop(ctx, event.signal);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter session_stop: ${(err as Error)?.message}`);
       return undefined;
     }
   });

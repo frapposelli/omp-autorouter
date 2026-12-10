@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- `routing.routeSubagents.classify`: each `task` subagent is classified on its own assignment (the batch's shared
+  context plus the item's task) and spawned on that tier's model, so a long run split into steps gets a model per
+  step. Mappings and caller-pinned models take precedence; decisions are logged with trigger `subagent:<agent>` and
+  do not replace the session's decision that `/router good|bad` rates.
+- `verify`: configured checks (tests, lint, build) run when the main agent is about to stop after a routed prompt.
+  A failure continues the run with the failing output (omp's `session_stop` hook), up to `verify.maxAttempts`;
+  after `verify.escalateAfter` failures the session moves one tier up. Results are logged as `verify_fail` /
+  `verify_pass` outcomes and move learning directionally (failure: bias toward the tier above; pass: gate decay
+  only), weighted by `learning.verifyWeight`.
+- README: Subagents, Verification and Long-running tasks sections.
+
+### Fixed
+- `routing.routeSubagents.byAgentName` never matched on omp 19.4, which sends the spawned agent's name as a string
+  rather than an object. Both shapes are accepted.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
