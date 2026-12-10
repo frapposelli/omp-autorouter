@@ -4,11 +4,12 @@
 // small examples and prove each one fires on the bad form and stays quiet on the good one.
 
 import js from "@eslint/js";
+import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 const SOURCES = ["**/*.ts", "**/*.tsx"];
 
-/** @type {import("typescript-eslint").ConfigArray} */
+/** @type {import("eslint").Linter.Config[]} */
 export const boundaries = [
   {
     files: SOURCES,
@@ -41,17 +42,12 @@ export const boundaries = [
   },
 ];
 
-export default tseslint.config(
+export default defineConfig(
   { ignores: ["node_modules/"] },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,
   {
-    languageOptions: {
-      parserOptions: {
-        projectService: { allowDefaultProject: ["eslint.config.js"] },
-        tsconfigRootDir: import.meta.dirname,
-      },
-    },
+    languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
     linterOptions: { reportUnusedDisableDirectives: "error" },
     rules: {
       // This code parses terminal input and scrubs control characters out of untrusted text: matching them is the point.

@@ -428,16 +428,25 @@ What leaves the machine, and where it is stored:
 ## Tests
 
 ```
-bun install                     # once: TypeScript and omp's type declarations (development only)
-bun run typecheck               # the sources and tests against omp's real types
-bun test/run.ts                 # the tests
+bun install                     # once: the development tools and omp's type declarations
+bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests
+bun test/run.ts                 # the tests alone (need no install)
+bun run format                  # rewrite files in Prettier's style
 ```
 
-Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp test/run.ts`).
+Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp run check`).
 
-The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. A test also fails if a source file imports `@oh-my-pi/*` at runtime at the top level, because only the omp host provides those packages.
+The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host.
 
-The type check runs against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides fails the build; `test/types/host-contract.ts` holds the cases it must reject. GitHub Actions runs the type check and the tests on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). Installing the extension still needs no install step: the dev dependencies are only for working on it.
+The static checks, all of which fail the build:
+
+- **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/host-contract.ts` holds the cases it must reject.
+- **Lint** (`bun run lint`, ESLint with typescript-eslint's type-aware rules, configured in `eslint.config.js`). The repository's own rules say in their message what to do instead; `test/lint-rules.ts` proves each one fires on the form it bans and accepts the form it recommends. The first: omp's packages may only be imported as types or through `import()`, because only a running omp provides them.
+- **Format** (`bun run format:check`, Prettier).
+
+`eslint-suppressions.json` lists violations that existed when a rule was introduced. It is debt, not policy: a new violation fails, an entry that no longer occurs fails until it is pruned (`eslint . --prune-suppressions`), and `bun run lint:debt` prints the count.
+
+GitHub Actions runs all of it on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). Installing the extension still needs no install step: the dev dependencies are only for working on it.
 
 ## Changelog
 

@@ -15,6 +15,12 @@ All notable changes to this project are documented here. The format follows
   declarations, pinned as dev dependencies, and CI fails on any error. The router's view of a model
   (`CatalogModel`) is checked against omp's `Model` instead of mirrored by hand, and model selection is generic over
   it, so the model handed to `setModel` is omp's own object by type as well as in fact.
+- ESLint (typescript-eslint, type-aware recommended rules) and a Prettier format check now run in CI, and the
+  sources were reformatted once (`.git-blame-ignore-revs` lists that commit). The rule that omp's packages are only
+  imported as types or dynamically moved from a regular expression in the test file to a lint rule, which also
+  catches multi-line imports; `test/lint-rules.ts` tests the repository's rules. Violations that predate a rule are
+  listed in `eslint-suppressions.json` and counted by `bun run lint:debt` (78 at introduction, 76 of them in the
+  test file).
 
 ## [0.3.0] - 2026-12-10
 

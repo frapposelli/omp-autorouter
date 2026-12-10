@@ -27,5 +27,13 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Type check
         run: bun run typecheck
+      - name: Lint
+        run: bun run lint
+      - name: Format check
+        run: bun run format:check
+      - name: Lint rule tests
+        run: bun run test:lint
       - name: Run tests
         run: bun test/run.ts
+      - name: Allowed lint violations (debt)
+        run: bun run lint:debt | tee -a "$GITHUB_STEP_SUMMARY"

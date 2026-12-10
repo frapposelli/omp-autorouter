@@ -1,0 +1,90 @@
+// Proves each repository lint rule fires on the form it bans and stays quiet on the form it recommends.
+// Run with `bun test/lint-rules.ts` (needs the dev dependencies).
+//
+// The rules under test are the `boundaries` blocks of eslint.config.js: they need no type information,
+// so an example is a string of code and the path it pretends to live at.
+
+import * as assert from "node:assert/strict";
+import { ESLint } from "eslint";
+import tseslint from "typescript-eslint";
+import { boundaries } from "../eslint.config.js";
+
+interface Case {
+  name: string;
+  /** Path the example pretends to live at; rules are scoped by path. */
+  file: string;
+  code: string;
+  /** One pattern per expected message, in order. Empty: the example must be clean. */
+  errors: RegExp[];
+}
+
+const cases: Case[] = [
+  {
+    name: "host packages: a runtime import is refused, and the message names the alternatives",
+    file: "policy.ts",
+    code: 'import { logger } from "@oh-my-pi/pi-coding-agent";\nlogger.warn("x");\n',
+    errors: [/exist only inside a running omp.*import type.*dynamic `import\(\)`/s],
+  },
+  {
+    name: "host packages: a multi-line runtime import is refused too",
+    file: "index.ts",
+    code: 'import {\n  logger,\n} from "@oh-my-pi/pi-coding-agent";\nlogger.warn("x");\n',
+    errors: [/exist only inside a running omp/],
+  },
+  {
+    name: "host packages: a deep runtime import and a re-export are refused",
+    file: "models.ts",
+    code: 'import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";\nexport { signal } from "@oh-my-pi/pi-tui";\nlookup("x");\n',
+    errors: [/exist only inside a running omp/, /exist only inside a running omp/],
+  },
+  {
+    name: "host packages: type imports and dynamic imports are fine",
+    file: "index.ts",
+    code: 'import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";\nexport async function f(pi: ExtensionAPI) {\n  const m = await import("@oh-my-pi/pi-coding-agent/config/registry");\n  return [pi, m];\n}\n',
+    errors: [],
+  },
+  {
+    name: "host packages: configview.tsx is the module that may import the JSX runtime",
+    file: "configview.tsx",
+    code: 'import { signal } from "@oh-my-pi/pi-tui";\nexport const rev = signal(0);\n',
+    errors: [],
+  },
+  {
+    name: "configview.tsx: a static import is refused; import() and type imports are fine",
+    file: "index.ts",
+    code: 'import { configNode } from "./configview.tsx";\nimport type { configNode as T } from "./configview.tsx";\nexport const load = () => import("./configview.tsx");\nexport const x: T = configNode;\n',
+    errors: [/needs omp's JSX runtime.*dynamic `import\(\)`/s],
+  },
+];
+
+const eslint = new ESLint({
+  overrideConfigFile: true,
+  overrideConfig: [
+    {
+      files: ["**/*.ts", "**/*.tsx"],
+      languageOptions: { parser: tseslint.parser },
+      plugins: { "@typescript-eslint": tseslint.plugin },
+    },
+    ...boundaries,
+  ],
+});
+
+let failed = 0;
+for (const c of cases) {
+  try {
+    const [result] = await eslint.lintText(c.code, { filePath: c.file });
+    const messages = result.messages.map((m) => m.message);
+    assert.equal(
+      messages.length,
+      c.errors.length,
+      `expected ${c.errors.length} message(s), got:\n${messages.join("\n") || "(none)"}`,
+    );
+    c.errors.forEach((pattern, i) => assert.match(messages[i], pattern));
+    console.log(`ok   ${c.name}`);
+  } catch (err) {
+    failed++;
+    console.log(`FAIL ${c.name}\n     ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+console.log(`\n${cases.length - failed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

@@ -19,8 +19,14 @@
   ],
   "main": "index.ts",
   "scripts": {
+    "check": "tsc -p . && eslint . && prettier --check . && bun test/lint-rules.ts && bun test/run.ts",
     "typecheck": "tsc -p .",
-    "test": "bun test/run.ts"
+    "lint": "eslint .",
+    "lint:debt": "bun scripts/lint-debt.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "bun test/run.ts",
+    "test:lint": "bun test/lint-rules.ts"
   },
   "peerDependencies": {
     "@oh-my-pi/pi-coding-agent": "*",
