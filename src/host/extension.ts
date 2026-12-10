@@ -155,6 +155,8 @@ export interface RouterDeps {
   configFile?: string;
   /** The directory of the decision log and the learned state. */
   stateDir?: string;
+  /** The environment the kill switch OMP_AUTOROUTER_DISABLED is read from. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export class Autorouter {
@@ -167,6 +169,7 @@ export class Autorouter {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly configFile: string;
+  private readonly env: NodeJS.ProcessEnv;
   /** Session-scoped kill switch toggled by /router on|off (config.enabled is the persistent one). */
   sessionEnabled = true;
   /** Session override of routing.dryRun (/router dryrun on|off); undefined follows the config. */
@@ -192,6 +195,7 @@ export class Autorouter {
     this.now = deps.now ?? system.now;
     this.random = deps.random ?? system.random;
     this.configFile = deps.configFile ?? configPath();
+    this.env = deps.env ?? system.env;
     this.store = new Store(deps.stateDir ?? stateDir());
     this.gateway = deps.gateway ?? new StdioGateway(defaultGatewayCommand());
     this.client = new SystemOneClient({ gateway: this.gateway, now: this.now });
@@ -219,7 +223,7 @@ export class Autorouter {
   }
 
   reload(): void {
-    const { config, warnings } = loadConfig(this.configFile);
+    const { config, warnings } = loadConfig(this.configFile, this.env);
     this.cfg = config;
     this.warnings = warnings.map(warningText);
     try {

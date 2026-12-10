@@ -430,13 +430,15 @@ What leaves the machine, and where it is stored:
 ```
 bun install                     # once: the development tools and omp's type declarations
 bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests
-bun test/run.ts                 # the tests alone (need no install)
+bun test                        # the tests alone (need no install)
+bun test test/editor.test.ts    # one file
+bun test -t "circuit breaker"   # the tests whose name matches
 bun run format                  # rewrite files in Prettier's style
 ```
 
 Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp run check`).
 
-The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host.
+The tests need no network, judge or omp session, and read nothing from your environment or your files: each test gets a directory of its own for its config file and state (`useSandbox` in `test/helpers.ts`), so they pass in any order and one file at a time. There is one test file per part of the router (`test/config.test.ts`, `learning.test.ts`, `models.test.ts`, `evaluator.test.ts`, `gateway.test.ts`, `editor.test.ts`, `router.test.ts`, …): the gateway tests talk to a real child process speaking the stdio protocol, the router tests drive the extension through a fake host.
 
 The sources are in four directories under `src/`, and a directory's name says what its code may depend on:
 
@@ -456,7 +458,7 @@ The static checks, all of which fail the build:
 - **Unused code** (`bun run unused`, knip): an export nothing imports, a file nothing reaches, or a dependency nothing uses is an error. Delete it, or drop the `export` if only its own file uses it.
 - **Format** (`bun run format:check`, Prettier).
 
-`eslint-suppressions.json` lists violations that existed when a rule was introduced. It is debt, not policy: a new violation fails, an entry that no longer occurs fails until it is pruned (`eslint . --prune-suppressions`), and `bun run lint:debt` prints the count.
+There is no list of allowed violations: every rule holds for every file.
 
 GitHub Actions runs all of it on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). Installing the extension still needs no install step: the dev dependencies are only for working on it.
 

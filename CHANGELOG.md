@@ -85,6 +85,10 @@ All notable changes to this project are documented here. The format follows
   handling that key or click, instead of from the code that draws the section. The list's state (not asked, loading,
   listed, failed) is one value instead of three fields. Tests no longer wait on timers (lint): they run the event
   loop one turn (`flush`).
+- The tests run under `bun test`, one file per part of the router, and each test gets its own config file and
+  state directory instead of sharing two paths set in the environment. They pass in any order and one file at a
+  time. `loadConfig` and `StdioGateway` take the environment as an argument. The list of allowed lint violations is
+  empty and gone.
 
 ## [0.3.0] - 2026-12-10
 

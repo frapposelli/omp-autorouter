@@ -97,7 +97,7 @@ const BANNED_IN_TESTS = {
   timer: {
     selector: 'CallExpression[callee.name="setTimeout"]',
     message:
-      "A test that waits on a timer is slow when it passes and fails when the machine is busy. Wait for the thing itself: `await flush()` (test/run.ts) runs everything that is already settled; for time passing, give the router a clock (`new Autorouter(pi, { now })`) and move it.",
+      "A test that waits on a timer is slow when it passes and fails when the machine is busy. Wait for the thing itself: `await flush()` (test/helpers.ts) runs everything that is already settled; for time passing, give the router a clock (`new Autorouter(pi, { now })`) and move it.",
   },
 };
 

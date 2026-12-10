@@ -32,7 +32,11 @@ export class StdioGateway implements GatewayTransport {
   private readonly waiting = new Map<number, Waiter>();
   private stderrTail = "";
 
-  constructor(private readonly command: readonly string[]) {}
+  /** `env` is the environment the child is given (minus BUN_BE_BUN, see `start`). */
+  constructor(
+    private readonly command: readonly string[],
+    private readonly env: NodeJS.ProcessEnv = process.env,
+  ) {}
 
   /** Start the child now (e.g. at session start) so the first prompt does not pay its startup. */
   warm(): void {
@@ -49,7 +53,7 @@ export class StdioGateway implements GatewayTransport {
     let child: ChildProcessWithoutNullStreams;
     try {
       // BUN_BE_BUN would turn the omp binary into the Bun CLI ("Script not found auth-gateway").
-      const { BUN_BE_BUN: _bun, ...env } = process.env;
+      const { BUN_BE_BUN: _bun, ...env } = this.env;
       child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     } catch (err) {
       this.ready = undefined;

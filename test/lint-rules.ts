@@ -275,7 +275,7 @@ const cases: Case[] = [
   },
   {
     name: "tests: waiting on a timer is refused in either form; one turn of the event loop is fine",
-    file: "test/run.ts",
+    file: "test/router.test.ts",
     code: [
       "export function sleep(ms: number): Promise<void> {",
       "  const { promise, resolve } = Promise.withResolvers<void>();",

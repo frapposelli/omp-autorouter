@@ -19,14 +19,13 @@
   ],
   "main": "index.ts",
   "scripts": {
-    "check": "tsc -p . && eslint . && knip && prettier --check . && bun test/lint-rules.ts && bun test/run.ts",
+    "check": "tsc -p . && eslint . && knip && prettier --check . && bun test/lint-rules.ts && bun test",
     "typecheck": "tsc -p .",
     "lint": "eslint .",
     "unused": "knip",
-    "lint:debt": "bun scripts/lint-debt.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "bun test/run.ts",
+    "test": "bun test",
     "test:lint": "bun test/lint-rules.ts"
   },
   "peerDependencies": {

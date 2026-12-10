@@ -49,7 +49,14 @@ export function writeUserConfig(file: string, data: Record<string, unknown>): vo
   fs.renameSync(tmp, target);
 }
 
-export function loadConfig(file: string = configPath()): {
+/**
+ * The config in effect: the defaults, the user's file over them, validated. `env` is where the kill
+ * switch OMP_AUTOROUTER_DISABLED is read.
+ */
+export function loadConfig(
+  file: string,
+  env: NodeJS.ProcessEnv = process.env,
+): {
   config: AutorouterConfig;
   warnings: ConfigWarning[];
   file: string;
@@ -70,6 +77,6 @@ export function loadConfig(file: string = configPath()): {
     pre.push({ path: "", message: `config ${file}: ${errorMessage(err)}; using defaults`, fatal: true });
     ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
   }
-  if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
+  if (env.OMP_AUTOROUTER_DISABLED && env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
   return { config, warnings: [...pre, ...warnings], file };
 }

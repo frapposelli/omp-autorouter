@@ -36,6 +36,4 @@ jobs:
       - name: Lint rule tests
         run: bun run test:lint
       - name: Run tests
-        run: bun test/run.ts
-      - name: Allowed lint violations (debt)
-        run: bun run lint:debt | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bun test
