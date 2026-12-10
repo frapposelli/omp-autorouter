@@ -93,6 +93,9 @@ All notable changes to this project are documented here. The format follows
   instead of taking omp's whole API. omp's objects and the tests' fake host are both checked against those types, so
   the fake is no longer cast to omp's types, and a fake event is checked against the payload omp declares for it.
   Lint refuses `as unknown as` in the sources.
+- What may be charged for a routed turn (a failure to the model's circuit, a penalty or a clean-turn reward to the
+  tier, a scoring request) is decided by one pure state machine (`src/domain/turn.ts`) instead of four methods that
+  shared mutable flags. A test runs every sequence of up to four events (54,240) against its rules.
 
 ## [0.3.0] - 2026-12-10
 

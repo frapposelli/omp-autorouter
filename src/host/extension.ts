@@ -40,7 +40,8 @@ import type { BranchEntryLike } from "../domain/state.ts";
 import { buildState, contentText } from "../domain/state.ts";
 import { errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "../domain/textutil.ts";
 import type { GatewayTransport } from "../domain/transport.ts";
-import { THINKING_LEVELS } from "../domain/types.ts";
+import type { Turn, TurnEvent } from "../domain/turn.ts";
+import { startTurn, turnStep } from "../domain/turn.ts";
 import type {
   Classification,
   DecisionRecord,
@@ -83,20 +84,6 @@ import type { HostModel, HostThinking, RouterContext, RouterHost, RouterRegistra
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
 const REPORT_TYPE = "omp-autorouter.report";
-
-interface Pending {
-  decisionId: string;
-  tier: string;
-  /** provider/id the router switched to (or kept) for this decision. */
-  modelKey: string;
-  penalized: boolean;
-  settled: boolean;
-  fallbackApplied: boolean;
-  /** A retry or fallback already counted against this model's circuit. */
-  failed: boolean;
-  /** Redacted, bounded prompt kept in memory only for judge scoring. */
-  prompt?: string;
-}
 
 /** What configview.tsx provides: the editor mounted as a node that also receives mouse reports and pastes. */
 interface ViewModule {
@@ -169,7 +156,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   readonly breaker: CircuitBreaker;
   private readonly recent = new Map<string, number>();
   private readonly warnedOnce = new Set<string>();
-  private pending: Pending | undefined;
+  private pending: Turn | undefined;
   private lastDecision: DecisionRecord | undefined;
   private lastClassifierError: string | undefined;
   private sessionId = "";
@@ -353,7 +340,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     const now = this.now();
     if (this.seen(text, now)) return undefined;
 
-    this.detectOverride(ctx);
+    this.turnEvent({ type: "next_prompt", currentModel: modelKey(ctx.models.current()) }, ctx);
     if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, renderChip({ kind: "classifying" }, ctx.ui.theme));
     // Prompt estimate (~4 chars/token) on top of what the session already holds.
     const contextTokens = Math.ceil(text.length / 4) + (ctx.getContextUsage()?.tokens ?? 0);
@@ -483,16 +470,12 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     const current = modelKey(ctx.models.current());
     this.pending =
       !dry && selected && tier && target && current === modelKey(target)
-        ? {
+        ? startTurn({
             decisionId: decision.id,
             tier: selected,
             modelKey: current,
-            penalized: false,
-            settled: false,
-            fallbackApplied: false,
-            failed: false,
             prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined,
-          }
+          })
         : undefined;
     this.updateStatus(ctx, decision, classification?.cached === true);
     if (this.cfg.routing.notify && ctx.hasUI && action === "switch")
@@ -720,21 +703,31 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     this.mutateLearning(() => mine);
   }
 
-  /** The user switched models by hand after a routed turn → the routing was likely wrong. */
-  private detectOverride(ctx: RouterContext<M>): void {
-    const p = this.pending;
-    if (!p || p.penalized || p.fallbackApplied) return;
-    const now = modelKey(ctx.models.current());
-    if (now && now !== p.modelKey) {
-      p.penalized = true;
-      if (this.cfg.learning.overrideNegativeWeight > 0)
-        this.reward({
-          id: p.decisionId,
-          tier: p.tier,
-          reward: -this.cfg.learning.overrideNegativeWeight,
-          source: "override",
-          note: `${p.modelKey}→${now}`,
-        });
+  /**
+   * Tell the pending turn what happened and carry out what follows from it. The rules (what is charged,
+   * to whom, how often) are the state machine in src/domain/turn.ts; this only applies its effects.
+   */
+  private turnEvent(event: TurnEvent, ctx?: RouterContext<M>, messages?: readonly unknown[]): void {
+    if (!this.pending) return;
+    const { turn, effects } = turnStep(this.pending, event, this.cfg.learning);
+    this.pending = turn;
+    for (const e of effects) {
+      switch (e.type) {
+        case "reward":
+          this.reward({ id: turn.decisionId, tier: turn.tier, reward: e.reward, source: e.source, note: e.note });
+          break;
+        case "failure":
+          this.noteFailure(ctx, turn.modelKey, e.why);
+          break;
+        case "success":
+          this.breaker.success(turn.modelKey);
+          break;
+        case "score":
+          if (this.active) {
+            const job = this.judgeTurn(turn, messages).finally(() => this.scoring.delete(job));
+            this.scoring.add(job);
+          }
+      }
     }
   }
 
@@ -747,66 +740,22 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     );
   }
 
-  /**
-   * Provider auto-retry. Blamed on the model only while the session is still on the one the router
-   * picked: after a manual /model switch the failure is not the router's.
-   */
+  /** Provider auto-retry; `currentKey` is the model the session is on. */
   onRetry(currentKey?: string, ctx?: RouterContext<M>): void {
-    const p = this.pending;
-    if (!p || p.settled || p.failed) return;
-    // The session left the model the router picked (a manual /model mid-turn): whatever is failing now
-    // is not the router's doing, so neither its circuit nor its tier's statistics are charged.
-    if (currentKey !== undefined && currentKey !== p.modelKey) return;
-    p.failed = true;
-    this.noteFailure(ctx, p.modelKey, "provider retry");
-    if (p.penalized) return;
-    p.penalized = true;
-    if (this.cfg.learning.retryNegativeWeight > 0)
-      this.reward({
-        id: p.decisionId,
-        tier: p.tier,
-        reward: -this.cfg.learning.retryNegativeWeight,
-        source: "auto_retry",
-      });
+    this.turnEvent({ type: "retry", currentModel: currentKey }, ctx);
   }
 
-  /**
-   * omp switched to a fallback model after errors. `event.from` names the model that failed: it is only
-   * charged when that is the model the router picked (it may be one the user switched to by hand).
-   */
+  /** omp switched to a fallback model after errors; `event.from` names the model that failed. */
   onFallback(ctx?: RouterContext<M>, event?: { from?: unknown }): void {
-    const p = this.pending;
-    if (!p) return;
-    p.fallbackApplied = true;
-    if (p.failed || p.settled || typeof event?.from !== "string") return;
-    if (!sameModelRef(event.from, p.modelKey)) return;
-    p.failed = true;
-    this.noteFailure(ctx, p.modelKey, "provider fallback");
+    this.turnEvent({ type: "fallback", from: typeof event?.from === "string" ? event.from : undefined }, ctx);
   }
 
   onAgentEnd(messages?: readonly unknown[], currentKey?: string, ctx?: RouterContext<M>): void {
-    const p = this.pending;
-    if (!p || p.settled) return;
-    p.settled = true;
-    // A turn that ends in an error was not retried to success: not a clean turn, whatever the cause.
-    if (endedInError(messages)) {
-      if (!p.failed && (currentKey === undefined || currentKey === p.modelKey)) {
-        p.failed = true;
-        this.noteFailure(ctx, p.modelKey, "turn ended in an error");
-      }
-      return;
-    }
-    if (!p.failed && !p.penalized) this.breaker.success(p.modelKey);
-    if (!p.penalized && this.cfg.learning.autoPositiveWeight > 0)
-      this.reward({ id: p.decisionId, tier: p.tier, reward: this.cfg.learning.autoPositiveWeight, source: "turn_ok" });
-    if (this.cfg.learning.judgeScoring && this.active && p.prompt) {
-      const job = this.judgeTurn(p, messages).finally(() => this.scoring.delete(job));
-      this.scoring.add(job);
-    }
+    this.turnEvent({ type: "end", inError: endedInError(messages), currentModel: currentKey }, ctx, messages);
   }
 
   /** Fire-and-forget: scoring must never delay or break the turn. Resolves when the reward is recorded. */
-  judgeTurn(p: Pending, messages: readonly unknown[] | undefined): Promise<void> {
+  judgeTurn(p: Turn, messages: readonly unknown[] | undefined): Promise<void> {
     const answer = lastAssistantText(messages);
     if (!p.prompt) return Promise.resolve();
     if (!answer) {
@@ -849,7 +798,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     const tier = d.selectedTier ?? d.classified;
     if (!tier) return [outcome("warn", `last decision (${d.id}) had no tier; nothing to learn`)];
     this.reward({ id: d.id, tier, reward: good ? 1 : -1, source: "explicit", note });
-    if (this.pending?.decisionId === d.id) this.pending.penalized = !good || this.pending.penalized;
+    this.turnEvent({ type: "feedback", decisionId: d.id, good });
     return feedbackRows({
       good,
       tier,
@@ -1450,18 +1399,6 @@ function endedInError(messages: readonly unknown[] | undefined): boolean {
     if (isRecord(m) && m.role === "assistant") return m.stopReason === "error";
   }
   return false;
-}
-
-/** The `:level` suffixes omp may append to a model name. */
-const THINKING_SUFFIXES = THINKING_LEVELS.filter((l) => l !== "default").map((l) => `:${l}`);
-
-/** `from` as omp names a model ("provider/id" or a bare id, optionally `:thinking`) is the router's "provider/id" key. */
-function sameModelRef(from: string, key: string): boolean {
-  const named = from.trim().toLowerCase();
-  const suffix = THINKING_SUFFIXES.find((s) => named.endsWith(s));
-  const f = suffix ? named.slice(0, -suffix.length) : named;
-  const k = key.toLowerCase();
-  return f === k || f === k.slice(k.indexOf("/") + 1);
 }
 
 /** Text of the last assistant message in an agent_end `messages` array. */
