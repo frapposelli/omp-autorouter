@@ -2,6 +2,8 @@
 
 import type { CorpusReport, LiveReport, OfflineReport } from "./backtest.ts";
 import { percentile } from "./backtest.ts";
+import type { CircuitStatus } from "./breaker.ts";
+import { clamp, percent } from "./numbers.ts";
 import type { Row, Seg } from "./report.ts";
 import { BLANK, biasSeg, cells, clip, kv, meter, outcome, pad, seg, title, tierToken } from "./report.ts";
 
@@ -26,7 +28,7 @@ const toneOf = (t: TierView, count: number) => tierToken(t.rank, count);
 /** One row per tier: resolved model, thinking, price and (optionally) learned bias/gate. */
 export function tierRows(tiers: readonly TierView[], learning: boolean): Row[] {
   const nameW = Math.max(...tiers.map((t) => cells(t.name)));
-  const modelW = Math.min(44, Math.max(...tiers.map((t) => (t.model ?? "UNRESOLVED").length)));
+  const modelW = clamp(Math.max(...tiers.map((t) => (t.model ?? "UNRESOLVED").length)), 0, 44);
   return tiers.map((t) => {
     const tone = toneOf(t, tiers.length);
     const row: Row = [seg("  "), seg("◈ ", tone), seg(pad(t.name, nameW), tone), seg("  ")];
@@ -90,7 +92,7 @@ export function modelsRows(v: {
     BLANK,
     [seg("  ranked low → high capability  ($ = input+output per 1M tokens)", "dim")],
   );
-  const keyW = Math.min(46, Math.max(...v.pool.map((m) => cells(m.key)), 10));
+  const keyW = clamp(Math.max(...v.pool.map((m) => cells(m.key))), 10, 46);
   v.pool.forEach((m, i) => {
     const row: Row = [seg(`  ${String(i + 1).padStart(2)}  `, "dim"), seg(pad(clip(m.key, keyW), keyW))];
     row.push(m.price === 0 ? seg("  free      ", "success") : seg(`  $${m.price}`.padEnd(12), "muted"));
@@ -236,13 +238,8 @@ export function testRows(v: {
 
 // ── /router log ─────────────────────────────────────────────────────────────
 
-export interface BreakerView {
-  key: string;
-  state: "closed" | "open" | "half-open";
-  failures: number;
-  lastFailure?: string;
-  retryInMs: number;
-}
+/** A circuit as reports show it: the breaker's own status. */
+export type BreakerView = Omit<CircuitStatus, "lastFailureAt">;
 
 function fmtDuration(ms: number): string {
   const s = Math.ceil(ms / 1000);
@@ -251,7 +248,7 @@ function fmtDuration(ms: number): string {
 
 /** One row per model with failures on record. */
 export function circuitRows(entries: readonly BreakerView[]): Row[] {
-  const keyW = Math.min(44, Math.max(...entries.map((e) => cells(e.key)), 10));
+  const keyW = clamp(Math.max(...entries.map((e) => cells(e.key))), 10, 44);
   return entries.map((e) => {
     const [glyph, tone, text] =
       e.state === "open"
@@ -420,8 +417,6 @@ export function learnRows(v: {
 
 // ── /router backtest ────────────────────────────────────────────────────────
 
-const pct = (n: number, d: number) => (d ? `${((100 * n) / d).toFixed(1)}%` : "n/a");
-
 export function backtestRows(v: {
   offline: OfflineReport;
   live?: LiveReport;
@@ -440,7 +435,7 @@ export function backtestRows(v: {
     kv(
       "unchanged",
       seg(`${o.agree}/${o.replayable}`, same === 1 ? "success" : "warning"),
-      seg(`  ${pct(o.agree, o.replayable)}`, "dim"),
+      seg(`  ${percent(o.agree, o.replayable)}`, "dim"),
       seg(o.changed.length ? `  ·  ${o.changed.length} would change` : "", "warning"),
     ),
     kv(
@@ -480,7 +475,7 @@ export function backtestRows(v: {
       kv(
         "agreement",
         seg(`${r.agree}/${denominator}`, r.agree === denominator && denominator ? "success" : "warning"),
-        seg(`  ${pct(r.agree, denominator)}`, "dim"),
+        seg(`  ${percent(r.agree, denominator)}`, "dim"),
       ),
       kv("latency", seg(`p50 ${percentile(r.latencies, 50)}ms  ·  p95 ${percentile(r.latencies, 95)}ms`, "muted")),
     );

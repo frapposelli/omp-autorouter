@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { clamp } from "./numbers.ts";
 import { errorCode, errorMessage, isRecord } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
 import { isThinkingLevel } from "./types.ts";
@@ -235,7 +236,7 @@ function clampNum(warnings: string[], where: string, v: unknown, min: number, ma
     return fallback;
   }
   if (v < min || v > max) {
-    const c = Math.min(max, Math.max(min, v));
+    const c = clamp(v, min, max);
     warnings.push(`${where}: ${v} out of range [${min}, ${max}], clamped to ${c}`);
     return c;
   }

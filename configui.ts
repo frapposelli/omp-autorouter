@@ -8,7 +8,8 @@ import { DEFAULT_CONFIG, tierNameError } from "./config.ts";
 import type { Act, Effect, Env, ItemActs, Nav, Target } from "./configfsm.ts";
 import { initialNav, parseKey, reduce, reduceMouse, tokenize } from "./configfsm.ts";
 import type { CatalogModel, ModelFacade } from "./models.ts";
-import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
+import { buildPool, modelKey, price, resolveTier, tierThinking } from "./models.ts";
+import { clamp, clampIndex } from "./numbers.ts";
 import type { Row, Seg } from "./report.ts";
 import { cells, clip, fitRow, graphemes, glyphWidth, pad, paint, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
@@ -96,7 +97,7 @@ function step<T extends number>(list: readonly T[], cur: number, dir: -1 | 1): T
       i = k;
     }
   });
-  return list[Math.max(0, Math.min(list.length - 1, i + dir))];
+  return list[clampIndex(i + dir, list.length)];
 }
 
 function cycle<T>(list: readonly T[], cur: T, dir: -1 | 1): T {
@@ -194,7 +195,7 @@ export class ConfigUi {
     this.nav = {
       ...this.nav,
       section,
-      item: Math.max(0, Math.min(this.nav.item, items - 1)),
+      item: clampIndex(this.nav.item, items),
       focus:
         section !== this.nav.section || this.sections()[section]?.kind !== kindBefore ? "sections" : this.nav.focus,
     };
@@ -206,9 +207,9 @@ export class ConfigUi {
     if (c.kind === "addTier" && n > before) {
       this.nav = { ...this.nav, section: n - 1, focus: "items", item: 1 };
     } else if (c.kind === "moveTier") {
-      this.nav = { ...this.nav, section: Math.max(0, Math.min(n - 1, c.index + c.dir)) };
+      this.nav = { ...this.nav, section: clampIndex(c.index + c.dir, n) };
     } else if (c.kind === "deleteTier") {
-      this.nav = { ...this.nav, section: Math.max(0, Math.min(n - 1, this.nav.section)), focus: "sections", item: 0 };
+      this.nav = { ...this.nav, section: clampIndex(this.nav.section, n), focus: "sections", item: 0 };
     }
   }
 
@@ -460,10 +461,7 @@ export class ConfigUi {
         value: [seg(`≥ ${r.minConfidence.toFixed(2)}`, "accent")],
         help: "Minimum judge confidence to route; below it the uncertainty policy applies.",
         adjust: (d) =>
-          setAct(
-            "routing.minConfidence",
-            Math.max(0, Math.min(1, Math.round((r.minConfidence + d * 0.05) * 100) / 100)),
-          ),
+          setAct("routing.minConfidence", clamp(Math.round((r.minConfidence + d * 0.05) * 100) / 100, 0, 1)),
         reset: unsetAct("routing.minConfidence"),
       },
       this.choice(
@@ -604,7 +602,7 @@ export class ConfigUi {
       latestOnly: false,
       clampThinking: true,
     });
-    const keyW = Math.min(44, Math.max(...all.map((m) => cells(modelKey(m))), 10));
+    const keyW = clamp(Math.max(...all.map((m) => cells(modelKey(m)))), 10, 44);
     for (const m of all) {
       const key = modelKey(m);
       const efforts = m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "");
@@ -676,7 +674,7 @@ export class ConfigUi {
     const cfg = this.host.cfg();
     const s = this.current();
     const items = this.itemsFor(this.nav.section);
-    const cur = Math.min(this.nav.item, Math.max(0, items.length - 1));
+    const cur = clampIndex(this.nav.item, items.length);
     const rows: Row[] = [];
     if (s.kind === "tier") {
       const t = cfg.tiers[s.index];
@@ -706,7 +704,7 @@ export class ConfigUi {
     // The help line and a message row come after the items: they must stay inside the pane.
     const reserve = 1 + (this.message ? 1 : 0);
     const room = Math.max(1, h - rows.length - reserve);
-    const start = Math.max(0, Math.min(cur - Math.floor(room / 2), items.length - room));
+    const start = clamp(cur - Math.floor(room / 2), 0, items.length - room);
     items.slice(start, start + room).forEach((it, i) => {
       const sel = start + i === cur;
       hit[rows.length] = { t: "item", index: start + i };
@@ -733,7 +731,7 @@ export class ConfigUi {
     const res = resolveTier(t, index, cfg, this.host.facade());
     const m = res.model;
     if (!m) return [seg(" resolves to ", "dim"), seg("nothing", "error"), seg(`  ${res.tried.join(", ")}`, "dim")];
-    const thinking = cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking;
+    const thinking = tierThinking(t, m, cfg);
     return [
       seg(" resolves to ", "dim"),
       seg(modelKey(m), "accent"),
@@ -786,13 +784,13 @@ export class ConfigUi {
 
     // Show the lines around the caret: a criteria text is longer than the pane.
     const avail = Math.max(1, h - rows.length - 1);
-    const first = Math.max(0, Math.min(caretLine - Math.floor(avail / 2), lines.length - avail));
+    const first = clamp(caretLine - Math.floor(avail / 2), 0, lines.length - avail);
     lines.slice(first, first + avail).forEach(([from, to], k) => {
       if (first + k !== caretLine) {
         rows.push([seg(` ${glyphs.slice(from, to).join("")}`)]);
         return;
       }
-      const at = Math.max(from, Math.min(cursor, to));
+      const at = clamp(cursor, from, to);
       rows.push([seg(` ${glyphs.slice(from, at).join("")}`), seg("▏", "accent"), seg(glyphs.slice(at, to).join(""))]);
     });
     while (rows.length < h - 1) rows.push([]);
@@ -838,7 +836,7 @@ export class ConfigUi {
     const index = this.nav.section;
     const t = this.host.cfg().tiers[index];
     const entries = this.pickerEntries(this.nav);
-    const cursor = Math.min(p.cursor, Math.max(0, entries.length - 1));
+    const cursor = clampIndex(p.cursor, entries.length);
     const rows: Row[] = [
       [
         seg(" Model for ", "dim"),
@@ -849,7 +847,7 @@ export class ConfigUi {
       [],
     ];
     const room = Math.max(3, h - rows.length - 1);
-    const start = Math.max(0, Math.min(cursor - Math.floor(room / 2), entries.length - room));
+    const start = clamp(cursor - Math.floor(room / 2), 0, entries.length - room);
     entries.slice(start, start + room).forEach((e, i) => {
       hit[rows.length] = { t: "entry", index: start + i };
       rows.push([seg(start + i === cursor ? " ❯ " : "   ", "accent"), ...e.row]);
@@ -883,7 +881,7 @@ export class ConfigUi {
   render(width: number): string[] {
     const { rows: termRows } = this.size();
     const W = Math.max(20, width);
-    const H = Math.max(10, Math.min(termRows - 4, 22));
+    const H = clamp(termRows - 4, 10, 22);
     const narrow = W < 64;
     const lw = narrow ? 0 : Math.min(24, Math.floor(W * 0.28));
     const rw = W - 2 - (narrow ? 0 : lw + 1);
@@ -894,14 +892,14 @@ export class ConfigUi {
     let lrows = narrow ? [] : this.leftRows(lw, leftHits);
     if (lrows.length > body) {
       // A short terminal: scroll the section list so the selected section stays on screen.
-      const from = Math.max(0, Math.min(this.leftSelRow - Math.floor(body / 2), lrows.length - body));
+      const from = clamp(this.leftSelRow - Math.floor(body / 2), 0, lrows.length - body);
       lrows = lrows.slice(from, from + body);
       leftHits.splice(0, leftHits.length, ...leftHits.slice(from, from + body));
     }
     let rrows =
       narrow && this.nav.focus === "sections" ? this.leftRows(rw, rightHits) : this.rightRows(rw, body, rightHits);
     if (rrows.length > body && narrow && this.nav.focus === "sections") {
-      const from = Math.max(0, Math.min(this.leftSelRow - Math.floor(body / 2), rrows.length - body));
+      const from = clamp(this.leftSelRow - Math.floor(body / 2), 0, rrows.length - body);
       rrows = rrows.slice(from, from + body);
       rightHits.splice(0, rightHits.length, ...rightHits.slice(from, from + body));
     }

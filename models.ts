@@ -268,3 +268,8 @@ export function effectiveThinking(level: ThinkingLevel, m: CatalogModel): Thinki
   }
   return best;
 }
+
+/** The thinking level a tier gets on model `m`: clamped to what `m` supports unless clamping is turned off. */
+export function tierThinking(tier: TierConfig, m: CatalogModel, cfg: AutorouterConfig): ThinkingLevel {
+  return cfg.models.clampThinking ? effectiveThinking(tier.thinking, m) : tier.thinking;
+}

@@ -3,8 +3,9 @@
 // plain text elsewhere. Rows are always cut to the real width.
 // Pure module: the theme is injected.
 
-import { tierToken } from "./statusbar.ts";
+import { METER_CELLS, litCells, tierToken } from "./statusbar.ts";
 import type { ChipTheme } from "./statusbar.ts";
+import { replaceControlChars } from "./textutil.ts";
 
 export { tierToken };
 
@@ -33,8 +34,8 @@ function signed(n: number): string {
 }
 
 export function meter(confidence: number): string {
-  const lit = Math.max(1, Math.min(4, Math.round(confidence * 4)));
-  return "▰".repeat(lit) + "▱".repeat(4 - lit);
+  const lit = litCells(confidence);
+  return "▰".repeat(lit) + "▱".repeat(METER_CELLS - lit);
 }
 
 export function biasSeg(bias: number): Seg {
@@ -101,7 +102,7 @@ export function pad(text: string, width: number): string {
  * lists and judges, and may be stored and re-rendered later.
  */
 export function visible(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+  return replaceControlChars(text, " ");
 }
 
 function plainLength(row: Row): number {

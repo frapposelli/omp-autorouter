@@ -1,6 +1,7 @@
 // Build the bounded, redacted /v1/systemone `state` from the prompt + session branch.
 // Pure module.
 
+import { clamp } from "./numbers.ts";
 import { fitText, normalizeForHash, redact, textCost } from "./textutil.ts";
 import type { RecentMessage, SystemOneState } from "./types.ts";
 
@@ -80,7 +81,7 @@ export function buildState(opts: {
   if (last && last.role === "user" && normalizeForHash(last.content) === normalizeForHash(opts.prompt)) msgs.pop();
 
   const firstUser = msgs.find((m) => m.role === "user");
-  const keep = Math.min(RECENT_HARD_MAX, Math.max(0, opts.historyMessages));
+  const keep = clamp(opts.historyMessages, 0, RECENT_HARD_MAX);
 
   const currentBudget = Math.floor(budget * 0.55);
   const state: SystemOneState = {

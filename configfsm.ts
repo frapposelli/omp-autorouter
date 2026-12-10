@@ -10,7 +10,9 @@
 // nothing to adjust, also pops; Ctrl+C closes at once.
 
 import { MAX_CRITERIA_CHARS } from "./config.ts";
+import { clampIndex } from "./numbers.ts";
 import { graphemes } from "./report.ts";
+import { replaceControlChars } from "./textutil.ts";
 import type { UiChange } from "./configui.ts";
 
 export interface Key {
@@ -178,7 +180,7 @@ const SEARCH_LIMIT = 200;
 
 /** Text made safe to insert into a one-line field: line breaks and tabs become spaces, other control characters go. */
 function oneLine(text: string): string {
-  return text.replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
+  return replaceControlChars(text.replace(/[\r\n\t]+/g, " "), "");
 }
 
 export const initialNav = (): Nav => ({
@@ -188,8 +190,6 @@ export const initialNav = (): Nav => ({
   picker: { query: "", cursor: 0 },
   editor: { text: "", cursor: 0, purpose: "criteria" },
 });
-
-const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 
 export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effect[] } {
   const next: Nav = { ...nav, picker: { ...nav.picker }, editor: { ...nav.editor } };
@@ -249,25 +249,25 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     }
   } else if (nav.focus === "items") {
     const items = env.items(nav);
-    const it = items[clamp(nav.item, items.length)];
+    const it = items[clampIndex(nav.item, items.length)];
     switch (key.name) {
       case "up":
-        next.item = clamp(nav.item - 1, items.length);
+        next.item = clampIndex(nav.item - 1, items.length);
         break;
       case "down":
-        next.item = clamp(nav.item + 1, items.length);
+        next.item = clampIndex(nav.item + 1, items.length);
         break;
       case "pageup":
-        next.item = clamp(nav.item - 5, items.length);
+        next.item = clampIndex(nav.item - 5, items.length);
         break;
       case "pagedown":
-        next.item = clamp(nav.item + 5, items.length);
+        next.item = clampIndex(nav.item + 5, items.length);
         break;
       case "home":
         next.item = 0;
         break;
       case "end":
-        next.item = clamp(items.length - 1, items.length);
+        next.item = clampIndex(items.length - 1, items.length);
         break;
       case "enter":
         run(it?.enter ?? it?.adjust?.(1));
@@ -291,7 +291,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
         break;
       default:
     }
-    next.item = clamp(next.item, Math.max(1, items.length));
+    next.item = clampIndex(next.item, items.length);
   } else if (nav.focus === "editor") {
     // Glyphs, not code points: the caret never lands inside an emoji sequence or between a letter and its accent.
     const chars = graphemes(nav.editor.text);
@@ -387,26 +387,26 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
   } else {
     const specs = env.pickerSpecs(nav);
     const p = next.picker;
-    const spec = specs[clamp(p.cursor, specs.length)];
+    const spec = specs[clampIndex(p.cursor, specs.length)];
     const tier = env.tierIndex(nav);
     switch (key.name) {
       case "up":
-        p.cursor = clamp(p.cursor - 1, specs.length);
+        p.cursor = clampIndex(p.cursor - 1, specs.length);
         break;
       case "down":
-        p.cursor = clamp(p.cursor + 1, specs.length);
+        p.cursor = clampIndex(p.cursor + 1, specs.length);
         break;
       case "pageup":
-        p.cursor = clamp(p.cursor - 10, specs.length);
+        p.cursor = clampIndex(p.cursor - 10, specs.length);
         break;
       case "pagedown":
-        p.cursor = clamp(p.cursor + 10, specs.length);
+        p.cursor = clampIndex(p.cursor + 10, specs.length);
         break;
       case "home":
         p.cursor = 0;
         break;
       case "end":
-        p.cursor = clamp(specs.length - 1, specs.length);
+        p.cursor = clampIndex(specs.length - 1, specs.length);
         break;
       case "enter":
         if (spec !== undefined && tier !== undefined)
@@ -450,7 +450,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     }
   }
   if (effects.some((e) => e.type === "close")) return { nav: next, effects };
-  next.section = clamp(next.section, env.sections());
+  next.section = clampIndex(next.section, env.sections());
   return { nav: next, effects };
 }
 

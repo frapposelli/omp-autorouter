@@ -60,8 +60,21 @@ import type { Env, Nav } from "../configfsm.ts";
 import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } from "../configfsm.ts";
 import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
-import { renderChip, wovenLayout } from "../statusbar.ts";
-import { cells, clip, fitRow, graphemes, layoutRow, pad, seg, sliceCells, storedRows, visible } from "../report.ts";
+import { litCells, renderChip, wovenLayout } from "../statusbar.ts";
+import { clamp, clampIndex, percent } from "../numbers.ts";
+import {
+  cells,
+  clip,
+  fitRow,
+  graphemes,
+  layoutRow,
+  meter,
+  pad,
+  seg,
+  sliceCells,
+  storedRows,
+  visible,
+} from "../report.ts";
 import {
   REDACT_MAX_CHARS,
   cleanText,
@@ -200,6 +213,25 @@ test("config defaults have one source: every numeric setting falls back to its D
       warnings.some((w) => w.startsWith(`${p}: expected number`)),
       `${p}: ${warnings.join(" | ")}`,
     );
+  }
+});
+test("number helpers: clamp holds a value in range and min wins on an empty range; an index into nothing is 0", () => {
+  assert.deepEqual([clamp(5, 0, 3), clamp(-2, 0, 3), clamp(2, 0, 3)], [3, 0, 2]);
+  assert.equal(clamp(7, 4, 1), 4, "empty range: min wins");
+  assert.deepEqual([clampIndex(9, 3), clampIndex(-1, 3), clampIndex(4, 0)], [2, 0, 0]);
+  assert.deepEqual([percent(2, 3), percent(0, 5), percent(1, 0)], ["66.7%", "0.0%", "n/a"]);
+});
+test("confidence meter: the chip and the reports light the same cells for the same confidence", () => {
+  const plain = { fg: (_t: string, s: string) => s };
+  for (const confidence of [0, 0.1, 0.13, 0.49, 0.5, 0.62, 0.88, 1]) {
+    const lit = litCells(confidence);
+    assert.ok(lit >= 1 && lit <= 4, `${confidence} lights ${lit}`);
+    assert.equal([...meter(confidence)].filter((g) => g === "▰").length, lit);
+    const chip = renderChip(
+      { kind: "decision", tier: "t", rank: 0, tierCount: 3, confidence, uncertain: false, cached: false },
+      plain,
+    );
+    assert.equal([...chip].filter((g) => g === "▰").length, lit, `chip at ${confidence}`);
   }
 });
 test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () => {

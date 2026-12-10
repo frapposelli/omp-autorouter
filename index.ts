@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionRender } from "@oh-my-pi/
 import type { GatewayTransport } from "./gateway.ts";
 import { StdioGateway, defaultGatewayCommand } from "./gateway.ts";
 import type { CorpusReport, LiveReport } from "./backtest.ts";
-import { corpusBacktest, liveBacktest, offlineBacktest, renderLive, renderOffline } from "./backtest.ts";
+import { corpusBacktest, liveBacktest, offlineBacktest, renderLive, renderOffline, rewardsById } from "./backtest.ts";
 import type { AutorouterConfig, TierConfig } from "./config.ts";
 import {
   DEFAULT_CONFIG,
@@ -30,7 +30,7 @@ import { ClassifierError, SystemOneClient } from "./evaluator.ts";
 import type { LearningState, TierStats } from "./learning.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
 import type { SwitchNeeds } from "./models.ts";
-import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
+import { buildPool, modelKey, price, resolveTier, tierThinking } from "./models.ts";
 import { select } from "./policy.ts";
 import type { BranchEntryLike } from "./state.ts";
 import { buildState, contentText } from "./state.ts";
@@ -226,6 +226,14 @@ export class Autorouter {
     return name ? this.cfg.tiers.find((t) => t.name === name) : undefined;
   }
 
+  /** 0-based rank of a tier by name (ascending capability); 0 for a name that is not a tier. */
+  private rankOf(name: string | null): number {
+    return Math.max(
+      0,
+      this.cfg.tiers.findIndex((t) => t.name === name),
+    );
+  }
+
   // ── routing ──────────────────────────────────────────────────────────────
 
   private skipCache: { source: readonly string[]; compiled: RegExp[] } | undefined;
@@ -381,7 +389,7 @@ export class Autorouter {
       target = res.model;
       via = res.via;
       tried = res.tried;
-      if (target) thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
+      if (target) thinking = tierThinking(tier, target, this.cfg);
       if (!target) {
         const tried = res.tried.join(", ");
         this.warnOnce(
@@ -481,7 +489,7 @@ export class Autorouter {
       changed = true;
     }
     // setModel resets thinking to the model default, so apply the tier level afterwards.
-    const thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
+    const thinking = tierThinking(tier, target, this.cfg);
     if (thinking !== "default" && this.pi.getThinkingLevel() !== thinking) {
       this.pi.setThinkingLevel(thinking as HostThinking);
       changed = true;
@@ -519,10 +527,7 @@ export class Autorouter {
     return {
       kind: "decision",
       tier,
-      rank: Math.max(
-        0,
-        this.cfg.tiers.findIndex((t) => t.name === tier),
-      ),
+      rank: this.rankOf(tier),
       tierCount: this.cfg.tiers.length,
       confidence: d.confidence,
       uncertain: d.reason.startsWith("uncertain"),
@@ -810,10 +815,7 @@ export class Autorouter {
     return feedbackRows({
       good,
       tier,
-      rank: Math.max(
-        0,
-        this.cfg.tiers.findIndex((t) => t.name === tier),
-      ),
+      rank: this.rankOf(tier),
       count: this.cfg.tiers.length,
       decisionId: d.id,
       learn: this.learnTiers(),
@@ -853,7 +855,7 @@ export class Autorouter {
       return {
         ...v,
         model: m ? modelKey(m) : undefined,
-        thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking,
+        thinking: m ? tierThinking(t, m, this.cfg) : t.thinking,
         price: m ? price(m) : undefined,
       };
     });
@@ -1306,12 +1308,7 @@ export class Autorouter {
           gate: sel.gate,
           reason: sel.reason,
           target: res?.model ? modelKey(res.model) : undefined,
-          thinking:
-            tier && res?.model
-              ? this.cfg.models.clampThinking
-                ? effectiveThinking(tier.thinking, res.model)
-                : tier.thinking
-              : undefined,
+          thinking: tier && res?.model ? tierThinking(tier, res.model, this.cfg) : undefined,
         },
       });
     } catch (err) {
@@ -1326,16 +1323,12 @@ export class Autorouter {
   logView(n: number): Row[] {
     const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, Math.max(1, n) * 3);
     const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision").slice(-n);
-    const outcomes = new Map<string, number>();
-    for (const r of recs) if (r.kind === "outcome") outcomes.set(r.id, (outcomes.get(r.id) ?? 0) + r.reward);
+    const outcomes = rewardsById(recs.filter((r): r is OutcomeRecord => r.kind === "outcome"));
     const entries: LogEntry[] = decisions.map((d) => ({
       ts: d.ts,
       id: d.id,
       tier: d.selectedTier,
-      tierRank: Math.max(
-        0,
-        this.cfg.tiers.findIndex((t) => t.name === d.selectedTier),
-      ),
+      tierRank: this.rankOf(d.selectedTier),
       classified: d.classified,
       confidence: d.confidence,
       action: d.action,

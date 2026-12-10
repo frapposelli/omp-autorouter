@@ -101,13 +101,27 @@ export function redact(text: string): string {
 }
 
 /**
+ * Control characters: C0 and C1 (ESC starts a terminal escape sequence; CR, LF and TAB end or stretch a
+ * row) and the line and paragraph separators. The one definition every sanitiser builds on.
+ */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/** Characters that draw nothing but change what is shown: zero-width spaces and joiners, bidirectional marks and overrides. */
+const INVISIBLE_CHARS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** `text` with every control character replaced: by a space to keep words apart, or by nothing. */
+export function replaceControlChars(text: string, replacement: " " | ""): string {
+  return text.replace(CONTROL_CHARS, replacement);
+}
+
+/**
  * Text from outside the process (a judge's model name, an error message, a child's stderr) made safe
- * to show and log: control characters (ESC, so no terminal escape sequences; CR/LF; bidi marks) become
- * spaces, runs of whitespace collapse, and the length is capped.
+ * to show and log: control characters (ESC, so no terminal escape sequences; CR/LF) and invisible
+ * formatting characters (bidi marks) become spaces, runs of whitespace collapse, and the length is capped.
  */
 export function cleanText(text: string | null | undefined, max = 200): string {
-  const t = (text ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f]/g, " ")
+  const t = replaceControlChars(text ?? "", " ")
+    .replace(INVISIBLE_CHARS, " ")
     .replace(/\s+/g, " ")
     .trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;

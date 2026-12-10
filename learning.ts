@@ -4,6 +4,7 @@
 
 import type { AutorouterConfig } from "./config.ts";
 import { isReservedName } from "./config.ts";
+import { clamp } from "./numbers.ts";
 import type { TierParams } from "./policy.ts";
 import { isRecord } from "./textutil.ts";
 import type { OutcomeRecord } from "./types.ts";
@@ -91,7 +92,7 @@ export function applyReward(
 ): void {
   const names = cfg.tiers.map((t) => t.name).filter((n) => !isReservedName(n));
   if (!names.includes(tier) || !Number.isFinite(reward)) return;
-  const r = Math.max(-1, Math.min(1, reward));
+  const r = clamp(reward, -1, 1);
   const t = stats(s, tier);
   t.n++;
   t.rewardSum += r;
@@ -140,10 +141,6 @@ function applyVerdict(s: LearningState, cfg: AutorouterConfig, tier: string, ver
   t.bias = clamp(t.bias - step, -L.maxBias, L.maxBias);
   const n = stats(s, neighbour);
   n.bias = clamp(n.bias + step, -L.maxBias, L.maxBias);
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, v));
 }
 
 export function tierParams(s: LearningState, cfg: AutorouterConfig): TierParams {

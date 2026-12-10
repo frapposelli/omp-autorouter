@@ -79,6 +79,18 @@ const cases: Case[] = [
     code: 'declare function clampNum(w: string[], where: string, v: unknown, min: number, max: number, fallback: number): number;\ndeclare const d: { learning: { lr: number } };\ndeclare const raw: { lr: unknown };\nexport const bad = clampNum([], "learning.lr", raw.lr, 0, 1, 0.05);\nexport const good = clampNum([], "learning.lr", raw.lr, 0, 1, d.learning.lr);\n',
     errors: [/defaults have one source: DEFAULT_CONFIG.*d\.<section>\.<setting>/s],
   },
+  {
+    name: "clamping: both nested Math.min/Math.max orders are refused; clamp and a plain cap are fine",
+    file: "configui.ts",
+    code: "declare function clamp(v: number, lo: number, hi: number): number;\ndeclare const i: number, n: number;\nexport const a = Math.max(0, Math.min(n - 1, i));\nexport const b = Math.min(n - 1, Math.max(0, i));\nexport const c = clamp(i, 0, n - 1);\nexport const d = Math.min(44, n);\n",
+    errors: [/clamp\(value, min, max\).*clampIndex\(index, length\).*`min` wins/s, /clamp\(value, min, max\)/],
+  },
+  {
+    name: "clamping: numbers.ts, where clamp is written, may nest them",
+    file: "numbers.ts",
+    code: "export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));\n",
+    errors: [],
+  },
 ];
 
 const eslint = new ESLint({

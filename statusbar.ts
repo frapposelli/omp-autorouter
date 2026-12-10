@@ -2,6 +2,8 @@
 // existing bar (`status` segment), never a separate footer row.
 // Pure module: the theme is injected (ctx.ui.theme at render time, so theme switches apply).
 
+import { clamp } from "./numbers.ts";
+
 /** The slice of omp's Theme the chip uses. */
 export interface ChipTheme {
   fg(token: string, text: string): string;
@@ -27,7 +29,13 @@ export type ChipState =
       dry?: boolean;
     };
 
-const METER_CELLS = 4;
+/** Cells of a confidence meter, in the chip and in reports. */
+export const METER_CELLS = 4;
+
+/** How many of the meter's cells a confidence (0…1) lights: at least one, so a meter is never blank. */
+export function litCells(confidence: number): number {
+  return clamp(Math.round(confidence * METER_CELLS), 1, METER_CELLS);
+}
 
 /**
  * Tier colors follow omp's thinking ladder, so "how hard is this" reads the same way it does on the
@@ -48,7 +56,7 @@ function glyphs(theme: ChipTheme): { icon: string; full: string; empty: string; 
 /** Confidence as a 4-cell meter: lit cells in the tier color, the rest dim. */
 function meter(confidence: number, token: string, theme: ChipTheme): string {
   const g = glyphs(theme);
-  const lit = Math.max(1, Math.min(METER_CELLS, Math.round(confidence * METER_CELLS)));
+  const lit = litCells(confidence);
   const rest = METER_CELLS - lit;
   return theme.fg(token, g.full.repeat(lit)) + (rest ? theme.fg("dim", g.empty.repeat(rest)) : "");
 }

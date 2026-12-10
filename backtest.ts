@@ -3,6 +3,7 @@
 // Pure module: classifier is injected.
 
 import type { AutorouterConfig } from "./config.ts";
+import { clampIndex, percent } from "./numbers.ts";
 import type { TierParams } from "./policy.ts";
 import { select } from "./policy.ts";
 import { buildState } from "./state.ts";
@@ -45,7 +46,7 @@ function bump(m: Record<string, number>, k: string): void {
 }
 
 /** Net reward per decision id (sum of all its outcomes). */
-function rewardsById(outcomes: readonly OutcomeRecord[]): Map<string, number> {
+export function rewardsById(outcomes: readonly OutcomeRecord[]): Map<string, number> {
   const m = new Map<string, number>();
   for (const o of outcomes) m.set(o.id, (m.get(o.id) ?? 0) + o.reward);
   return m;
@@ -209,11 +210,7 @@ export async function corpusBacktest(
 export function percentile(xs: readonly number[], p: number): number {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))];
-}
-
-function pct(n: number, d: number): string {
-  return d ? `${((100 * n) / d).toFixed(1)}%` : "n/a";
+  return s[clampIndex(Math.ceil((p / 100) * s.length) - 1, s.length)];
 }
 
 export function renderOffline(r: OfflineReport, cfg: AutorouterConfig): string {
@@ -221,7 +218,7 @@ export function renderOffline(r: OfflineReport, cfg: AutorouterConfig): string {
   const lines = [
     "## Offline replay (current config + learned params)",
     "",
-    `Decisions: ${r.total}, replayable: ${r.replayable}, unchanged: ${r.agree} (${pct(r.agree, r.replayable)})`,
+    `Decisions: ${r.total}, replayable: ${r.replayable}, unchanged: ${r.agree} (${percent(r.agree, r.replayable)})`,
     `Negative-outcome decisions now routed differently: ${r.negativeChanged}/${r.negativeTotal}`,
     `Positive-outcome decisions now routed differently: ${r.positiveChanged}/${r.positiveTotal}`,
     "",
@@ -248,7 +245,7 @@ export function renderLive(title: string, r: LiveReport, tiers: readonly string[
     `## ${title}`,
     "",
     `Attempted: ${r.attempted}, ok: ${r.ok}, errors: ${r.errors}`,
-    `Agreement: ${r.agree}/${denominator} (${pct(r.agree, denominator)})`,
+    `Agreement: ${r.agree}/${denominator} (${percent(r.agree, denominator)})`,
     `Latency p50 ${percentile(r.latencies, 50)}ms, p95 ${percentile(r.latencies, 95)}ms`,
   ];
   const rows = Object.keys(r.confusion);

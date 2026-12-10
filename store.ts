@@ -29,7 +29,9 @@ function readRecords<T>(file: string, limit?: number): T[] {
   }
   try {
     const size = fs.fstatSync(fd).size;
-    let want = limit === undefined ? size : Math.min(size, Math.max(64 * 1024, limit * 4096));
+    // With a limit, read about 4 KiB per wanted record (at least 64 KiB), never more than the file holds.
+    const tail = Math.max(64 * 1024, (limit ?? 0) * 4096);
+    let want = limit === undefined ? size : Math.min(size, tail);
     for (;;) {
       const buf = Buffer.alloc(want);
       fs.readSync(fd, buf, 0, want, size - want);
