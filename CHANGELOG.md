@@ -18,6 +18,16 @@ All notable changes to this project are documented here. The format follows
 - A classification still running when the session changed (`/new`, resume, switch) applied its answer to the new
   session: it switched the new session's model and planted a stale decision that a later manual model change was
   judged against. The answer is now dropped.
+- Gateway: a restarted child's requests were failed by the previous child's late exit, which also triggered the
+  five-minute judge back-off. Requests are now tied to the child they were written to.
+- Gateway: lines are split on `\n` only (a prompt or judge answer containing U+2028/U+2029 split the JSON-lines
+  stream and could never be classified), and a line over 4 MiB drops the child instead of being buffered without bound.
+- Text from outside the process (a judge's model name or error message, the gateway's stderr, the judge list) is
+  stripped of control characters, including terminal escape sequences, and length-capped before it is shown or logged.
+- `evaluator.omp.timeoutMs: 0` meant "no deadline", letting a hung gateway hold every prompt for the host's whole
+  handler budget; the minimum is now 250 ms.
+- `/router judges` and the editor started the ~300 MB gateway child and left it running until the session ended on a
+  router that had never classified anything; listing now releases it again.
 - Circuit breaker blame: a turn that ended in an error counted as clean (it cleared the failure streak and earned a
   positive reward), so a model that fails without retrying never opened its circuit. A fallback after a manual
   `/model` switch was charged to the router's pick, and a retry after a manual switch was still logged against the

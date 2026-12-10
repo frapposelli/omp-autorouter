@@ -15,7 +15,7 @@ import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
 import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
-import { GatewayUnavailableError, StdioGateway } from "../gateway.ts";
+import { GatewayUnavailableError, MAX_LINE_BYTES, StdioGateway, encodeLine } from "../gateway.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../learning.ts";
 import { Store } from "../store.ts";
 import type { CatalogModel } from "../models.ts";
@@ -32,7 +32,7 @@ import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } f
 import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
-import { fitText, redact, textCost } from "../textutil.ts";
+import { cleanText, fitText, redact, textCost } from "../textutil.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
 process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
@@ -693,6 +693,89 @@ test("omp without a usable judge is backed off and its gateway released until re
   assert.equal(gw.calls.length, 3, "reload retries immediately");
   assert.equal(c.ompAnswered, false);
 });
+/** A fake `omp auth-gateway stdio`: echoes requests, with behaviours selected by `body.model`. */
+function fakeGatewayScript(name: string): string {
+  const script = path.join(tmp, name);
+  fs.writeFileSync(
+    script,
+    `import { createInterface } from "node:readline/promises";
+console.log(JSON.stringify({ ready: true }));
+// SIGTERM is slow: the old child outlives close() by 300 ms, as a gateway finishing in-flight work would.
+process.on("SIGTERM", () => setTimeout(() => process.exit(0), 300));
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+    const r = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    const model = r.body?.model;
+    if (model === "huge") { process.stdout.write("x".repeat(${MAX_LINE_BYTES} + 1000) + "\\n"); continue; }
+    const delay = model === "slow600" ? 600 : 0;
+    setTimeout(() => process.stdout.write(JSON.stringify({ id: r.id, status: 200, body: { echo: model, pid: process.pid } }) + "\\n"), delay);
+  }
+});
+void createInterface;
+`,
+  );
+  return script;
+}
+
+test("StdioGateway: a restart is not failed by the previous child's late exit", async () => {
+  const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, fakeGatewayScript("restart-gateway.ts")]);
+  const first = (await gw.request("/v1/systemone", { model: "a" }, { timeoutMs: 5000 })).body as { pid: number };
+  gw.close(); // child 1 now takes 300 ms to die
+  const started = Date.now();
+  const second = (await gw.request("/v1/systemone", { model: "slow600" }, { timeoutMs: 5000 })).body as { pid: number; echo: string };
+  assert.ok(Date.now() - started >= 550, "the request really was still in flight when the old child exited");
+  assert.equal(second.echo, "slow600");
+  assert.notEqual(second.pid, first.pid);
+  gw.close();
+});
+test("StdioGateway: one JSON document per line, whatever the text holds; oversized lines drop the child", async () => {
+  // U+2028/U+2029 are legal inside JSON strings but split lines in readline-style readers.
+  const encoded = encodeLine({ id: 1, body: { model: "a\u2028b\u2029c\r\nd" } });
+  assert.equal(encoded.split("\n").length, 2, "exactly one newline, at the end");
+  assert.ok(!/[\u2028\u2029]/.test(encoded));
+  assert.equal(JSON.parse(encoded).body.model, "a\u2028b\u2029c\r\nd");
+  const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, fakeGatewayScript("line-gateway.ts")]);
+  const out = (await gw.request("/v1/systemone", { model: "a\u2028b\u2029c" }, { timeoutMs: 5000 })).body as { echo: string };
+  assert.equal(out.echo, "a\u2028b\u2029c", "a prompt containing U+2028 round-trips (the reply is read by \\n only)");
+  await assert.rejects(gw.request("/v1/systemone", { model: "huge" }, { timeoutMs: 8000 }), (e: unknown) => e instanceof GatewayUnavailableError && /oversized line/.test(e.message));
+  const after = (await gw.request("/v1/systemone", { model: "again" }, { timeoutMs: 5000 })).body as { echo: string };
+  assert.equal(after.echo, "again", "a fresh child serves the next request");
+  gw.close();
+});
+test("text from the judge is cleaned before it is shown or logged; listing judges does not leave the gateway running", async () => {
+  assert.equal(cleanText("jev\x1b[31m-1\x1b]0;title\x07\r\nX\u202eY\u2028Z"), "jev [31m-1 ]0;title X Y Z");
+  assert.equal(cleanText("a".repeat(500), 20), `${"a".repeat(19)}…`);
+  assert.equal(cleanText(undefined), "");
+  const cfg = cfgWith({});
+  const evil = new FakeGateway((p) =>
+    p === "/v1/models"
+      ? { status: 200, body: { data: [{ id: "typesafe/jev\x1b[2J-1", kind: "judge", api: "type\nsafe" }, { id: "x/chat", kind: "chat" }] } }
+      : { status: 500, body: { error: { message: `bad\x1b[31m thing\n${"!".repeat(1000)}` } } },
+  );
+  const client = new SystemOneClient({ gateway: evil });
+  const rejected = await client.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true }).catch((e: Error) => e);
+  assert.ok(rejected instanceof ClassifierError);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(rejected.message), JSON.stringify(rejected.message));
+  assert.ok(rejected.message.length < 400, `${rejected.message.length} chars`);
+  assert.deepEqual(await client.listJudges(), [{ id: "typesafe/jev [2J-1", api: "type safe" }]);
+  assert.equal(evil.closed, true, "the gateway only ever listed judges: it is released again");
+  const ok = new FakeGateway((p) => (p === "/v1/models" ? { status: 200, body: { data: [] } } : { status: 200, body: { model: "jev\x1b[1m", answers: { tier: { type: "choice", choice: "simple", confidence: 0.9 } } } }));
+  const used = new SystemOneClient({ gateway: ok });
+  const c = await used.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true });
+  assert.equal(c.model, "jev [1m", "the judge's model name is cleaned");
+  await used.listJudges();
+  assert.equal(ok.closed, false, "a gateway that is classifying stays up");
+});
+test("evaluator.omp.timeoutMs has a floor: 0 does not mean no deadline", () => {
+  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { evaluator: { omp: { timeoutMs: 0 } } }) as AutorouterConfig);
+  assert.equal(config.evaluator.omp.timeoutMs, 250);
+  assert.ok(warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(w)), warnings.join("|"));
+});
+
 test("StdioGateway: startup counts against the request deadline", async () => {
   const script = path.join(tmp, "mute-gateway.ts");
   fs.writeFileSync(script, "setInterval(() => {}, 1000);\n");

@@ -6,7 +6,7 @@ import type { AutorouterConfig, TierConfig } from "./config.ts";
 import { RUBRIC_VERSION } from "./config.ts";
 import type { GatewayTransport } from "./gateway.ts";
 import { GatewayUnavailableError } from "./gateway.ts";
-import { hash64, isRecord } from "./textutil.ts";
+import { cleanText, hash64, isRecord } from "./textutil.ts";
 import type { Classification, Questions, SystemOneState } from "./types.ts";
 
 /** How long `omp` is skipped after it could not answer at all (no judge, credential or gateway). */
@@ -169,11 +169,11 @@ export class SystemOneClient {
     }
     if (res.status === 200) {
       this.ompAnswered = true;
-      const model = isRecord(res.body) && typeof res.body.model === "string" ? res.body.model : undefined;
+      const model = isRecord(res.body) && typeof res.body.model === "string" ? cleanText(res.body.model, 80) || undefined : undefined;
       return { body: res.body, model };
     }
     const err = isRecord(res.body) && isRecord(res.body.error) ? res.body.error : undefined;
-    const msg = `omp judge ${cfg.evaluator.omp.model.join(",")}: ${typeof err?.message === "string" ? err.message : `HTTP ${res.status}`}`;
+    const msg = `omp judge ${cfg.evaluator.omp.model.join(",")}: ${typeof err?.message === "string" ? cleanText(err.message) : `HTTP ${res.status}`}`;
     // No credential (401/403) or no matching judge model (404): this backend cannot answer at all.
     if (res.status === 401 || res.status === 403 || res.status === 404) throw this.backOff(new ClassifierError("config", msg, res.status));
     throw new ClassifierError("http", msg, res.status);
@@ -233,10 +233,16 @@ export class SystemOneClient {
   /** Judge models omp holds credentials for (gateway `GET /v1/models`, `kind: "judge"`). */
   async listJudges(timeoutMs = 10_000): Promise<Array<{ id: string; api?: string }>> {
     if (!this.gateway) throw new ClassifierError("unavailable", "omp judge transport not configured");
-    const res = await this.gateway.request("/v1/models", undefined, { timeoutMs });
-    const rows = isRecord(res.body) && Array.isArray(res.body.data) ? res.body.data : [];
-    return rows
-      .filter((r): r is Record<string, unknown> => isRecord(r) && r.kind === "judge" && typeof r.id === "string")
-      .map((r) => ({ id: r.id as string, api: typeof r.api === "string" ? r.api : undefined }));
+    try {
+      const res = await this.gateway.request("/v1/models", undefined, { timeoutMs });
+      const rows = isRecord(res.body) && Array.isArray(res.body.data) ? res.body.data : [];
+      return rows
+        .filter((r): r is Record<string, unknown> => isRecord(r) && r.kind === "judge" && typeof r.id === "string")
+        .map((r) => ({ id: cleanText(r.id, 120), api: typeof r.api === "string" ? cleanText(r.api, 40) : undefined }));
+    } finally {
+      // Listing may be the only thing that ever started the ~300 MB child (/router judges, the editor): do not
+      // keep it for a router that has never classified anything, and never cut off a classification in flight.
+      if (!this.ompAnswered && !this.inflight.size) this.gateway.close();
+    }
   }
 }

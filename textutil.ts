@@ -82,6 +82,19 @@ export function redact(text: string): string {
   return out.replace(ASSIGNMENT, redactAssignment);
 }
 
+/**
+ * Text from outside the process (a judge's model name, an error message, a child's stderr) made safe
+ * to show and log: control characters (ESC, so no terminal escape sequences; CR/LF; bidi marks) become
+ * spaces, runs of whitespace collapse, and the length is capped.
+ */
+export function cleanText(text: unknown, max = 200): string {
+  const t = String(text ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
 /** Head+tail excerpt with an omission marker; never exceeds ~maxChars + marker. */
 export function excerpt(text: string, maxChars: number): string {
   const t = String(text ?? "");

@@ -3,7 +3,7 @@
 // body to each judgment API. One child per router; it exits on its own when our stdin closes.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { cleanText } from "./textutil.ts";
 
 export interface GatewayResponse {
   status: number;
@@ -24,8 +24,18 @@ export class GatewayUnavailableError extends Error {
 }
 
 interface Waiter {
+  /** The child this request was written to: only its exit may fail it, only its output may answer it. */
+  child: ChildProcessWithoutNullStreams;
   resolve(r: GatewayResponse): void;
   reject(e: Error): void;
+}
+
+/** A gateway line longer than this is not a judge answer: the child is dropped instead of buffered without bound. */
+export const MAX_LINE_BYTES = 4 * 1024 * 1024;
+
+/** One JSON document per line. U+2028/U+2029 are valid inside JSON strings but split lines in line-reading libraries. */
+export function encodeLine(value: unknown): string {
+  return `${JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")}\n`;
 }
 
 /** Lazily spawned, restarted after exit; requests are multiplexed by id over JSON lines. */
@@ -61,7 +71,7 @@ export class StdioGateway implements GatewayTransport {
     }
     this.child = child;
     let isReady = false;
-    createInterface({ input: child.stdout }).on("line", (line) => {
+    const onLine = (line: string) => {
       let msg: { ready?: boolean; id?: unknown; status?: unknown; body?: unknown };
       try {
         msg = JSON.parse(line);
@@ -75,22 +85,40 @@ export class StdioGateway implements GatewayTransport {
       }
       if (typeof msg.id !== "number") return;
       const w = this.waiting.get(msg.id);
-      if (!w) return;
+      if (!w || w.child !== child) return;
       this.waiting.delete(msg.id);
       w.resolve({ status: typeof msg.status === "number" ? msg.status : 0, body: msg.body });
+    };
+    // Split on "\n" only (readline also splits on U+2028/U+2029) and bound what is buffered.
+    let buffered = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buffered += chunk;
+      for (let nl = buffered.indexOf("\n"); nl >= 0; nl = buffered.indexOf("\n")) {
+        const line = buffered.slice(0, nl);
+        buffered = buffered.slice(nl + 1);
+        if (line.length > MAX_LINE_BYTES) return fail("sent an oversized line");
+        onLine(line);
+      }
+      if (buffered.length > MAX_LINE_BYTES) fail("sent an oversized line");
     });
     child.stderr.on("data", (chunk: Buffer) => {
       this.stderrTail = (this.stderrTail + chunk.toString()).slice(-500);
     });
     const fail = (why: string) => {
-      const err = new GatewayUnavailableError(`omp auth-gateway ${why}${this.stderrTail ? `: ${this.stderrTail.trim()}` : ""}`);
+      const err = new GatewayUnavailableError(`omp auth-gateway ${why}${this.stderrTail ? `: ${cleanText(this.stderrTail)}` : ""}`);
       if (!isReady) reject(err);
-      for (const w of this.waiting.values()) w.reject(err);
-      this.waiting.clear();
+      // Only this child's requests: a restarted child may already have taken new ones.
+      for (const [id, w] of this.waiting) {
+        if (w.child !== child) continue;
+        this.waiting.delete(id);
+        w.reject(err);
+      }
       if (this.child === child) {
         this.child = undefined;
         this.ready = undefined;
       }
+      if (child.exitCode === null && !child.killed) child.kill();
     };
     child.on("error", (err) => fail(`failed: ${err.message}`));
     child.on("exit", (code, signal) => fail(`exited (${signal ?? code})`));
@@ -111,14 +139,14 @@ export class StdioGateway implements GatewayTransport {
     if (!child) throw new GatewayUnavailableError("omp auth-gateway is not running");
     const id = this.nextId++;
     const { promise, resolve, reject } = Promise.withResolvers<GatewayResponse>();
-    this.waiting.set(id, { resolve, reject });
+    this.waiting.set(id, { child, resolve, reject });
     const onAbort = () => {
       // The gateway cannot cancel an in-flight request; drop our interest in its answer.
       if (this.waiting.delete(id)) reject(abort?.reason ?? new Error("aborted"));
     };
     if (abort?.aborted) onAbort();
     abort?.addEventListener("abort", onAbort, { once: true });
-    child.stdin.write(`${JSON.stringify(body === undefined ? { id, path, method: "GET" } : { id, path, body })}\n`);
+    child.stdin.write(encodeLine(body === undefined ? { id, path, method: "GET" } : { id, path, body }));
     try {
       return await promise;
     } finally {

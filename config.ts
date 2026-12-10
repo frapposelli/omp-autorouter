@@ -309,7 +309,8 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     w.push('evaluator.omp.model: empty, using ["@judge"]');
     om.model = ["@judge"];
   }
-  om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, 0, 25_000, d.evaluator.omp.timeoutMs);
+  // 0 would mean "no deadline": a hung gateway would then hold every prompt up to the host's handler budget.
+  om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, 250, 25_000, d.evaluator.omp.timeoutMs);
   om.stateChars = Math.floor(clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars));
   c.evaluator.cache.ttlMs = clampNum(w, "evaluator.cache.ttlMs", c.evaluator.cache.ttlMs, 0, 86_400_000, 300_000);
   c.evaluator.cache.maxEntries = Math.floor(
