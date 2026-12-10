@@ -449,6 +449,12 @@ test("judge answers need a known choice and a confidence in [0,1]; distributions
 // ── policy / learning ───────────────────────────────────────────────────────
 const noLearning = { bias: {}, gates: {} };
 const SAVED: ChangeResult = { status: "saved", warnings: [] };
+/** Lets every promise that is already settled run its continuations: one turn of the event loop, no waiting. */
+function flush(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  return promise;
+}
 /** Parsers for Store.readJsonl in tests of the store itself. */
 const asIs = (raw: Record<string, unknown>): Record<string, unknown> => raw;
 const withI = (raw: Record<string, unknown>): { i: number } | undefined =>
@@ -1069,7 +1075,7 @@ test("session switch while a classification is in flight: the old session's answ
   const release = Promise.withResolvers<void>();
   m.gateway.hold = release.promise;
   const inFlight = router.route("design the sharding scheme for the orders table", m.ctx, "input");
-  await tick(5);
+  await flush();
   assert.equal(m.gateway.calls.length, 1, "the judge is being asked");
   router.syncSession(otherSession(m)); // /new, resume or session switch
   release.resolve();
@@ -3288,13 +3294,13 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
     undoDepth: () => 0,
     ...over,
   };
-  // The panel counts saved changes from the host's undo depth, as the real host reports it.
+  // The undo depth follows the saved changes, as the real host reports it.
   let written = 0;
   const inner = host.apply;
   host.apply = (c) => {
-    const warn = inner(c);
-    if (!warn) written++;
-    return warn;
+    const result = inner(c);
+    if (result.status === "saved") written++;
+    return result;
   };
   if (!over.undoDepth) host.undoDepth = () => written;
   const ui: ConfigUi = new ConfigUi(
@@ -3310,7 +3316,6 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
   );
   return { ui, state, screen: () => ui.render(100).join("\n") };
 }
-const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 test("editor: a failed judge listing is asked for once, shown, and retried only on Enter", async () => {
   let calls = 0;
@@ -3327,26 +3332,28 @@ test("editor: a failed judge listing is asked for once, shown, and retried only 
     (view) => view.render(100),
   );
   ui.handleInput("\x1b[B".repeat(5)); // rest the cursor on Judge: the right pane shows it
+  await flush();
+  assert.equal(calls, 1, "asked when the cursor reached the section, before anything was drawn");
   assert.match(screen(), /Judge/);
-  await tick();
+  await flush();
   for (let i = 0; i < 50; i++) screen();
-  await tick();
+  await flush();
   assert.equal(calls, 1, "repaints must not ask again");
   assert.match(screen(), /unavailable\s+gateway down/);
   ui.handleInput("\r\x1b[B"); // into the section, onto the "unavailable" row
   assert.match(screen(), /❯ unavailable/);
   ui.handleInput("\r");
-  await tick();
+  await flush();
   assert.equal(calls, 2, "Enter on the row asks again");
   assert.match(screen(), /unavailable\s+gateway down/);
   fail = false;
   ui.handleInput("\r");
-  await tick();
+  await flush();
   assert.equal(calls, 3);
   assert.match(screen(), /typesafe\/jev-1/);
   assert.doesNotMatch(screen(), /unavailable/);
   for (let i = 0; i < 20; i++) screen();
-  await tick();
+  await flush();
   assert.equal(calls, 3, "a loaded list is not fetched again");
   // a host that throws instead of rejecting is handled the same way
   let syncCalls = 0;
@@ -3358,7 +3365,7 @@ test("editor: a failed judge listing is asked for once, shown, and retried only 
   });
   sync.ui.handleInput("\x1b[B".repeat(5));
   sync.screen();
-  await tick();
+  await flush();
   assert.match(sync.screen(), /unavailable\s+no gateway/);
   assert.equal(syncCalls, 1);
 });
@@ -3997,7 +4004,7 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   await router.route("design the sharding scheme sk-abcdefghijklmnopqrstuv", m.ctx, "input");
   const p1 = (router as unknown as { pending: never }).pending;
   router.onAgentEnd(answer); // fire-and-forget scoring starts here
-  await new Promise((r) => setTimeout(r, 20));
+  await flush();
   void p1;
   await router.route("design the replication scheme", m.ctx, "input");
   const p2 = (router as unknown as { pending: never }).pending;
@@ -4055,7 +4062,7 @@ test("judge scoring is off by default: no judge call", async () => {
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   await router.route("design the sharding scheme", m.ctx, "input");
   router.onAgentEnd([{ role: "assistant", content: "ok" }]);
-  await new Promise((r) => setTimeout(r, 20));
+  await flush();
   const asked = m.gateway.calls.map((c) => Object.keys((c.body as { questions: object }).questions)[0]);
   assert.deepEqual(asked, ["tier"], "only the routing classification; no verdict request");
 });

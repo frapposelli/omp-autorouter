@@ -92,6 +92,15 @@ const BANNED_AMBIENT = {
   },
 };
 
+/** Banned in tests. */
+const BANNED_IN_TESTS = {
+  timer: {
+    selector: 'CallExpression[callee.name="setTimeout"]',
+    message:
+      "A test that waits on a timer is slow when it passes and fails when the machine is busy. Wait for the thing itself: `await flush()` (test/run.ts) runs everything that is already settled; for time passing, give the router a clock (`new Autorouter(pi, { now })`) and move it.",
+  },
+};
+
 /**
  * The `no-restricted-syntax` setting for `forms`, leaving out the named ones.
  * @param {Record<string, { selector: string; message: string }>} forms
@@ -227,6 +236,10 @@ export const boundaries = [
     // Where the log's codes are written and read.
     files: ["src/domain/codes.ts"],
     rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_AMBIENT }, "codeAsText") },
+  },
+  {
+    files: ["test/**"],
+    rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_TESTS }) },
   },
 ];
 

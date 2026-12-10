@@ -128,7 +128,7 @@ export type Act =
   | { type: "change"; change: ConfigChange }
   | { type: "openPicker" }
   | { type: "openConfirm" }
-  | { type: "reloadJudges" }
+  | { type: "loadJudges" }
   | { type: "openEditor"; text: string; purpose: EditorPurpose };
 
 export interface ItemActs {
@@ -147,7 +147,7 @@ export interface Nav {
 }
 
 export type Effect =
-  { type: "close" } | { type: "undo" } | { type: "reloadJudges" } | { type: "change"; change: ConfigChange };
+  { type: "close" } | { type: "undo" } | { type: "loadJudges" } | { type: "change"; change: ConfigChange };
 
 /** What the screen offers right now; the reducer never looks at anything else. */
 export interface Env {
@@ -197,7 +197,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
   const run = (act: Act | undefined): void => {
     if (!act) return;
     if (act.type === "change") effects.push({ type: "change", change: act.change });
-    else if (act.type === "reloadJudges") effects.push({ type: "reloadJudges" });
+    else if (act.type === "loadJudges") effects.push({ type: "loadJudges" });
     else if (act.type === "openEditor") {
       next.focus = "editor";
       next.editor = { text: act.text, cursor: graphemes(act.text).length, purpose: act.purpose };

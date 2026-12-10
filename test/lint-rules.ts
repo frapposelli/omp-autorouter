@@ -273,6 +273,25 @@ const cases: Case[] = [
       /More than four positional/,
     ],
   },
+  {
+    name: "tests: waiting on a timer is refused in either form; one turn of the event loop is fine",
+    file: "test/run.ts",
+    code: [
+      "export function sleep(ms: number): Promise<void> {",
+      "  const { promise, resolve } = Promise.withResolvers<void>();",
+      "  setTimeout(resolve, ms);",
+      "  return promise;",
+      "}",
+      "export const nap = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));",
+      "export function flush(): Promise<void> {",
+      "  const { promise, resolve } = Promise.withResolvers<void>();",
+      "  setImmediate(resolve);",
+      "  return promise;",
+      "}",
+      "",
+    ].join("\n"),
+    errors: [/A test that waits on a timer.*`await flush\(\)`.*\{ now \}/s, /A test that waits on a timer/],
+  },
 ];
 
 const eslint = new ESLint({

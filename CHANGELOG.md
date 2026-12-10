@@ -81,6 +81,10 @@ All notable changes to this project are documented here. The format follows
 - No function takes more than four positional parameters (lint): `resolveTier` takes the tier's index, the pool,
   the turn's needs and the blocked models as one object, `applyReward` and `Autorouter.reward` take the outcome as
   one object, and the editor takes its screen as one. An unresolved tier and a resolved one are distinct types.
+- The `/router models` editor asks omp for its judge models when the cursor reaches the Judge section, as part of
+  handling that key or click, instead of from the code that draws the section. The list's state (not asked, loading,
+  listed, failed) is one value instead of three fields. Tests no longer wait on timers (lint): they run the event
+  loop one turn (`flush`).
 
 ## [0.3.0] - 2026-12-10
 

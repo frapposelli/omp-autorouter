@@ -99,11 +99,16 @@ function cycle<T>(list: readonly T[], cur: T, dir: -1 | 1): T {
 
 const onOff = (b: boolean): Seg => seg(b ? "● on" : "○ off", b ? "success" : "dim");
 
+/** omp's judge models, as far as the editor knows them. */
+type JudgeList =
+  | { status: "unasked" }
+  | { status: "loading" }
+  | { status: "listed"; judges: Array<{ id: string; api?: string }> }
+  | { status: "failed"; error: string };
+
 export class ConfigUi {
   private nav: Nav = initialNav();
-  private judges: Array<{ id: string; api?: string }> | undefined;
-  private judgesError: string | undefined;
-  private judgesLoading = false;
+  private judgeList: JudgeList = { status: "unasked" };
   private message: { text: string; tone: string } | undefined;
   /** Hit map of the last render: which target each panel row holds. */
   private layout:
@@ -415,16 +420,17 @@ export class ConfigUi {
         enter: unsetAct("evaluator.omp.model"),
       },
     ];
-    if (this.judgesError !== undefined)
+    const list = this.judgeList;
+    if (list.status === "failed")
       items.push({
         label: "unavailable",
-        value: [seg(this.judgesError, "error")],
+        value: [seg(list.error, "error")],
         help: "omp could not list its judge models. ⏎ asks again.",
-        enter: { type: "reloadJudges" },
+        enter: { type: "loadJudges" },
       });
-    else if (this.judges === undefined)
+    else if (list.status !== "listed")
       items.push({ label: "loading…", value: [seg("asking omp for judge models", "dim")] });
-    for (const j of this.judges ?? []) {
+    for (const j of list.status === "listed" ? list.judges : []) {
       const on = sel.includes(j.id);
       items.push({
         label: j.id,
@@ -536,8 +542,6 @@ export class ConfigUi {
       case "pool":
         return this.poolItems();
       case "judge":
-        // Once per editor: a failed listing is shown and retried only on request, never on repaint.
-        if (this.judges === undefined && this.judgesError === undefined && !this.judgesLoading) this.loadJudges();
         return this.judgeItems();
       case "policy":
         return this.policyItems();
@@ -546,23 +550,21 @@ export class ConfigUi {
     }
   }
 
+  /** Ask omp for its judge models; the answer (or the failure) is shown on the next paint. */
   private loadJudges(): void {
-    if (this.judgesLoading) return;
-    this.judgesLoading = true;
-    this.judgesError = undefined;
+    if (this.judgeList.status === "loading") return;
+    this.judgeList = { status: "loading" };
     Promise.resolve()
       .then(() => this.host.judges())
-      .then((j) => {
-        this.judges = j;
-      })
-      .catch((err: unknown) => {
-        this.judgesError = errorMessage(err);
-        this.judges = undefined;
-      })
-      .finally(() => {
-        this.judgesLoading = false;
-        this.screen.requestRender();
-      });
+      .then(
+        (judges) => {
+          this.judgeList = { status: "listed", judges };
+        },
+        (err: unknown) => {
+          this.judgeList = { status: "failed", error: errorMessage(err) };
+        },
+      )
+      .finally(() => this.screen.requestRender());
   }
 
   // ── model picker ──────────────────────────────────────────────────────────
@@ -978,9 +980,12 @@ export class ConfigUi {
         return true;
       }
       if (e.type === "undo") this.undo();
-      else if (e.type === "reloadJudges") this.loadJudges();
+      else if (e.type === "loadJudges") this.loadJudges();
       else this.commit(e.change);
     }
+    // The judge list is asked for once, when the cursor first reaches its section. Here, where the
+    // state changes, and never while drawing: a failed listing is retried only on request.
+    if (this.judgeList.status === "unasked" && this.current().kind === "judge") this.loadJudges();
     return false;
   }
 }
