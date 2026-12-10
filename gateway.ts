@@ -3,7 +3,7 @@
 // body to each judgment API. One child per router; it exits on its own when our stdin closes.
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { cleanText, isRecord } from "./textutil.ts";
+import { cleanText, errorMessage, isRecord } from "./textutil.ts";
 
 export interface GatewayResponse {
   status: number;
@@ -70,7 +70,7 @@ export class StdioGateway implements GatewayTransport {
     } catch (err) {
       this.ready = undefined;
       return Promise.reject(
-        new GatewayUnavailableError(`cannot start ${this.command.join(" ")}: ${(err as Error).message}`),
+        new GatewayUnavailableError(`cannot start ${this.command.join(" ")}: ${errorMessage(err)}`),
       );
     }
     this.child = child;

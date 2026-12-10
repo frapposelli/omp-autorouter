@@ -41,6 +41,12 @@ export const boundaries = [
           message:
             'A handler registered with omp must never throw into omp\'s event loop, and its failures must be logged. Register it as `pi.on("event", guarded(pi, "event", handler))` (see registerAutorouter in index.ts) and let the handler throw: do not add a try/catch of your own, and never an empty one.',
         },
+        {
+          selector:
+            'TSAsExpression > TSTypeReference[typeName.name="Error"], TSAsExpression > TSTypeReference[typeName.right.name="ErrnoException"]',
+          message:
+            "A caught value is `unknown` and need not be an Error: asserting it is one hides that. Use errorMessage(err) for its text or errorCode(err) for a Node error code (both in textutil.ts), or narrow with `err instanceof Error`.",
+        },
       ],
     },
   },

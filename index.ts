@@ -194,7 +194,7 @@ export class Autorouter {
     try {
       this.learning = parseLearning(this.store.readJson(LEARNING_FILE));
     } catch (err) {
-      this.warnings.push(`learning state unreadable (${(err as Error).message}); starting fresh`);
+      this.warnings.push(`learning state unreadable (${errorMessage(err)}); starting fresh`);
       this.learning = emptyLearning();
     }
     this.client.clearCache();
@@ -352,8 +352,7 @@ export class Autorouter {
       selected = sel.tier;
       reason = sel.reason;
     } catch (err) {
-      const msg =
-        err instanceof ClassifierError ? `${err.code}: ${err.message}` : String((err as Error)?.message ?? err);
+      const msg = err instanceof ClassifierError ? `${err.code}: ${err.message}` : errorMessage(err);
       this.lastClassifierError = msg;
       this.warnOnce(
         ctx,
@@ -403,12 +402,12 @@ export class Autorouter {
             this.noteFailure(ctx, modelKey(target), "switch refused");
           }
         } catch (err) {
-          reason = `setModel_failed:${(err as Error)?.message ?? err}`;
-          this.noteFailure(ctx, modelKey(target), `switch failed: ${(err as Error)?.message ?? err}`);
+          reason = `setModel_failed:${errorMessage(err)}`;
+          this.noteFailure(ctx, modelKey(target), `switch failed: ${errorMessage(err)}`);
           this.warnOnce(
             ctx,
             `setModel:${modelKey(target)}`,
-            `could not switch to ${modelKey(target)}: ${(err as Error)?.message}`,
+            `could not switch to ${modelKey(target)}: ${errorMessage(err)}`,
           );
         }
       }
@@ -493,7 +492,7 @@ export class Autorouter {
     try {
       this.store.appendJsonl(DECISIONS_FILE, d, this.cfg.logging.maxBytes);
     } catch (err) {
-      this.warnOnce(undefined, "store", `cannot write ${this.store.file(DECISIONS_FILE)}: ${(err as Error).message}`);
+      this.warnOnce(undefined, "store", `cannot write ${this.store.file(DECISIONS_FILE)}: ${errorMessage(err)}`);
     }
     try {
       const { excerpt: _omit, ...entry } = d;
@@ -637,7 +636,7 @@ export class Autorouter {
     try {
       judges = await this.client.listJudges();
     } catch (err) {
-      listError = (err as Error).message;
+      listError = errorMessage(err);
     }
     const e = this.cfg.evaluator.omp;
     return judgesRows({
@@ -657,7 +656,7 @@ export class Autorouter {
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
     } catch (err) {
-      this.warnOnce(undefined, "store", `cannot write outcomes: ${(err as Error).message}`);
+      this.warnOnce(undefined, "store", `cannot write outcomes: ${errorMessage(err)}`);
     }
     if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, tier, reward, source));
     return o;
@@ -677,7 +676,7 @@ export class Autorouter {
     } catch (err) {
       // Not persisted (read-only or full disk): still learn for the rest of this process.
       this.learning = fn(this.learning) ?? this.learning;
-      this.warnOnce(undefined, "store-learning", `cannot write learning state: ${(err as Error).message}`);
+      this.warnOnce(undefined, "store-learning", `cannot write learning state: ${errorMessage(err)}`);
     }
   }
 
@@ -785,7 +784,7 @@ export class Autorouter {
           this.reward(p.decisionId, p.tier, reward, verdict === "adequate" ? "judge_ok" : `judge_${verdict}`, model);
       })
       .catch((err: unknown) => {
-        this.lastClassifierError = `judge scoring: ${(err as Error)?.message ?? err}`;
+        this.lastClassifierError = `judge scoring: ${errorMessage(err)}`;
       });
   }
 
@@ -1153,7 +1152,7 @@ export class Autorouter {
       );
       if (failure !== undefined)
         throw new Error(
-          `the editor closed after an error: ${(failure as Error)?.message ?? failure}${changes ? ` (${changes} earlier change${changes === 1 ? " is" : "s are"} saved)` : ""}`,
+          `the editor closed after an error: ${errorMessage(failure)}${changes ? ` (${changes} earlier change${changes === 1 ? " is" : "s are"} saved)` : ""}`,
         );
     } finally {
       // Whatever happened to the overlay, the undo history must not outlive it.
@@ -1318,7 +1317,7 @@ export class Autorouter {
       return testRows({
         prompt,
         tiers,
-        error: `${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}`,
+        error: `${err instanceof ClassifierError ? `${err.code}: ` : ""}${errorMessage(err)}`,
       });
     }
   }
@@ -1540,7 +1539,7 @@ export default async function autorouter(pi: ExtensionAPI): Promise<void> {
     if (loadConfig(configPath()).config.enabled) await weaveStatusSegment(pi);
   } catch (err) {
     // The status-line weave is cosmetic; the router and /router must register regardless.
-    pi.logger?.warn?.(`autorouter: status line not woven: ${(err as Error)?.message}`);
+    pi.logger?.warn?.(`autorouter: status line not woven: ${errorMessage(err)}`);
   }
   registerAutorouter(pi);
 }
@@ -1663,7 +1662,7 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
       try {
         result = await get().command(args ?? "", ctx);
       } catch (err) {
-        result = `autorouter error: ${(err as Error)?.message ?? err}`;
+        result = `autorouter error: ${errorMessage(err)}`;
       }
       try {
         if (typeof result === "string") {
@@ -1679,7 +1678,7 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
           excludeFromContext: true,
         });
       } catch (err) {
-        pi.logger?.error?.(`autorouter /router: ${(err as Error)?.message}`);
+        pi.logger?.error?.(`autorouter /router: ${errorMessage(err)}`);
       }
     },
   });

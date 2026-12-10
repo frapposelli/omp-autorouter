@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { errorCode, isRecord } from "./textutil.ts";
+import { errorCode, errorMessage, isRecord } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
 
 /** Per-tier constraints applied to the model pool before an `auto` pick. */
@@ -497,7 +497,7 @@ export function loadConfig(file: string = configPath()): {
   try {
     user = readUserConfig(file);
   } catch (err) {
-    pre.push(`config ${file}: ${(err as Error).message}; using defaults`);
+    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
   }
   let config: AutorouterConfig;
   let warnings: string[];
@@ -505,7 +505,7 @@ export function loadConfig(file: string = configPath()): {
     ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
   } catch (err) {
     // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
-    pre.push(`config ${file}: ${(err as Error).message}; using defaults`);
+    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
     ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
   }
   if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;

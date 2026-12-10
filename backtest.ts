@@ -6,6 +6,7 @@ import type { AutorouterConfig } from "./config.ts";
 import type { TierParams } from "./policy.ts";
 import { select } from "./policy.ts";
 import { buildState } from "./state.ts";
+import { errorMessage } from "./textutil.ts";
 import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
 
 export type Classify = (state: SystemOneState) => Promise<Classification>;
@@ -165,7 +166,7 @@ export async function liveBacktest(
       record(rep, d.classified ?? "?", c.choice, c.latencyMs);
     } catch (err) {
       rep.errors++;
-      if (rep.errorSamples.length < 5) rep.errorSamples.push((err as Error)?.message ?? String(err));
+      if (rep.errorSamples.length < 5) rep.errorSamples.push(errorMessage(err));
     }
   });
   return rep;
@@ -199,7 +200,7 @@ export async function corpusBacktest(
       }
     } catch (err) {
       rep.errors++;
-      if (rep.errorSamples.length < 5) rep.errorSamples.push((err as Error)?.message ?? String(err));
+      if (rep.errorSamples.length < 5) rep.errorSamples.push(errorMessage(err));
     }
   });
   return rep;

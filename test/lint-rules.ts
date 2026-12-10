@@ -67,6 +67,12 @@ const cases: Case[] = [
     code: 'declare const pi: { on(e: string, h: unknown): void };\ndeclare function guarded(pi: unknown, e: string, h: () => void): () => void;\npi.on("agent_end", guarded(pi, "agent_end", () => {}));\n',
     errors: [],
   },
+  {
+    name: "caught errors: asserting Error or ErrnoException is refused; the helpers and instanceof are fine",
+    file: "store.ts",
+    code: 'declare function errorMessage(e: unknown): string;\ndeclare function errorCode(e: unknown): string | undefined;\ntry {\n  JSON.parse("x");\n} catch (err) {\n  console.log((err as Error).message, (err as NodeJS.ErrnoException).code);\n  console.log(errorMessage(err), errorCode(err), err instanceof Error ? err.stack : "");\n}\n',
+    errors: [/errorMessage\(err\).*errorCode\(err\).*instanceof Error/s, /errorMessage\(err\)/],
+  },
 ];
 
 const eslint = new ESLint({

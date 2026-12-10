@@ -60,7 +60,16 @@ import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
 import { cells, clip, fitRow, graphemes, layoutRow, pad, seg, sliceCells, storedRows, visible } from "../report.ts";
-import { REDACT_MAX_CHARS, cleanText, fitText, hash64, normalizeForHash, redact, textCost } from "../textutil.ts";
+import {
+  REDACT_MAX_CHARS,
+  cleanText,
+  errorMessage,
+  fitText,
+  hash64,
+  normalizeForHash,
+  redact,
+  textCost,
+} from "../textutil.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
 process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
@@ -3117,7 +3126,7 @@ test("editor: guardView reports the first exception from any entry point once an
   assert.deepEqual(calls, ["key:a", "paste:b"]);
   explode = true;
   assert.deepEqual(view.render(7), [], "a throwing paint draws nothing");
-  assert.equal((errors[0] as Error).message, "render blew up");
+  assert.equal(errorMessage(errors[0]), "render blew up");
   view.handleInput("c");
   view.handleMouse({ row: 0, col: 0, button: "left", action: "press" });
   explode = false;
@@ -3126,7 +3135,7 @@ test("editor: guardView reports the first exception from any entry point once an
   assert.equal(errors.length, 1, "reported once");
   const mouse = guardView(inner, (err) => errors.push(err));
   assert.doesNotThrow(() => mouse.handleMouse({ row: 0, col: 0, button: "left", action: "press" }));
-  assert.equal((errors[1] as Error).message, "mouse blew up");
+  assert.equal(errorMessage(errors[1]), "mouse blew up");
 });
 test("editor: configure() always ends the undo history, falls back when the node view fails, and closes on an editor error", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
@@ -4082,7 +4091,8 @@ export async function run(): Promise<{ passed: number; failed: number; output: s
       out.push(`ok   ${name}`);
     } catch (err) {
       failed++;
-      out.push(`FAIL ${name}\n     ${(err as Error)?.stack?.split("\n").slice(0, 14).join("\n     ")}`);
+      const trace = err instanceof Error ? (err.stack ?? err.message) : String(err);
+      out.push(`FAIL ${name}\n     ${trace.split("\n").slice(0, 14).join("\n     ")}`);
     }
   }
   out.push(`\n${passed} passed, ${failed} failed`);

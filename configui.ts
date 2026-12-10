@@ -13,6 +13,7 @@ import type { Row, Seg } from "./report.ts";
 import { cells, clip, fitRow, graphemes, glyphWidth, pad, paint, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
 import type { ChipTheme } from "./statusbar.ts";
+import { errorMessage } from "./textutil.ts";
 import type { ThinkingLevel } from "./types.ts";
 
 export type UiChange =
@@ -169,7 +170,7 @@ export class ConfigUi {
       warn = this.host.apply(c);
     } catch (err) {
       // The config file could not be read or written (hand-edited into invalid JSON, read-only, disk full).
-      this.message = { text: `not saved: ${(err as Error)?.message ?? err}`, tone: "error" };
+      this.message = { text: `not saved: ${errorMessage(err)}`, tone: "error" };
       return;
     }
     if (!warn) this.followTierChange(c, before);
@@ -184,7 +185,7 @@ export class ConfigUi {
     try {
       what = this.host.undo();
     } catch (err) {
-      this.message = { text: `not undone: ${(err as Error)?.message ?? err}`, tone: "error" };
+      this.message = { text: `not undone: ${errorMessage(err)}`, tone: "error" };
       return;
     }
     this.message = what ? { text: `undid: ${what}`, tone: "success" } : { text: "nothing to undo", tone: "dim" };
@@ -567,7 +568,7 @@ export class ConfigUi {
         this.judges = j;
       })
       .catch((err: unknown) => {
-        this.judgesError = (err as Error)?.message ?? String(err);
+        this.judgesError = errorMessage(err);
         this.judges = undefined;
       })
       .finally(() => {
