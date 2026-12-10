@@ -10,7 +10,7 @@ import { initialNav, parseKey, reduce, reduceMouse, tokenize } from "./configfsm
 import type { CatalogModel, ModelFacade } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
 import type { Row, Seg } from "./report.ts";
-import { fitRow, paint, seg, tierToken } from "./report.ts";
+import { cells, clip, fitRow, graphemes, glyphWidth, pad, paint, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
 import type { ChipTheme } from "./statusbar.ts";
 import type { ThinkingLevel } from "./types.ts";
@@ -407,7 +407,7 @@ export class ConfigUi {
       if (m) out.push({ spec: role, model: m, text: `${role} ${modelKey(m)}`, row: [mark(role), seg(role, "accent"), seg(`  → ${modelKey(m)}`, "muted")] });
     }
     const all = buildPool(this.host.catalog(), { include: [], exclude: [], maxCost: 0, latestOnly: false, clampThinking: true });
-    const keyW = Math.min(44, Math.max(...all.map((m) => modelKey(m).length), 10));
+    const keyW = Math.min(44, Math.max(...all.map((m) => cells(modelKey(m))), 10));
     for (const m of all) {
       const key = modelKey(m);
       const efforts = m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "");
@@ -415,7 +415,7 @@ export class ConfigUi {
         spec: key,
         model: m,
         text: `${key} ${efforts}`,
-        row: [mark(key), seg((key.length > keyW ? `${key.slice(0, keyW - 1)}…` : key).padEnd(keyW), key === this.host.currentKey() ? "accent" : undefined), price(m) === 0 ? seg("  free      ", "success") : seg(`  $${price(m)}`.padEnd(12), "muted"), seg(`${fmtContext(m.contextWindow).padStart(5)}  `, "dim"), seg(efforts, "muted")],
+        row: [mark(key), seg(pad(clip(key, keyW), keyW), key === this.host.currentKey() ? "accent" : undefined), price(m) === 0 ? seg("  free      ", "success") : seg(`  $${price(m)}`.padEnd(12), "muted"), seg(`${fmtContext(m.contextWindow).padStart(5)}  `, "dim"), seg(efforts, "muted")],
       });
     }
     return q ? out.filter((e) => e.text.toLowerCase().includes(q)) : out;
@@ -435,6 +435,9 @@ export class ConfigUi {
 
   // ── rendering ─────────────────────────────────────────────────────────────
 
+  /** Row of the selected section in the last `leftRows`, so a short terminal can scroll to it. */
+  private leftSelRow = 0;
+
   private leftRows(w: number, hit: Hits): Row[] {
     const cfg = this.host.cfg();
     const facade = this.host.facade();
@@ -446,6 +449,7 @@ export class ConfigUi {
       const cursor = sel ? seg(this.nav.focus === "sections" ? " ❯ " : " › ", "accent") : seg("   ");
       if (i === cfg.tiers.length + 1) rows.push([seg(` ${"─".repeat(Math.max(0, w - 2))}`, "dim")], [seg(" ⚑ ", "accent"), seg("Settings", "muted")]);
       hit[rows.length] = { t: "section", index: i };
+      if (sel) this.leftSelRow = rows.length;
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
         const tone = tierToken(s.index, cfg.tiers.length);
@@ -485,16 +489,18 @@ export class ConfigUi {
       }
     }
     rows.push([]);
-    const labelW = Math.max(...items.map((i) => i.label.length), 8);
-    const room = Math.max(3, h - rows.length - 3);
+    const labelW = Math.max(...items.map((i) => cells(i.label)), 8);
+    // The help line and a message row come after the items: they must stay inside the pane.
+    const reserve = 1 + (this.message ? 1 : 0);
+    const room = Math.max(1, h - rows.length - reserve);
     const start = Math.max(0, Math.min(cur - Math.floor(room / 2), items.length - room));
     items.slice(start, start + room).forEach((it, i) => {
       const sel = start + i === cur;
       hit[rows.length] = { t: "item", index: start + i };
-      rows.push([seg(sel ? (this.nav.focus === "items" ? " ❯ " : " › ") : "   ", "accent"), seg(it.label.padEnd(labelW), sel ? "accent" : "muted"), seg("  "), ...it.value]);
+      rows.push([seg(sel ? (this.nav.focus === "items" ? " ❯ " : " › ") : "   ", "accent"), seg(pad(it.label, labelW), sel ? "accent" : "muted"), seg("  "), ...it.value]);
     });
     const help = items[cur]?.help;
-    while (rows.length < h - 2) rows.push([]);
+    while (rows.length < h - reserve) rows.push([]);
     rows.push(help ? [seg(` ${help}`, "dim")] : []);
     if (this.message) rows.push([seg(this.message.tone === "success" ? " ✓ " : " ! ", this.message.tone), seg(this.message.text, this.message.tone)]);
     return rows;
@@ -514,10 +520,7 @@ export class ConfigUi {
     const cfg = this.host.cfg();
     const t = cfg.tiers[index];
     const { text, cursor, purpose } = this.nav.editor;
-    const chars = [...text];
-    const width = Math.max(8, w - 3);
-    // Hard-wrap by characters, with the caret drawn as ▏ at its offset.
-    const shown = [...chars.slice(0, cursor), "▏", ...chars.slice(cursor)];
+    const glyphs = graphemes(text);
     const head: Row[] =
       purpose === "criteria"
         ? [[seg(" Criteria for ", "dim"), seg(t.name, tierToken(index, cfg.tiers.length))], [seg(" the rubric the judge reads to decide if a prompt belongs to this tier", "dim")]]
@@ -525,14 +528,39 @@ export class ConfigUi {
           ? [[seg(" Rename tier ", "dim"), seg(t.name, tierToken(index, cfg.tiers.length))], [seg(" the judge answers with this name: letters, digits, - and _", "dim")]]
           : [[seg(" New tier", "success")], [seg(" name it: letters, digits, - and _", "dim")]];
     const rows: Row[] = [...head, []];
-    for (let i = 0; i < shown.length && rows.length < h - 2; i += width) {
-      const line = shown.slice(i, i + width).join("");
-      const [before, after] = line.split("▏");
-      rows.push(after === undefined ? [seg(` ${line}`)] : [seg(` ${before}`), seg("▏", "accent"), seg(after)]);
-    }
-    while (rows.length < h - 2) rows.push([]);
+
+    // Wrap by terminal cells, one glyph at a time (a CJK character is two cells, an emoji sequence one glyph).
+    const width = Math.max(8, w - 3);
+    const lines: Array<[number, number]> = [];
+    let start = 0;
+    let used = 0;
+    glyphs.forEach((g, i) => {
+      const gw = glyphWidth(g);
+      if (used + gw > width) {
+        lines.push([start, i]);
+        start = i;
+        used = 0;
+      }
+      used += gw;
+    });
+    lines.push([start, glyphs.length]);
+    // The caret is a cell of its own; at the end of a full line it starts the next one.
+    const last = lines[lines.length - 1];
+    if (cursor >= glyphs.length && used >= width) lines.push([glyphs.length, glyphs.length]);
+    const caretLine = Math.max(0, lines.findIndex(([from, to], k) => cursor >= from && (cursor < to || k === lines.length - 1)));
+
+    // Show the lines around the caret: a criteria text is longer than the pane.
+    const avail = Math.max(1, h - rows.length - 1);
+    const first = Math.max(0, Math.min(caretLine - Math.floor(avail / 2), lines.length - avail));
+    lines.slice(first, first + avail).forEach(([from, to], k) => {
+      const lineNo = first + k;
+      if (lineNo !== caretLine) return rows.push([seg(` ${glyphs.slice(from, to).join("")}`)]);
+      const at = Math.max(from, Math.min(cursor, to));
+      rows.push([seg(` ${glyphs.slice(from, at).join("")}`), seg("▏", "accent"), seg(glyphs.slice(at, to).join(""))]);
+    });
+    while (rows.length < h - 1) rows.push([]);
     const problem = !text.trim() ? "cannot be empty" : this.env.checkText(purpose, text.trim(), this.env.tierIndex(this.nav));
-    rows.push([seg(` ${chars.length} chars`, "dim"), seg(problem ? `  ${problem}` : "", "warning")]);
+    rows.push([seg(` ${glyphs.length} chars`, "dim"), seg(lines.length > avail ? `  ·  line ${caretLine + 1}/${lines.length}` : "", "dim"), seg(problem ? `  ${problem}` : "", "warning")]);
     return rows;
   }
 
@@ -586,15 +614,27 @@ export class ConfigUi {
     // A narrow terminal shows one pane at a time: the section list, or the section's contents.
     const leftHits: Hits = [];
     const rightHits: Hits = [];
-    const lrows = narrow ? [] : this.leftRows(lw, leftHits);
-    const rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw, rightHits) : this.rightRows(rw, body, rightHits);
+    let lrows = narrow ? [] : this.leftRows(lw, leftHits);
+    if (lrows.length > body) {
+      // A short terminal: scroll the section list so the selected section stays on screen.
+      const from = Math.max(0, Math.min(this.leftSelRow - Math.floor(body / 2), lrows.length - body));
+      lrows = lrows.slice(from, from + body);
+      leftHits.splice(0, leftHits.length, ...leftHits.slice(from, from + body));
+    }
+    let rrows = narrow && this.nav.focus === "sections" ? this.leftRows(rw, rightHits) : this.rightRows(rw, body, rightHits);
+    if (rrows.length > body && narrow && this.nav.focus === "sections") {
+      const from = Math.max(0, Math.min(this.leftSelRow - Math.floor(body / 2), rrows.length - body));
+      rrows = rrows.slice(from, from + body);
+      rightHits.splice(0, rightHits.length, ...rightHits.slice(from, from + body));
+    }
     const b = (t: string): Seg => seg(t, "dim");
     let undoSpan: { row: number; c0: number; c1: number } | undefined;
     const out: Row[] = [];
     const room = narrow ? W - 3 : lw - 1;
     const crumb = this.breadcrumb();
-    const title = [...crumb].length > room ? `${[...crumb].slice(0, Math.max(0, room - 1)).join("")}…` : crumb;
-    out.push(narrow ? [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, W - 3 - title.length)) + "╮")] : [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, lw - 1 - title.length)) + "┬" + "─".repeat(rw) + "╮")]);
+    const title = clip(crumb, room);
+    const titleW = cells(title);
+    out.push(narrow ? [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, W - 3 - titleW)) + "╮")] : [b("╭─"), seg(title, "accent"), b("─".repeat(Math.max(0, lw - 1 - titleW)) + "┬" + "─".repeat(rw) + "╮")]);
     for (let i = 0; i < body; i++) {
       const r = fitRow(rrows[i] ?? [], rw);
       out.push(narrow ? [b("│"), ...r, b("│")] : [b("│"), ...fitRow(lrows[i] ?? [], lw), b("│"), ...r, b("│")]);
@@ -612,7 +652,7 @@ export class ConfigUi {
           : "↑/↓ or click · ⏎/→ open · u undo · ⎋ close";
     const depth = this.host.undoDepth();
     const undoLabel = depth ? ` ↶ undo (${depth}) ` : "";
-    const undoW = [...undoLabel].length;
+    const undoW = cells(undoLabel);
     out.push([b("│"), ...fitRow([seg(` ${hints}`, "muted"), seg(this.changes ? `   ${this.changes} saved` : "", "success")], W - 2 - undoW), ...(undoLabel ? [seg(undoLabel, "accent")] : []), b("│")]);
     undoSpan = undoLabel ? { row: body + 2, c0: W - 1 - undoW, c1: W - 2 } : undefined;
     out.push([b(`╰${"─".repeat(W - 2)}╯`)]);

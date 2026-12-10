@@ -36,7 +36,7 @@ import { buildState, contentText } from "./state.ts";
 import type { ChipState, ChipTheme, PresetLayout } from "./statusbar.ts";
 import { renderChip, wovenLayout } from "./statusbar.ts";
 import type { Row } from "./report.ts";
-import { BLANK, jsonRows, kv, outcome, plainRows, renderRows, seg } from "./report.ts";
+import { BLANK, jsonRows, kv, outcome, plainRows, renderRows, seg, storedRows } from "./report.ts";
 import type { ExplainView, LogEntry, TierView } from "./reports.ts";
 import { backtestRows, breakerRows, configChangeRows, dryRunRows, explainRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
 import type { StatusView } from "./statusview.ts";
@@ -1278,8 +1278,8 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   pi.setLabel?.("Autorouter");
 
   pi.registerMessageRenderer?.(REPORT_TYPE, (message: { details?: { rows?: Row[] } }, _opts: unknown, theme: ChipTheme) => {
-    const rows = message.details?.rows;
-    if (!Array.isArray(rows)) return undefined;
+    const rows = storedRows(message.details?.rows);
+    if (!rows) return undefined;
     // One leading space; the rows themselves never exceed the remaining width.
     return { render: (width: number) => renderRows(rows, theme, Math.max(1, width - 1)).map((r) => ` ${r}`) };
   });

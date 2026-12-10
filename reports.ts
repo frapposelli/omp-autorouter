@@ -3,7 +3,7 @@
 import type { CorpusReport, LiveReport, OfflineReport } from "./backtest.ts";
 import { percentile } from "./backtest.ts";
 import type { Row, Seg } from "./report.ts";
-import { BLANK, biasSeg, kv, meter, outcome, seg, title, tierToken } from "./report.ts";
+import { BLANK, biasSeg, cells, clip, kv, meter, outcome, pad, padLeft, seg, title, tierToken } from "./report.ts";
 
 export interface TierView {
   name: string;
@@ -25,14 +25,13 @@ const toneOf = (t: TierView, count: number) => tierToken(t.rank, count);
 
 /** One row per tier: resolved model, thinking, price and (optionally) learned bias/gate. */
 export function tierRows(tiers: readonly TierView[], learning: boolean): Row[] {
-  const nameW = Math.max(...tiers.map((t) => t.name.length));
+  const nameW = Math.max(...tiers.map((t) => cells(t.name)));
   const modelW = Math.min(44, Math.max(...tiers.map((t) => (t.model ?? "UNRESOLVED").length)));
   return tiers.map((t) => {
     const tone = toneOf(t, tiers.length);
-    const row: Row = [seg("  "), seg("◈ ", tone), seg(t.name.padEnd(nameW), tone), seg("  ")];
+    const row: Row = [seg("  "), seg("◈ ", tone), seg(pad(t.name, nameW), tone), seg("  ")];
     if (t.model) {
-      const shown = t.model.length > modelW ? `${t.model.slice(0, modelW - 1)}…` : t.model;
-      row.push(seg(shown.padEnd(modelW)), seg(`  ${t.thinking.padEnd(6)}`, "muted"));
+      row.push(seg(pad(clip(t.model, modelW), modelW)), seg(`  ${t.thinking.padEnd(6)}`, "muted"));
       row.push(t.price === undefined || t.price === 0 ? seg("  free      ", "success") : seg(`  $${t.price}/Mtok`.padEnd(12), "muted"));
     } else {
       row.push(seg("UNRESOLVED".padEnd(modelW), "error"), seg(`  [${t.candidates.join(", ")}]`, "dim"));
@@ -81,11 +80,11 @@ export function modelsRows(v: {
     BLANK,
     [seg("  ranked low → high capability  ($ = input+output per 1M tokens)", "dim")],
   );
-  const keyW = Math.min(46, Math.max(...v.pool.map((m) => m.key.length), 10));
+  const keyW = Math.min(46, Math.max(...v.pool.map((m) => cells(m.key)), 10));
   v.pool.forEach((m, i) => {
-    const row: Row = [seg(`  ${String(i + 1).padStart(2)}  `, "dim"), seg((m.key.length > keyW ? `${m.key.slice(0, keyW - 1)}…` : m.key).padEnd(keyW))];
+    const row: Row = [seg(`  ${String(i + 1).padStart(2)}  `, "dim"), seg(pad(clip(m.key, keyW), keyW))];
     row.push(m.price === 0 ? seg("  free      ", "success") : seg(`  $${m.price}`.padEnd(12), "muted"));
-    row.push(seg(`${fmtContext(m.contextWindow).padStart(5)} ctx  `, "dim"), seg((m.efforts.length > 16 ? `${m.efforts.slice(0, 15)}…` : m.efforts).padEnd(16), "muted"));
+    row.push(seg(`${fmtContext(m.contextWindow).padStart(5)} ctx  `, "dim"), seg(pad(clip(m.efforts, 16), 16), "muted"));
     for (const t of m.tiers) row.push(seg(` ◈ ${t.name}`, tierToken(t.rank, v.tiers.length)));
     rows.push(row);
   });
@@ -108,10 +107,10 @@ export function judgesRows(v: {
   if (v.listError) rows.push([seg("  ✗ ", "error"), seg(`cannot list judges: ${v.listError}`, "error")]);
   else if (!v.judges?.length) rows.push([seg("  none", "warning"), seg("  /login to a judge provider (e.g. typesafe) or declare one in models.yml", "dim")]);
   else {
-    const idW = Math.max(...v.judges.map((j) => j.id.length));
+    const idW = Math.max(...v.judges.map((j) => cells(j.id)));
     for (const j of v.judges) {
       const active = v.selectors.includes(j.id) || (v.answeredBy !== undefined && j.id.endsWith(`/${v.answeredBy}`));
-      rows.push([seg(active ? "  ● " : "  ○ ", active ? "success" : "dim"), seg(j.id.padEnd(idW), active ? "accent" : undefined), seg(j.api ? `  ${j.api}` : "", "dim")]);
+      rows.push([seg(active ? "  ● " : "  ○ ", active ? "success" : "dim"), seg(pad(j.id, idW), active ? "accent" : undefined), seg(j.api ? `  ${j.api}` : "", "dim")]);
     }
   }
   rows.push(BLANK, title("Evaluator"));
@@ -131,12 +130,12 @@ export function distributionRows(tiers: ReadonlyArray<{ name: string; rank: numb
     return t ? tierToken(t.rank, count) : "muted";
   };
   const rows: Row[] = [];
-  const nameW = Math.max(...tiers.map((t) => t.name.length));
+  const nameW = Math.max(...tiers.map((t) => cells(t.name)));
   for (const t of tiers) {
     const p = probabilities?.[t.name];
     const winner = t.name === choice;
     const bar = p === undefined ? "" : "█".repeat(Math.round(p * 24)).padEnd(24, "░");
-    rows.push([seg("  ◈ ", tone(t.name)), seg(t.name.padEnd(nameW), tone(t.name)), seg("  "), seg(bar, winner ? tone(t.name) : "dim"), seg(p === undefined ? (winner ? `  ${confidence.toFixed(2)}` : "") : `  ${p.toFixed(3)}`, winner ? undefined : "dim"), seg(winner ? "  ◀ judge" : "", "dim")]);
+    rows.push([seg("  ◈ ", tone(t.name)), seg(pad(t.name, nameW), tone(t.name)), seg("  "), seg(bar, winner ? tone(t.name) : "dim"), seg(p === undefined ? (winner ? `  ${confidence.toFixed(2)}` : "") : `  ${p.toFixed(3)}`, winner ? undefined : "dim"), seg(winner ? "  ◀ judge" : "", "dim")]);
   }
   if (!probabilities) rows.push([seg("  the judge returned only a choice and confidence", "dim")]);
   return rows;
@@ -202,12 +201,12 @@ export function fmtDuration(ms: number): string {
 
 /** One row per model with failures on record. */
 export function circuitRows(entries: readonly BreakerView[]): Row[] {
-  const keyW = Math.min(44, Math.max(...entries.map((e) => e.key.length), 10));
+  const keyW = Math.min(44, Math.max(...entries.map((e) => cells(e.key)), 10));
   return entries.map((e) => {
     const [glyph, tone, text] =
       e.state === "open" ? ["✗", "error", `open, trial in ${fmtDuration(e.retryInMs)}`] : e.state === "half-open" ? ["◐", "warning", "half-open, next switch is the trial"] : ["○", "dim", "closed"];
-    const key = e.key.length > keyW ? `${e.key.slice(0, keyW - 1)}…` : e.key;
-    return [seg(`  ${glyph} `, tone), seg(key.padEnd(keyW)), seg(`  ${text}`, tone), seg(`  ·  ${e.failures} failure${e.failures === 1 ? "" : "s"}`, "dim"), ...(e.lastFailure ? [seg(`  ·  ${e.lastFailure}`, "dim")] : [])];
+    const key = clip(e.key, keyW);
+    return [seg(`  ${glyph} `, tone), seg(pad(key, keyW)), seg(`  ${text}`, tone), seg(`  ·  ${e.failures} failure${e.failures === 1 ? "" : "s"}`, "dim"), ...(e.lastFailure ? [seg(`  ·  ${e.lastFailure}`, "dim")] : [])];
   });
 }
 
@@ -257,7 +256,7 @@ export function logRows(entries: LogEntry[], tierCount: number, file: string): R
   for (const e of entries) {
     const tier = e.tier ?? e.classified ?? "-";
     const tone = e.reason.startsWith("uncertain") ? "warning" : e.tier ? tierToken(e.tierRank, tierCount) : "error";
-    const row: Row = [seg(`  ${new Date(e.ts).toISOString().slice(5, 16).replace("T", " ")}  `, "dim"), seg("◈ ", tone), seg(tier.padEnd(tierW), tone), seg(" ")];
+    const row: Row = [seg(`  ${new Date(e.ts).toISOString().slice(5, 16).replace("T", " ")}  `, "dim"), seg("◈ ", tone), seg(pad(tier, tierW), tone), seg(" ")];
     row.push(e.confidence === null ? seg("    ", "dim") : seg(meter(e.confidence), tone));
     if (e.dry) row.push(e.wouldSwitch && e.target ? seg(`  ⊘ would → ${e.target}`, "warning") : seg("  ⊘ would keep", "muted"));
     else row.push(seg(e.action === "switch" && e.target ? `  → ${e.target}` : "  keep", e.action === "switch" ? undefined : "muted"));
@@ -280,12 +279,12 @@ export function learnRows(v: { tiers: TierView[]; enabled: boolean; minSamples: 
   rows.push(title("Learned parameters"));
   rows.push(kv("learning", v.enabled ? seg("on", "success") : seg("off", "dim"), seg(`  ·  updates after ${v.minSamples} samples per tier  ·  lr ${v.lr}`, "dim")));
   rows.push(BLANK);
-  const nameW = Math.max(...v.tiers.map((t) => t.name.length));
+  const nameW = Math.max(...v.tiers.map((t) => cells(t.name)));
   for (const t of v.tiers) {
     const tone = tierToken(t.rank, v.tiers.length);
     const avg = t.n ? t.positive - t.negative : 0;
     rows.push([
-      seg("  ◈ ", tone), seg(t.name.padEnd(nameW), tone), seg("  bias ", "dim"), biasSeg(t.bias), seg("  gate ", "dim"), seg(t.gate.toFixed(2), t.gate > 0 ? "warning" : "dim"),
+      seg("  ◈ ", tone), seg(pad(t.name, nameW), tone), seg("  bias ", "dim"), biasSeg(t.bias), seg("  gate ", "dim"), seg(t.gate.toFixed(2), t.gate > 0 ? "warning" : "dim"),
       seg(`  n ${t.n}`, "dim"), seg(`  +${t.positive}`, t.positive ? "success" : "dim"), seg(` −${t.negative}`, t.negative ? "error" : "dim"), seg(t.n ? `  net ${avg >= 0 ? "+" : "−"}${Math.abs(avg)}` : "", "dim"),
     ]);
   }
@@ -323,7 +322,7 @@ export function backtestRows(v: {
     const b = o.before[n] ?? 0;
     const a = o.after[n] ?? 0;
     const tone = n === "(keep)" ? "muted" : tierToken(Math.min(i, v.tiers.length - 1), v.tiers.length);
-    rows.push([seg("  "), seg(n.padEnd(nameW), tone), seg(`  ${String(b).padStart(6)}  `), seg(String(a).padStart(5), a === b ? "dim" : "warning")]);
+    rows.push([seg("  "), seg(pad(n, nameW), tone), seg(`  ${String(b).padStart(6)}  `), seg(String(a).padStart(5), a === b ? "dim" : "warning")]);
   });
   const matrix = (r: LiveReport, label: string, denominator: number): Row[] => {
     const out: Row[] = [BLANK, title(label)];
@@ -336,7 +335,7 @@ export function backtestRows(v: {
     if (exp.length) {
       out.push(BLANK, [seg(`  expected ↓ / classified →  ${v.tiers.join("  ")}`, "dim")]);
       for (const e of exp) {
-        const row: Row = [seg(`  ${e.padEnd(10)}`, "muted")];
+        const row: Row = [seg(`  ${pad(e, 10)}`, "muted")];
         for (const t of v.tiers) {
           const n = r.confusion[e][t] ?? 0;
           row.push(seg(`${String(n).padStart(t.length)}  `, n === 0 ? "dim" : e === t ? "success" : "error"));
@@ -402,7 +401,7 @@ export function helpRows(prefix?: Row): Row[] {
       rows.push(title(g));
       group = g;
     }
-    rows.push([seg("  "), seg(cmd.padEnd(cmdW), "accent"), seg(`  ${desc}`, "muted")]);
+    rows.push([seg("  "), seg(pad(cmd, cmdW), "accent"), seg(`  ${desc}`, "muted")]);
   }
   return rows;
 }
@@ -471,8 +470,8 @@ export function explainRows(v: ExplainView): Row[] {
   rows.push(BLANK, title("Learning"));
   const learned = v.tiers.filter((t) => (v.bias[t.name] ?? 0) !== 0 || (v.gates[t.name] ?? 0) !== 0);
   if (!learned.length) rows.push([seg("  no learned adjustments applied", "dim")]);
-  const nameW = Math.max(...v.tiers.map((t) => t.name.length));
-  for (const t of learned) rows.push([seg("  ◈ ", tone(t.name)), seg(t.name.padEnd(nameW), tone(t.name)), seg("  bias ", "dim"), biasSeg(v.bias[t.name] ?? 0), seg("  gate ", "dim"), seg((v.gates[t.name] ?? 0).toFixed(2), (v.gates[t.name] ?? 0) > 0 ? "warning" : "dim")]);
+  const nameW = Math.max(...v.tiers.map((t) => cells(t.name)));
+  for (const t of learned) rows.push([seg("  ◈ ", tone(t.name)), seg(pad(t.name, nameW), tone(t.name)), seg("  bias ", "dim"), biasSeg(v.bias[t.name] ?? 0), seg("  gate ", "dim"), seg((v.gates[t.name] ?? 0).toFixed(2), (v.gates[t.name] ?? 0) > 0 ? "warning" : "dim")]);
   if (v.learned)
     rows.push(kv("adjusted", seg(v.learned.choice, tone(v.learned.choice)), seg(` ${meter(v.learned.confidence)} ${v.learned.confidence.toFixed(2)}`, "dim"), seg(`  ·  gate ${v.learned.gate.toFixed(2)} (max of minConfidence ${v.policy.minConfidence} and the tier's learned gate)`, "dim")));
 

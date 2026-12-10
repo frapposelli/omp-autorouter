@@ -9,6 +9,7 @@
 // so three ⎋ presses close the editor from anywhere, whatever else happened before. ←, when it has
 // nothing to adjust, also pops; Ctrl+C closes at once.
 
+import { graphemes } from "./report.ts";
 import type { UiChange } from "./configui.ts";
 
 export interface Key {
@@ -116,7 +117,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     else if (act.type === "reloadJudges") effects.push({ type: "reloadJudges" });
     else if (act.type === "openEditor") {
       next.focus = "editor";
-      next.editor = { text: act.text, cursor: [...act.text].length, purpose: act.purpose };
+      next.editor = { text: act.text, cursor: graphemes(act.text).length, purpose: act.purpose };
     } else if (act.type === "openConfirm") {
       next.focus = "confirm";
       next.picker = { query: "", cursor: 0 };
@@ -207,14 +208,18 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     }
     next.item = clamp(next.item, Math.max(1, items.length));
   } else if (nav.focus === "editor") {
-    const chars = [...nav.editor.text];
+    // Glyphs, not code points: the caret never lands inside an emoji sequence or between a letter and its accent.
+    const chars = graphemes(nav.editor.text);
     const e = next.editor;
     const at = nav.editor.cursor;
     switch (key.name) {
-      case "char":
-        e.text = [...chars.slice(0, at), key.char ?? "", ...chars.slice(at)].join("");
-        e.cursor = at + 1;
+      case "char": {
+        const before = chars.slice(0, at).join("") + (key.char ?? "");
+        e.text = before + chars.slice(at).join("");
+        // A combining mark joins the glyph before it: count glyphs, do not add one.
+        e.cursor = graphemes(before).length;
         break;
+      }
       case "backspace":
         if (at > 0) {
           e.text = [...chars.slice(0, at - 1), ...chars.slice(at)].join("");

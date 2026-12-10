@@ -32,12 +32,16 @@ import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } f
 import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
+import { cells, clip, fitRow, graphemes, layoutRow, pad, seg, sliceCells, storedRows, visible } from "../report.ts";
 import { REDACT_MAX_CHARS, cleanText, fitText, hash64, normalizeForHash, redact, textCost } from "../textutil.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
 process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
 process.env.OMP_AUTOROUTER_CONFIG = path.join(tmp, "config.json");
 delete process.env.OMP_AUTOROUTER_DISABLED;
+
+/** Display width as the terminal sees it (Bun's own measure, independent of the code under test), markup stripped. */
+const cellW = (s: string) => Bun.stringWidth(s.replace(/<\/?[a-zA-Z]*>/g, ""));
 
 const cfgWith = (over: unknown): AutorouterConfig => validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), over)).config;
 const TIERS = ["simple", "standard", "complex"];
@@ -881,7 +885,7 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto", "local/qwen"] } });
   press("\x1b", "\x7f");
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto"] } });
-  for (const w of [30, 64, 100]) for (const line of ui.render(w)) assert.ok([...line].length <= w, `ui row too wide at ${w}`);
+  for (const w of [30, 64, 100]) for (const line of ui.render(w)) assert.ok(cellW(line) <= w, `ui row too wide at ${w}`);
   // Esc returns to the section list; the Policy group steps minConfidence
   press("\x1b", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[C");
   assert.deepEqual(changes.at(-1), { kind: "set", path: "routing.minConfidence", value: 0.55 });
@@ -1127,7 +1131,7 @@ test("config mouse: title click goes back one level and is a no-op on the sectio
   assert.ok(screen().some((r) => r.includes("Model pool")), "narrow shows the section list first");
   click("complex");
   assert.match(crumb(), /Router › complex/);
-  for (const row of screen()) assert.ok([...row].length <= 40);
+  for (const row of screen()) assert.ok(cellW(row) <= 40);
 });
 test("config mouse: reducer ignores out-of-range targets and unknown buttons", () => {
   const env = stubEnv(4, [3], () => 2);
@@ -1334,7 +1338,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   ui.handleMouse({ row, col: rows[row].indexOf("↶"), button: "left", action: "press" });
   assert.equal(router.cfg.tiers.length, 3);
   assert.match(screen()[0], /Router models/, "back on the section list: the new tier's page no longer exists");
-  assert.ok(screen().every((r) => [...r].length <= 100));
+  assert.ok(screen().every((r) => cellW(r) <= 100));
   router.endHistory();
 });
 
@@ -1539,6 +1543,125 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
   assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
   assert.ok(warnings.some((w) => /criteria is 5000 characters, cut to 2000/.test(w)));
   assert.equal(config.tiers[1].criteria, "short");
+});
+
+test("display width: CJK and emoji take two cells, combining marks none, sequences are one glyph", () => {
+  const cases: Array<[string, number]> = [
+    ["plain ascii", 11], ["日本語", 6], ["한국어", 6], ["🔍", 2], ["a🔍b", 4], ["e\u0301", 1], ["👨‍👩‍👧", 2], ["🇯🇵", 2], ["❤️", 2], ["👍🏽", 2],
+    ["◈ ▰▱ ❯ › ✦ ⚖ ⚙ ⬢ ● ○ ✓ ✗ ⊘ ↶ ⏎ ⎋ ⌫ ⌃ ─ │ █ ░", 44], ["ｱｲｳ", 3], ["Ａ", 2], ["a\u200bb", 2], ["", 0],
+  ];
+  for (const [text, want] of cases) {
+    assert.equal(cells(text), want, JSON.stringify(text));
+    assert.equal(cells(text), Bun.stringWidth(text), `agrees with the runtime's own width for ${JSON.stringify(text)}`);
+  }
+  assert.deepEqual(graphemes("a👨‍👩‍👧e\u0301日"), ["a", "👨‍👩‍👧", "e\u0301", "日"]);
+  assert.equal(sliceCells("日本語テキスト", 5), "日本", "never splits a wide glyph");
+  assert.equal(clip("日本語テキスト", 7), "日本語…");
+  assert.equal(clip("short", 10), "short");
+  assert.equal(clip("anything", 0), "");
+  assert.equal(pad("日本", 6), "日本  ");
+  assert.equal(visible("a\x1b[31mb\nc\td\x07"), "a [31mb c d ");
+});
+test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combining marks and control characters they hold", () => {
+  const rnd = lcg(4242);
+  const alphabet = ["a", "b", " ", "日", "本", "語", "🔍", "👨‍👩‍👧", "é", "e\u0301", "🇯🇵", "❤️", "\n", "\t", "\x1b[31m", "\u0000", "—", "◈", "ｱ", "\u200b"];
+  const tag = { fg: (tok: string, s: string) => `<${tok}>${s}</>` };
+  for (let n = 0; n < 400; n++) {
+    const word = (k: number) => Array.from({ length: k }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join("");
+    const row = [seg(word(1 + Math.floor(rnd() * 12)), "accent"), seg(word(Math.floor(rnd() * 20))), { t: "─", c: "dim", fill: true }];
+    for (const width of [1, 2, 3, 7, 20, 41]) {
+      const laid = layoutRow(row, width);
+      const text = laid.map((s) => s.t).join("");
+      assert.ok(Bun.stringWidth(text) <= width, `layoutRow ${JSON.stringify(text)} is ${Bun.stringWidth(text)} cells at width ${width}`);
+      assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(text), "no control character survives");
+      const fitted = fitRow(row.slice(0, 2), width).map((s) => s.t).join("");
+      assert.equal(Bun.stringWidth(fitted), width, `fitRow pads to exactly ${width}: ${JSON.stringify(fitted)}`);
+      const painted = renderRows([row], tag, width)[0];
+      assert.ok(cellW(painted) <= width, `renderRows ${JSON.stringify(painted)}`);
+    }
+  }
+  // a multi-line excerpt stored in a report is one row, however it was written
+  const excerptRow = [seg("  "), seg("line one\nline two\x1b[2Jline three")];
+  const out = plainRows([excerptRow], 30);
+  assert.equal(out.split("\n").length, 1);
+  assert.ok(Bun.stringWidth(out) <= 30 && !out.includes("\x1b"));
+  // columns built from user text align by cells
+  const rows = modelsRows({ pool: [{ key: "日本/モデル-1", price: 0, efforts: "low", tiers: [] }, { key: "plain/model", price: 3, efforts: "high", tiers: [] }], totalAvailable: 2, filters: { include: [], exclude: [], maxCost: 0, latestOnly: true }, tiers: [] });
+  const dataRows = plainRows(rows, 100).split("\n").filter((l) => /^\s+[12]\s/.test(l));
+  assert.equal(dataRows.length, 2);
+  const startOfPrice = (row: string) => Bun.stringWidth(row.slice(0, row.search(/free|\$3/)));
+  assert.equal(startOfPrice(dataRows[0]), startOfPrice(dataRows[1]), "the price column starts at the same cell in both rows, wide glyphs or not");
+});
+test("stored report rows: well-formed ones are drawn, anything else falls back instead of throwing", () => {
+  const good = [[{ t: "a", c: "accent" }, { t: "─", fill: true }], []];
+  assert.deepEqual(storedRows(good), good);
+  assert.deepEqual(storedRows([[{ t: "x", c: 5, extra: 1, fill: "yes" }]]), [[{ t: "x" }]], "unknown or mistyped fields are dropped");
+  for (const bad of [undefined, null, "rows", {}, [1], [[null]], [[{ c: "accent" }]], [[{ t: 5 }]], [["text"]]]) assert.equal(storedRows(bad), undefined, JSON.stringify(bad));
+  const m = mockHost(() => "simple");
+  const renderers: Record<string, (msg: unknown, opts: unknown, theme: unknown) => { render(w: number): string[] } | undefined> = {};
+  registerAutorouter({ ...(m.pi as object), registerMessageRenderer: (type: string, fn: never) => (renderers[type] = fn) } as unknown as ExtensionAPI, { gateway: m.gateway });
+  const draw = renderers["omp-autorouter.report"];
+  assert.equal(draw({ details: { rows: "garbage" } }, {}, { fg: (_t: string, s: string) => s }), undefined);
+  assert.equal(draw({ details: { rows: [[{ t: 5 }]] } }, {}, { fg: (_t: string, s: string) => s }), undefined);
+  assert.deepEqual(draw({ details: { rows: good } }, {}, { fg: (_t: string, s: string) => s })?.render(10), [" a────────", " "]);
+});
+test("config UI: a short terminal still reaches every section, keeps the help and message rows, and scrolls the editor to the caret", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const mk = (rows: number, over: Partial<ConfigUiHost> = {}) => {
+    const cfg = cfgWith({});
+    const host: ConfigUiHost = { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade(), currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), apply: () => undefined, undo: () => undefined, undoDepth: () => 0, ...over };
+    const changes: UiChange[] = [];
+    const ui = new ConfigUi({ ...host, apply: (c) => (changes.push(c), host.apply(c)) }, { fg: (_t: string, s: string) => s }, () => ({ columns: 100, rows }), () => {}, () => {});
+    return { ui, changes, screen: (w = 100) => ui.render(w) };
+  };
+  // 14 terminal rows: the panel has 10 lines; there are 8 sections plus headers
+  const { ui, screen, changes } = mk(14);
+  for (let i = 0; i < 7; i++) ui.handleInput("\x1b[B"); // → Learning, the last section
+  const last = screen();
+  assert.ok(last.some((r) => r.includes("❯ ✦ Learning")), `the selected section is on screen:\n${last.join("\n")}`);
+  const row = last.findIndex((r) => r.includes("Learning"));
+  ui.handleInput("\x1b[A\x1b[A");
+  const mid = screen();
+  assert.ok(mid.some((r) => r.includes("❯ ⚖ Judge")), "scrolled back up with the cursor");
+  const listed = screen();
+  const judgeRow = listed.findIndex((r) => r.slice(0, 26).includes("Judge"));
+  assert.ok(judgeRow > 0);
+  ui.handleMouse({ row: judgeRow, col: 5, button: "left", action: "press" });
+  assert.match(screen()[0], /Router › Judge/, "a click lands on the section drawn on that row after scrolling");
+  void row;
+  void changes;
+  // tier page in a short terminal: help line and a warning message stay inside the panel
+  const warn = mk(14, { apply: () => "tiers[2]: something to say" });
+  warn.ui.handleInput("\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[C");
+  const tierPage = warn.screen();
+  assert.ok(tierPage.some((r) => r.includes("tiers[2]: something to say")), `warning visible:\n${tierPage.join("\n")}`);
+  assert.ok(tierPage.some((r) => /Ceiling on input\+output|Smallest context|Only consider|Thinking level/.test(r)), "help line visible");
+  for (const r of tierPage) assert.ok(cellW(r) <= 100);
+  // the criteria editor: 600 characters of CJK, caret at the end, then Home
+  const long = "日本語の基準".repeat(100);
+  const ed = mk(30, { cfg: () => cfgWith({ tiers: [{ name: "a", model: "auto", criteria: long }, { name: "b", model: "auto" }] }) });
+  ed.ui.handleInput("\r\x1b[B\r"); // tier a › Criteria → editor
+  const atEnd = ed.screen(80);
+  assert.ok(atEnd.some((r) => r.includes("▏")), "the caret is on screen at the end of a long text");
+  assert.ok(atEnd.some((r) => /line \d+\/\d+/.test(r)), "and the footer says where in the text it is");
+  ed.screen(80).forEach((r) => assert.ok(cellW(r) <= 80, `editor row too wide: ${cellW(r)}`));
+  ed.ui.handleInput("\x1b[H"); // Home
+  const atStart = ed.screen(80);
+  assert.ok(atStart.some((r) => /▏日本語の基準/.test(r)), "Home scrolls back to the start");
+  assert.ok(atStart.some((r) => /line 1\//.test(r)));
+});
+test("editor text edits by glyph: the caret never splits an emoji sequence or an accented letter", () => {
+  const env = stubEnv(4, [4], () => 1);
+  const key = (nav: Nav, name: string, char?: string) => reduce(nav, { name, char }, env).nav;
+  let nav: Nav = { ...initialNav(), focus: "editor", editor: { text: "a👨‍👩‍👧é", cursor: 3, purpose: "criteria" } };
+  nav = key(nav, "left");
+  assert.equal(nav.editor.cursor, 2, "one press moves over the whole family emoji");
+  nav = key(nav, "backspace");
+  assert.deepEqual([nav.editor.text, nav.editor.cursor], ["aé", 1], "backspace deletes the whole glyph");
+  nav = key(nav, "char", "\u0301"); // a combining acute typed after the 'a'
+  assert.deepEqual([nav.editor.text, nav.editor.cursor], ["a\u0301é", 1], "joins the previous glyph; the caret stays after it");
+  nav = key(nav, "delete");
+  assert.equal(nav.editor.text, "a\u0301", "delete removes the whole next glyph");
 });
 
 test("unknown settings warn with a did-you-mean hint; the defaults and the example config are clean", () => {
@@ -1994,7 +2117,7 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     for (let i = 0; i < 80 && !closed; i++) {
       if (rnd() < 0.3) ui.handleMouse({ row: Math.floor(rnd() * 28), col: Math.floor(rnd() * 100), button: ["left", "right", "wheel-up", "wheel-down", "middle"][Math.floor(rnd() * 5)], action: rnd() < 0.8 ? "press" : "release" });
       else ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
-      for (const line of ui.render(width)) assert.ok([...line].length <= width, `row too wide at ${width} (seed ${seed})`);
+      for (const line of ui.render(width)) assert.ok(cellW(line) <= width, `row too wide at ${width} (seed ${seed})`);
     }
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");
     assert.ok(closed, `editor did not close (seed ${seed})`);

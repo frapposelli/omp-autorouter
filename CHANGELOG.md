@@ -42,6 +42,16 @@ All notable changes to this project are documented here. The format follows
 - `routing.skipPatterns` are compiled once, matched against the first 4000 characters of a prompt, and patterns that
   repeat a repeated group (`(a+)+`) are refused, so a user regex can no longer freeze the input path. Very long text
   is scrubbed at its two ends only, and tier criteria are capped at 2000 characters.
+- Reports and the `/router models` panel measured rows in code points, not terminal cells: CJK text and emoji
+  (the picker's 🔍 icon included) overflowed the width, and wide glyphs misaligned columns. Widths are now measured
+  per glyph (CJK and emoji two cells, combining marks and joiners none, emoji sequences as one), rows are cut and
+  padded by cells, and control characters in row text (ESC, newlines, tabs from a logged prompt or a model list) are
+  shown as spaces instead of being passed to the terminal.
+- `/router models` in a short terminal: the section list now scrolls to the selected section (before, sections below
+  the visible rows were unreachable and unclickable), the help and message rows stay inside the panel, and the
+  criteria editor scrolls to the caret and shows `line n/m` instead of cutting long text after two lines. The editor
+  moves and deletes by glyph, so the caret can no longer land inside an emoji sequence or an accented letter.
+- Stored report messages with a shape the renderer does not understand fall back to their text instead of throwing.
 - Circuit breaker blame: a turn that ended in an error counted as clean (it cleared the failure streak and earned a
   positive reward), so a model that fails without retrying never opened its circuit. A fallback after a manual
   `/model` switch was charged to the router's pick, and a retry after a manual switch was still logged against the

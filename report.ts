@@ -25,7 +25,7 @@ export function title(text: string): Row {
 
 /** `  label      value…`: a muted fixed-width label then the value segments. */
 export function kv(label: string, ...rest: Seg[]): Row {
-  return [seg(`  ${label.padEnd(11)}`, "muted"), ...rest];
+  return [seg(`  ${pad(label, 11)}`, "muted"), ...rest];
 }
 
 export function signed(n: number): string {
@@ -41,25 +41,82 @@ export function biasSeg(bias: number): Seg {
   return seg(signed(bias), Math.abs(bias) < 0.005 ? "dim" : bias > 0 ? "success" : "warning");
 }
 
+// ── display width ───────────────────────────────────────────────────────────
+// A terminal cell is not a character: CJK and emoji take two cells, combining marks and joiners none,
+// and an emoji sequence (flag, ZWJ family, skin tone) is one glyph however many code points it has.
+
+const SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const WIDE =
+  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u;
+const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
+const PICTOGRAPHIC = /\p{Extended_Pictographic}/u;
+const ZERO_WIDTH = /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}]+$/u;
+
+/** The glyphs (grapheme clusters) of `text`, in order. */
+export function graphemes(text: string): string[] {
+  return [...SEGMENTER.segment(text)].map((s) => s.segment);
+}
+
+/** Terminal cells one glyph occupies: 0, 1 or 2. */
+export function glyphWidth(g: string): number {
+  if (ZERO_WIDTH.test(g)) return 0;
+  if (WIDE.test(g) || EMOJI_PRESENTATION.test(g) || (g.includes("\ufe0f") && PICTOGRAPHIC.test(g))) return 2;
+  return 1;
+}
+
+/** Terminal cells `text` occupies. */
+export function cells(text: string): number {
+  let n = 0;
+  for (const g of graphemes(text)) n += glyphWidth(g);
+  return n;
+}
+
+/** The longest prefix of `text` that fits in `max` cells, cut at a glyph boundary. */
+export function sliceCells(text: string, max: number): string {
+  let used = 0;
+  let out = "";
+  for (const g of graphemes(text)) {
+    const w = glyphWidth(g);
+    if (used + w > max) break;
+    out += g;
+    used += w;
+  }
+  return out;
+}
+
+/** `text` cut to `max` cells with a trailing … when it does not fit. */
+export function clip(text: string, max: number): string {
+  if (cells(text) <= max) return text;
+  return max <= 0 ? "" : `${sliceCells(text, max - 1)}…`;
+}
+
+/** Pad with spaces to `width` cells (never cuts). */
+export function pad(text: string, width: number): string {
+  return text + " ".repeat(Math.max(0, width - cells(text)));
+}
+
+/** Pad on the left to `width` cells. */
+export function padLeft(text: string, width: number): string {
+  return " ".repeat(Math.max(0, width - cells(text))) + text;
+}
+
+/**
+ * What is safe to put on a terminal row: control characters (ESC, which would start an escape sequence;
+ * newlines and tabs, which would end or stretch the row) become spaces. Rows hold text from logs, model
+ * lists and judges, and may be stored and re-rendered later.
+ */
+export function visible(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+}
+
 export function plainLength(row: Row): number {
-  return row.reduce((n, s) => n + (s.fill ? 0 : [...s.t].length), 0);
+  return row.reduce((n, s) => n + (s.fill ? 0 : cells(visible(s.t))), 0);
 }
 
 /** Pad (or truncate with …) a row to exactly `width` cells; fill segments are not expected inside. */
 export function fitRow(row: Row, width: number): Row {
-  const out: Row = [];
-  let left = Math.max(0, width);
-  for (const s of row) {
-    if (left <= 0) break;
-    const chars = [...s.t];
-    if (chars.length > left) {
-      out.push({ t: `${chars.slice(0, Math.max(0, left - 1)).join("")}…`, c: s.c });
-      left = 0;
-    } else {
-      out.push({ t: s.t, c: s.c });
-      left -= chars.length;
-    }
-  }
+  const out = layoutRow(row.filter((s) => !s.fill), width);
+  const left = Math.max(0, width) - plainLength(out);
   if (left > 0) out.push({ t: " ".repeat(left) });
   return out;
 }
@@ -75,16 +132,37 @@ export function layoutRow(row: Row, width: number): Row {
       left = 0;
       continue;
     }
-    const chars = [...s.t];
-    if (chars.length > left) {
-      out.push({ t: `${chars.slice(0, Math.max(0, left - 1)).join("")}…`, c: s.c });
+    const text = visible(s.t);
+    const w = cells(text);
+    if (w > left) {
+      out.push({ t: clip(text, left), c: s.c });
       left = 0;
     } else {
-      out.push({ t: s.t, c: s.c });
-      left -= chars.length;
+      out.push({ t: text, c: s.c });
+      left -= w;
     }
   }
   return out;
+}
+
+/**
+ * Rows read back from a stored message (`details.rows`): only well-formed ones are drawn. A message written
+ * by another version, or damaged, falls back to the plain text content instead of throwing in the renderer.
+ */
+export function storedRows(value: unknown): Row[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const rows: Row[] = [];
+  for (const row of value) {
+    if (!Array.isArray(row)) return undefined;
+    const clean: Row = [];
+    for (const s of row) {
+      if (s === null || typeof s !== "object" || typeof (s as Seg).t !== "string") return undefined;
+      const { t, c, fill } = s as Seg;
+      clean.push({ t, ...(typeof c === "string" ? { c } : {}), ...(fill === true ? { fill } : {}) });
+    }
+    rows.push(clean);
+  }
+  return rows;
 }
 
 export function paint(row: Row, theme: ChipTheme): string {
