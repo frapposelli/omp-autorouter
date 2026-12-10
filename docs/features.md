@@ -13,7 +13,7 @@ This file is checked. `test/featuremap.test.ts` fails when a path here does not 
 On each prompt the judge classifies the work, the learned bias and gate pick a tier, and the session switches to that tier's model and thinking level; when the judge is unsure or unavailable the configured fallback applies.
 
 - Code: `src/host/router.ts` (`route`, `apply`, `syncSession`), `src/domain/policy.ts` (`select`), `src/host/extension.ts` (`registerAutorouter`)
-- Tests: `test/router.test.ts` "input routes to tier model + thinking", "classifier failure keeps the current model", "steer typed while streaming is not routed", "skipped steers match whole lines"; `test/learning.test.ts` "gate below confidence", "zero bias reproduces the classifier choice"
+- Tests: `test/router.test.ts` "input routes to tier model + thinking", "classifier failure keeps the current model", "steer typed while streaming is not routed", "skipped steers match whole lines"; `test/learning.test.ts` "gate below confidence", "zero bias reproduces the classifier choice"; `test/properties.test.ts` "the selection is always one of the tiers"
 - Try: `/router test tier:complex design the cache invalidation`, `/router test confidence:0.3 rename the helper`
 
 ## The judge
@@ -37,7 +37,7 @@ A tier names a model, a list of candidates, or `auto`: the pool of available mod
 Each tier has a bias and a gate that move with rewards: a manual model change after routing is a penalty, a clean turn lets a raised gate decay, `/router good` and `/router bad` rate the last decision, and an optional judge verdict scores the answer. The outcome log replays to the same state.
 
 - Code: `src/domain/learning.ts` (`applyReward`, `replayOutcomes`, `parseLearning`), `src/domain/turn.ts` (`turnStep`), `src/host/router.ts` (`reward`, `rate`, `mutateLearning`)
-- Tests: `test/learning.test.ts` "no update before minSamples", "replaying the outcome log reproduces", "clean turns never move bias", "judge verdicts are directional"; `test/turn.test.ts` "nothing is charged twice or to the wrong model", "the usual courses"; `test/router.test.ts` "judge scoring (opt-in)", "session change drops pending outcome", "two routers sharing a state directory"
+- Tests: `test/properties.test.ts` "bias and gate stay inside their limits", "stopping and restarting anywhere changes nothing"; `test/learning.test.ts` "no update before minSamples", "replaying the outcome log reproduces", "clean turns never move bias", "judge verdicts are directional"; `test/turn.test.ts` "nothing is charged twice or to the wrong model", "the usual courses"; `test/router.test.ts` "judge scoring (opt-in)", "session change drops pending outcome", "two routers sharing a state directory"
 - Try: `/router learn`, `/router good`, `/router bad too slow`, `/router feedback good`
 
 ## Circuit breaker
@@ -61,7 +61,7 @@ Subagent spawns can be sent to a tier by role or by agent name (off by default).
 One JSON file over the defaults. Bad values fall back with a warning that names the setting; an edit that would discard a section is refused; writes keep a symlink and the file's mode.
 
 - Code: `src/domain/config.ts` (`DEFAULT_CONFIG`, `validateConfig`, `setPath`, `tierNameError`), `src/infra/configfile.ts` (`loadConfig`, `writeUserConfig`), `src/host/configedit.ts` (`ConfigEditor`), `src/domain/numbers.ts` (`clamp`), `src/domain/types.ts` (`Json`)
-- Tests: `test/config.test.ts` "bad tiers fall back to defaults", "tier names: one rule", "unknown settings warn with a did-you-mean hint", "config file writes keep a symlink", "setPath refuses prototype pollution"; `test/router.test.ts` "/router config set: seeds tiers", "tier operations: add, rename, move and delete", "undo: restores the config file"
+- Tests: `test/properties.test.ts` "whatever a config file holds", "no path, however it is spelled, reaches Object.prototype"; `test/config.test.ts` "bad tiers fall back to defaults", "tier names: one rule", "unknown settings warn with a did-you-mean hint", "config file writes keep a symlink", "setPath refuses prototype pollution"; `test/router.test.ts` "/router config set: seeds tiers", "tier operations: add, rename, move and delete", "undo: restores the config file"
 - Try: `/router config`, `/router config show routing`, `/router config set routing.minConfidence 0.6`, `/router config unset routing.minConfidence`, `/router reload`
 
 ## The interactive editor
@@ -77,7 +77,7 @@ One JSON file over the defaults. Bad values fall back with a warning that names 
 Every `/router` answer is a list of rows drawn to the terminal's width in cells; the chip in the status line shows the tier, the model and the confidence.
 
 - Code: `src/view/report.ts` (`fitRow`, `renderRows`, `cells`), `src/view/reports.ts` (`explainRows`, `logRows`, `helpRows`), `src/view/statusview.ts` (`statusRows`), `src/view/statusbar.ts` (`renderChip`, `wovenLayout`), `src/host/commands.ts` (`RouterCommands`, `statusView`, `explainView`, `logView`), `src/domain/textutil.ts` (`redact`, `cleanText`)
-- Tests: `test/reports.test.ts` "reports never exceed the terminal width", "status chip: tier colors follow the thinking ladder", "woven layout: status sits after model", "report columns are sized in terminal cells"; `test/text.test.ts` "display width: CJK and emoji", "rows are cut to terminal cells", "redact: secrets in the shapes they usually take"; `test/router.test.ts` "/router explain: one decision in full", "stored report rows: well-formed ones are drawn"
+- Tests: `test/properties.test.ts` "a row is never drawn wider than the terminal", "cleaned text is one line of visible characters"; `test/reports.test.ts` "reports never exceed the terminal width", "status chip: tier colors follow the thinking ladder", "woven layout: status sits after model", "report columns are sized in terminal cells"; `test/text.test.ts` "display width: CJK and emoji", "rows are cut to terminal cells", "redact: secrets in the shapes they usually take"; `test/router.test.ts` "/router explain: one decision in full", "stored report rows: well-formed ones are drawn"
 - Try: `/router status`, `/router explain`, `/router log`, `/router help`
 
 ## The decision log and the state directory

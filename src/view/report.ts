@@ -168,7 +168,10 @@ export function layoutRow(row: Row, width: number): Row {
   for (const s of row) {
     if (left <= 0) break;
     if (s.fill) {
-      out.push({ t: s.t.repeat(left), c: s.c });
+      // A fill is one single-cell glyph repeated. A stored row can hold any text there: it still gets
+      // no more than the cells that are left.
+      const glyph = visible(s.t);
+      out.push({ t: cells(glyph) === 1 ? glyph.repeat(left) : sliceCells(glyph.repeat(left), left), c: s.c });
       left = 0;
       continue;
     }

@@ -42,6 +42,8 @@ All notable changes to this project are documented here. The format follows
 - A line in `decisions.jsonl` or `corpus.jsonl` that is not a record this version understands (another format
   version, a missing or mistyped field, a hand edit) is left out of `/router log`, `explain`, `learn rebuild` and
   `backtest`. Any JSON object with the right `kind` used to be taken as a record, whatever its fields held.
+- A stored report row whose fill segment held more than one single-cell character was drawn wider than the
+  terminal. A fill now takes the cells that are left and no more.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type
@@ -111,6 +113,9 @@ All notable changes to this project are documented here. The format follows
 - `docs/features.md` maps each feature to its source files, its tests and a command that shows it. A test fails when
   a path, name or test it gives is gone, or a source file, test file or `/router` subcommand is missing from it;
   `bun run e2e` runs every command it lists.
+- Property tests (`test/properties.test.ts`, with fast-check): fifteen laws tried on generated input, among them the
+  guarantees of a validated config, the limits on learned bias and gates, learning state that survives a restart at
+  any point, rows and text that fit their width, and lines that read back as written.
 
 ## [0.3.0] - 2026-12-10
 
