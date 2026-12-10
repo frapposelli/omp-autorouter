@@ -573,30 +573,44 @@ export class Autorouter {
    */
   onRetry(currentKey?: string, ctx?: ExtensionContext): void {
     const p = this.pending;
-    if (p && !p.failed && !p.settled && currentKey === p.modelKey) {
-      p.failed = true;
-      this.noteFailure(ctx, p.modelKey, "provider retry");
-    }
-    if (!p || p.settled || p.penalized) return;
+    if (!p || p.settled || p.failed) return;
+    // The session left the model the router picked (a manual /model mid-turn): whatever is failing now
+    // is not the router's doing, so neither its circuit nor its tier's statistics are charged.
+    if (currentKey !== undefined && currentKey !== p.modelKey) return;
+    p.failed = true;
+    this.noteFailure(ctx, p.modelKey, "provider retry");
+    if (p.penalized) return;
     p.penalized = true;
     if (this.cfg.learning.retryNegativeWeight > 0)
       this.reward(p.decisionId, p.tier, -this.cfg.learning.retryNegativeWeight, "auto_retry");
   }
 
-  onFallback(ctx?: ExtensionContext): void {
+  /**
+   * omp switched to a fallback model after errors. `event.from` names the model that failed: it is only
+   * charged when that is the model the router picked (it may be one the user switched to by hand).
+   */
+  onFallback(ctx?: ExtensionContext, event?: { from?: unknown }): void {
     const p = this.pending;
     if (!p) return;
     p.fallbackApplied = true;
-    if (!p.failed && !p.settled) {
-      p.failed = true;
-      this.noteFailure(ctx, p.modelKey, "provider fallback");
-    }
+    if (p.failed || p.settled || typeof event?.from !== "string") return;
+    if (!sameModelRef(event.from, p.modelKey)) return;
+    p.failed = true;
+    this.noteFailure(ctx, p.modelKey, "provider fallback");
   }
 
-  onAgentEnd(messages?: readonly unknown[]): void {
+  onAgentEnd(messages?: readonly unknown[], currentKey?: string, ctx?: ExtensionContext): void {
     const p = this.pending;
     if (!p || p.settled) return;
     p.settled = true;
+    // A turn that ends in an error was not retried to success: not a clean turn, whatever the cause.
+    if (endedInError(messages)) {
+      if (!p.failed && (currentKey === undefined || currentKey === p.modelKey)) {
+        p.failed = true;
+        this.noteFailure(ctx, p.modelKey, "turn ended in an error");
+      }
+      return;
+    }
     if (!p.failed && !p.penalized) this.breaker.success(p.modelKey);
     if (!p.penalized && this.cfg.learning.autoPositiveWeight > 0)
       this.reward(p.decisionId, p.tier, this.cfg.learning.autoPositiveWeight, "turn_ok");
@@ -1109,6 +1123,22 @@ export class Autorouter {
 }
 
 /** Text of the last assistant message in an agent_end `messages` array. */
+/** The turn's last assistant message stopped with an error (not a user abort, not a length cut-off). */
+export function endedInError(messages: readonly unknown[] | undefined): boolean {
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const m = messages?.[i];
+    if (isRecord(m) && m.role === "assistant") return m.stopReason === "error";
+  }
+  return false;
+}
+
+/** `from` as omp names a model ("provider/id" or a bare id, optionally `:thinking`) is the router's "provider/id" key. */
+function sameModelRef(from: string, key: string): boolean {
+  const f = from.trim().toLowerCase().replace(/:(?:minimal|low|medium|high|xhigh|max|off|auto)$/, "");
+  const k = key.toLowerCase();
+  return f === k || f === k.slice(k.indexOf("/") + 1);
+}
+
 export function lastAssistantText(messages: readonly unknown[] | undefined): string {
   for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
     const m = messages?.[i];
@@ -1289,10 +1319,10 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
       get().onRetry(modelKey(ctx.models.current()), ctx);
     } catch {}
   });
-  pi.on("retry_fallback_applied", (_event, ctx) => {
+  pi.on("retry_fallback_applied", (event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
     try {
-      get().onFallback(ctx);
+      get().onFallback(ctx, event);
     } catch (err) {
       pi.logger?.error?.(`autorouter retry_fallback_applied: ${(err as Error)?.message}`);
     }
@@ -1300,7 +1330,7 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   pi.on("agent_end", (event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
     try {
-      get().onAgentEnd(event.messages);
+      get().onAgentEnd(event.messages, modelKey(ctx.models.current()), ctx);
     } catch {}
   });
   pi.on("session_shutdown", async () => {

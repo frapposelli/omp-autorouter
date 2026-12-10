@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 - A classification still running when the session changed (`/new`, resume, switch) applied its answer to the new
   session: it switched the new session's model and planted a stale decision that a later manual model change was
   judged against. The answer is now dropped.
+- Circuit breaker blame: a turn that ended in an error counted as clean (it cleared the failure streak and earned a
+  positive reward), so a model that fails without retrying never opened its circuit. A fallback after a manual
+  `/model` switch was charged to the router's pick, and a retry after a manual switch was still logged against the
+  routed tier. Failures are now charged only to the model the router picked: a fallback names the model it left
+  (`from`), a retry or error counts only while the session is still on the pick.
 - `/router off` and `/router dryrun` survived `/new`; they now reset with the session, as documented.
   `/router good|bad` could rate another session's (or process's) decision from the log; it only rates this session's.
 - A steer typed while the agent was streaming suppressed any later prompt containing its text (a steer "ok" swallowed

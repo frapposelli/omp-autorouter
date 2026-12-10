@@ -1406,14 +1406,22 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   const d1 = await router.route("rename the variable foo to bar in utils", m.ctx, "input");
   assert.equal(d1?.targetModelId, "local/qwen");
   assert.deepEqual(d1?.tried, ["auto"]);
+  const outcomesLog = () => fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").split("\n").filter((l) => l.includes('"kind":"outcome"') && l.includes('"auto_retry"')).length;
+  const retriesBefore = outcomesLog();
   router.onRetry("someone/else", m.ctx); // the session is no longer on the router's pick: not its failure
   assert.equal(router.breaker.state("local/qwen"), "closed");
+  assert.equal(outcomesLog(), retriesBefore, "and the routed tier is not charged for it either");
   router.onRetry("local/qwen", m.ctx);
   assert.equal(router.breaker.snapshot()[0].failures, 1);
+  assert.equal(outcomesLog(), retriesBefore + 1, "the retry of the router's own pick is logged (stats only)");
   router.onRetry("local/qwen", m.ctx);
   assert.equal(router.breaker.snapshot()[0].failures, 1, "one failure per routed turn");
   await router.route("rename the variable bar to baz in helpers", m.ctx, "input");
-  router.onFallback(m.ctx);
+  router.onFallback(m.ctx, { from: "some/other-model" });
+  assert.equal(router.breaker.state("local/qwen"), "closed", "a fallback away from a different model is not the router's failure");
+  router.onFallback(m.ctx, {});
+  assert.equal(router.breaker.state("local/qwen"), "closed", "nor is one that does not say what failed");
+  router.onFallback(m.ctx, { from: "local/qwen:high" });
   assert.equal(router.breaker.state("local/qwen"), "open", "second failing turn opens the circuit");
   assert.ok(m.host.notifications.some((n) => /circuit open for local\/qwen \(provider fallback\)/.test(n)), m.host.notifications.join("|"));
   const d3 = await router.route("rename the variable baz to qux in config", m.ctx, "input");
@@ -1429,6 +1437,31 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   assert.equal(router.breaker.blocked().size, 0);
   assert.match(plainRows(router.breakerView(["reset", "nope/model"])), /no failures on record/);
 });
+test("circuit breaker: a turn that ends in an error is a failure, never a clean turn", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 2 } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  router.saveLearning();
+  const turn = async (prompt: string, stopReason: string | undefined, current = "local/qwen") => {
+    await router.route(prompt, m.ctx, "input");
+    const before = router.learning.tiers.simple?.n ?? 0;
+    router.onAgentEnd(stopReason ? [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "text", text: "answer" }], stopReason }] : [], current, m.ctx);
+    return (router.learning.tiers.simple?.n ?? 0) - before;
+  };
+  assert.equal(await turn("rename the variable foo to bar in utils", "error"), 0, "no turn_ok for an errored turn");
+  assert.deepEqual(router.breaker.snapshot().map((s) => [s.key, s.failures, s.lastFailure]), [["local/qwen", 1, "turn ended in an error"]]);
+  assert.equal(await turn("rename the variable bar to baz in helpers", "aborted"), 1, "a user abort is a normal end of turn");
+  assert.equal(await turn("rename the variable baz to qux in config", "length"), 1, "a length cut-off is not an error");
+  assert.equal(router.breaker.state("local/qwen"), "closed", "a clean turn cleared the earlier failure");
+  assert.equal(await turn("rename the variable qux to foo in tests", "error", "someone/else"), 0);
+  assert.equal(router.breaker.state("local/qwen"), "closed", "after a manual /model the error is not the router's");
+  await turn("rename the variable foo to bar in docs", "error");
+  await turn("rename the variable bar to baz in notes", "error");
+  assert.equal(router.breaker.state("local/qwen"), "open", "two errored turns in a row open the circuit");
+  assert.equal(await turn("rename the variable baz to qux in scripts", undefined), 1, "a turn with no assistant message at all counts as clean, as before");
+});
+
 test("circuit breaker: a refused switch counts as a failure; a clean turn clears the streak", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 3 } }));
   const m = mockHost(() => "simple");
