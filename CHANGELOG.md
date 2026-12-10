@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 - README Privacy section now states what the judge receives and what is stored, describes redaction as best-effort,
   and no longer claims a 64 KiB response cap that was never enforced.
 
+### Changed (repository)
+- Example output and test fixtures no longer carry a machine-specific provider name, and commits are attributed to a
+  GitHub noreply address. The history was rewritten for this, so commit ids changed again.
+
 ### Fixed
 - A config section of the wrong type (`"routing": null`, `"evaluator": 5`) made the extension fail to load, so
   `/router` was not available to repair the file. Such a section now falls back to its defaults with a warning.
