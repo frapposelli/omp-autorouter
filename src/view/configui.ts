@@ -17,6 +17,14 @@ import type { ChipTheme, Row, Seg } from "./report.ts";
 import { cells, clip, fitRow, graphemes, glyphWidth, pad, padLeft, paint, priceSeg, seg, tierToken } from "./report.ts";
 import { fmtContext } from "./reports.ts";
 
+/** The terminal the editor is drawn in. */
+export interface ConfigUiScreen {
+  size(): { columns: number; rows: number };
+  requestRender(): void;
+  /** The editor is done (Esc at the top level). */
+  close(): void;
+}
+
 export interface ConfigUiHost {
   cfg(): AutorouterConfig;
   catalog(): readonly CatalogModel[];
@@ -123,9 +131,7 @@ export class ConfigUi {
   constructor(
     private readonly host: ConfigUiHost,
     private readonly theme: ChipTheme,
-    private readonly size: () => { columns: number; rows: number },
-    private readonly requestRender: () => void,
-    private readonly close: () => void,
+    private readonly screen: ConfigUiScreen,
   ) {}
 
   // ── structure ─────────────────────────────────────────────────────────────
@@ -204,14 +210,15 @@ export class ConfigUi {
     return { label, value: [onOff(get())], help, enter: act, adjust: () => act, reset: unsetAct(path) };
   }
 
-  private ladder(
-    label: string,
-    path: string,
-    list: readonly number[],
-    get: () => number,
-    fmt: (n: number) => string,
-    help?: string,
-  ): Item {
+  private ladder(o: {
+    label: string;
+    path: string;
+    list: readonly number[];
+    get: () => number;
+    fmt: (n: number) => string;
+    help?: string;
+  }): Item {
+    const { label, path, list, get, fmt, help } = o;
     const v = get();
     return {
       label,
@@ -222,13 +229,14 @@ export class ConfigUi {
     };
   }
 
-  private choice<T extends string>(
-    label: string,
-    path: string,
-    options: readonly T[],
-    get: () => T,
-    help?: string,
-  ): Item {
+  private choice<T extends string>(o: {
+    label: string;
+    path: string;
+    options: readonly T[];
+    get: () => T;
+    help?: string;
+  }): Item {
+    const { label, path, options, get, help } = o;
     return {
       label,
       value: [seg(get(), "accent")],
@@ -364,14 +372,14 @@ export class ConfigUi {
         () => m.clampThinking,
         "Map each tier's thinking level onto the efforts the chosen model supports.",
       ),
-      this.ladder(
-        "Max cost",
-        "models.maxCost",
-        COST_LADDER,
-        () => m.maxCost,
-        (n) => (n ? `$${n}/Mtok` : "no cap"),
-        "Pool-wide ceiling. Shrinks the pool, so tiers spread over fewer models; prefer a per-tier cap.",
-      ),
+      this.ladder({
+        label: "Max cost",
+        path: "models.maxCost",
+        list: COST_LADDER,
+        get: () => m.maxCost,
+        fmt: (n) => (n ? `$${n}/Mtok` : "no cap"),
+        help: "Pool-wide ceiling. Shrinks the pool, so tiers spread over fewer models; prefer a per-tier cap.",
+      }),
     ];
     for (const [p, n] of [...providers].sort((a, b) => a[0].localeCompare(b[0]))) {
       const off = excluded(p);
@@ -426,14 +434,14 @@ export class ConfigUi {
       });
     }
     items.push(
-      this.ladder(
-        "Timeout",
-        "evaluator.omp.timeoutMs",
-        TIMEOUT_LADDER,
-        () => e.timeoutMs,
-        (n) => `${n}ms`,
-        "Startup of the judge gateway counts against this.",
-      ),
+      this.ladder({
+        label: "Timeout",
+        path: "evaluator.omp.timeoutMs",
+        list: TIMEOUT_LADDER,
+        get: () => e.timeoutMs,
+        fmt: (n) => `${n}ms`,
+        help: "Startup of the judge gateway counts against this.",
+      }),
     );
     return items;
   }
@@ -450,27 +458,27 @@ export class ConfigUi {
           setAct("routing.minConfidence", clamp(Math.round((r.minConfidence + d * 0.05) * 100) / 100, 0, 1)),
         reset: unsetAct("routing.minConfidence"),
       },
-      this.choice(
-        "Uncertain",
-        "routing.onUncertain",
-        ["default", "keep", "escalate"] as const,
-        () => r.onUncertain,
-        "Below the confidence: use the default tier, keep the current model, or go one tier up.",
-      ),
-      this.choice(
-        "No judge",
-        "routing.onUnavailable",
-        ["keep", "default"] as const,
-        () => r.onUnavailable,
-        "When no judge answers: keep the current model or use the default tier.",
-      ),
-      this.choice(
-        "Default tier",
-        "routing.defaultTier",
-        names,
-        () => r.defaultTier,
-        "Tier used by the `default` policies.",
-      ),
+      this.choice({
+        label: "Uncertain",
+        path: "routing.onUncertain",
+        options: ["default", "keep", "escalate"] as const,
+        get: () => r.onUncertain,
+        help: "Below the confidence: use the default tier, keep the current model, or go one tier up.",
+      }),
+      this.choice({
+        label: "No judge",
+        path: "routing.onUnavailable",
+        options: ["keep", "default"] as const,
+        get: () => r.onUnavailable,
+        help: "When no judge answers: keep the current model or use the default tier.",
+      }),
+      this.choice({
+        label: "Default tier",
+        path: "routing.defaultTier",
+        options: names,
+        get: () => r.defaultTier,
+        help: "Tier used by the `default` policies.",
+      }),
       this.toggle("Notify", "routing.notify", () => r.notify, "Show a notification on every switch."),
       this.toggle(
         "Dry run",
@@ -491,22 +499,22 @@ export class ConfigUi {
         () => l.judgeScoring,
         "Have the judge score each routed answer (one extra judge call per turn; sends the answer excerpt).",
       ),
-      this.ladder(
-        "Min samples",
-        "learning.minSamples",
-        SAMPLES_LADDER,
-        () => l.minSamples,
-        (n) => `${n}`,
-        "Outcomes a tier needs before learning moves its bias.",
-      ),
-      this.ladder(
-        "Explore",
-        "learning.exploreRate",
-        EXPLORE_LADDER,
-        () => l.exploreRate,
-        (n) => (n ? `${Math.round(n * 100)}%` : "off"),
-        "Occasionally route to a neighbouring tier to test the boundaries.",
-      ),
+      this.ladder({
+        label: "Min samples",
+        path: "learning.minSamples",
+        list: SAMPLES_LADDER,
+        get: () => l.minSamples,
+        fmt: (n) => `${n}`,
+        help: "Outcomes a tier needs before learning moves its bias.",
+      }),
+      this.ladder({
+        label: "Explore",
+        path: "learning.exploreRate",
+        list: EXPLORE_LADDER,
+        get: () => l.exploreRate,
+        fmt: (n) => (n ? `${Math.round(n * 100)}%` : "off"),
+        help: "Occasionally route to a neighbouring tier to test the boundaries.",
+      }),
     ];
   }
 
@@ -553,7 +561,7 @@ export class ConfigUi {
       })
       .finally(() => {
         this.judgesLoading = false;
-        this.requestRender();
+        this.screen.requestRender();
       });
   }
 
@@ -617,7 +625,7 @@ export class ConfigUi {
       if (this.nav.focus !== "picker") this.message = undefined;
       if (this.apply(reduce(this.nav, k, this.env))) return;
     }
-    this.requestRender();
+    this.screen.requestRender();
   }
 
   // ── rendering ─────────────────────────────────────────────────────────────
@@ -641,7 +649,7 @@ export class ConfigUi {
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
         const tone = tierToken(s.index, cfg.tiers.length);
-        const m = resolveTier(t, s.index, cfg, facade, pool).model;
+        const m = resolveTier(t, cfg, facade, { index: s.index, pool }).model;
         rows.push([cursor, seg("◈ ", tone), seg(t.name, sel ? tone : undefined), seg(m ? "" : "  ✗", "error")]);
       } else if (s.kind === "add") {
         rows.push([cursor, seg("+ ", "success"), seg("New tier", sel ? "success" : "muted")]);
@@ -714,7 +722,7 @@ export class ConfigUi {
 
   private previewRow(t: TierConfig, index: number): Row {
     const cfg = this.host.cfg();
-    const res = resolveTier(t, index, cfg, this.host.facade());
+    const res = resolveTier(t, cfg, this.host.facade(), { index });
     const m = res.model;
     if (!m)
       return [
@@ -870,7 +878,7 @@ export class ConfigUi {
   }
 
   render(width: number): string[] {
-    const { rows: termRows } = this.size();
+    const { rows: termRows } = this.screen.size();
     const W = Math.max(20, width);
     const H = clamp(termRows - 4, 10, 22);
     const narrow = W < 64;
@@ -941,7 +949,7 @@ export class ConfigUi {
   /** Pasted text: inserted into the search box or text editor in one edit; ignored elsewhere. */
   paste(text: string): void {
     if (this.nav.focus !== "picker" && this.nav.focus !== "editor") return;
-    if (!this.apply(reduce(this.nav, { name: "paste", text }, this.env))) this.requestRender();
+    if (!this.apply(reduce(this.nav, { name: "paste", text }, this.env))) this.screen.requestRender();
   }
 
   // ── mouse ─────────────────────────────────────────────────────────────────
@@ -958,7 +966,7 @@ export class ConfigUi {
       if (lw && ev.col >= 1 && ev.col <= lw) target = left[r];
       else if (ev.col >= (lw ? lw + 2 : 1)) target = right[r];
     }
-    if (!this.apply(reduceMouse(this.nav, { button: ev.button, target }, this.env))) this.requestRender();
+    if (!this.apply(reduceMouse(this.nav, { button: ev.button, target }, this.env))) this.screen.requestRender();
   }
 
   /** Run a reducer result; true when the editor closed. */
@@ -966,7 +974,7 @@ export class ConfigUi {
     this.nav = res.nav;
     for (const e of res.effects) {
       if (e.type === "close") {
-        this.close();
+        this.screen.close();
         return true;
       }
       if (e.type === "undo") this.undo();

@@ -78,6 +78,9 @@ All notable changes to this project are documented here. The format follows
   are `Map`s, so a name such as `constructor` is only ever a key. The `Object.hasOwn` guards around them are gone,
   `learning.json` is written through `serializeLearning` (same format), and `Store.writeJson` only accepts JSON
   values, so a `Map` cannot be written as `{}` by mistake. `test/types/tables.ts` holds the cases that must not compile.
+- No function takes more than four positional parameters (lint): `resolveTier` takes the tier's index, the pool,
+  the turn's needs and the blocked models as one object, `applyReward` and `Autorouter.reward` take the outcome as
+  one object, and the editor takes its screen as one. An unresolved tier and a resolved one are distinct types.
 
 ## [0.3.0] - 2026-12-10
 

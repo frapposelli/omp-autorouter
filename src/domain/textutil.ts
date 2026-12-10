@@ -50,7 +50,8 @@ const STRONG_NAME = /^(?:pass|pwd|secret)/i;
 const NOT_A_SECRET = /^(?:true|false|null|none|nil|undefined|yes|no|on|off)$/i;
 const NUMBER = /^\d+(?:\.\d+)?$/;
 
-function redactAssignment(match: string, keyword: string, rest: string, separator: string, value: string): string {
+/** The replacement for one ASSIGNMENT match and its four groups. */
+function redactAssignment(match: string, ...[keyword, rest, separator, value]: string[]): string {
   // "tokenizer: x", "secretary: y": the keyword is only the start of a longer lowercase word.
   if (/^[a-z]/.test(rest) && !/^s(?:$|[_-])/.test(rest)) return match;
   const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";

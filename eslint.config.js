@@ -33,9 +33,9 @@ const BANNED_SYNTAX = {
       "A caught value is `unknown` and need not be an Error: asserting it is one hides that. Use errorMessage(err) for its text or errorCode(err) for a Node error code (both in src/domain/textutil.ts), or narrow with `err instanceof Error`.",
   },
   literalDefault: {
-    selector: 'CallExpression[callee.name="clampNum"] > Literal:last-child',
+    selector: 'CallExpression[callee.name="clampNum"] > ObjectExpression > Property[key.name="fallback"] > Literal',
     message:
-      "The last argument of clampNum is the setting's default, and defaults have one source: DEFAULT_CONFIG. Write `d.<section>.<setting>` (see validateConfig in src/domain/config.ts) instead of repeating the number, so the two cannot drift apart.",
+      "clampNum's `fallback` is the setting's default, and defaults have one source: DEFAULT_CONFIG. Write `d.<section>.<setting>` (see validateConfig in src/domain/config.ts) instead of repeating the number, so the two cannot drift apart.",
   },
   inlineClamp: {
     selector:
@@ -54,6 +54,11 @@ const BANNED_SYNTAX = {
       'TSAsExpression[typeAnnotation.type!="TSUnknownKeyword"] > CallExpression[callee.object.name="JSON"][callee.property.name="parse"]',
     message:
       "JSON.parse returns data nobody has checked; `as T` makes the compiler believe a file. Give it to a parser instead: parseLogRecord or parseCorpusItem (src/domain/records.ts), parseLearning (src/domain/learning.ts), validateConfig (src/domain/config.ts), or isRecord and field checks. Store.readJsonl(name, parse) takes the parser as an argument.",
+  },
+  manyParams: {
+    selector: ":function[params.length>4]",
+    message:
+      "More than four positional parameters: a caller cannot see which is which, two of the same type swap without an error, and skipping one means writing `undefined`. Keep what the function is about positional and take the rest as one named object, as resolveTier does with `opts` (src/domain/models.ts) and applyReward with the outcome (src/domain/learning.ts).",
   },
 };
 

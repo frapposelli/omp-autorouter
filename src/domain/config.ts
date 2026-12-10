@@ -261,13 +261,12 @@ export type ChangeResult =
 const adjusted = (path: string, message: string): ConfigWarning => ({ path, message, fatal: false });
 const discarded = (path: string, message: string): ConfigWarning => ({ path, message, fatal: true });
 
+/** `v` when it is a number within `[min, max]`; clamped into it, or `fallback` when it is no number, with a warning. */
 function clampNum(
   warnings: ConfigWarning[],
   where: string,
   v: unknown,
-  min: number,
-  max: number,
-  fallback: number,
+  { min, max, fallback }: { min: number; max: number; fallback: number },
 ): number {
   if (typeof v !== "number" || !Number.isFinite(v)) {
     warnings.push(adjusted(where, `expected number, using ${fallback}`));
@@ -319,9 +318,11 @@ function validateSelect(warnings: ConfigWarning[], where: string, v: unknown): T
     minContext:
       s.minContext === undefined
         ? d.minContext
-        : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, d.minContext),
+        : clampNum(warnings, `${where}.minContext`, s.minContext, { min: 0, max: 100_000_000, fallback: d.minContext }),
     maxCost:
-      s.maxCost === undefined ? d.maxCost : clampNum(warnings, `${where}.maxCost`, s.maxCost, 0, 1_000_000, d.maxCost),
+      s.maxCost === undefined
+        ? d.maxCost
+        : clampNum(warnings, `${where}.maxCost`, s.maxCost, { min: 0, max: 1_000_000, fallback: d.maxCost }),
     requireReasoning: s.requireReasoning === true,
     prefer: prefer === "position" || prefer === "cheapest" || prefer === "best" ? prefer : d.prefer,
   };
@@ -352,7 +353,11 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
 
   c.enabled = c.enabled !== false;
   c.evaluator.historyMessages = Math.floor(
-    clampNum(w, "evaluator.historyMessages", c.evaluator.historyMessages, 0, 8, d.evaluator.historyMessages),
+    clampNum(w, "evaluator.historyMessages", c.evaluator.historyMessages, {
+      min: 0,
+      max: 8,
+      fallback: d.evaluator.historyMessages,
+    }),
   );
   const om = c.evaluator.omp;
   const rawSel: unknown = om.model;
@@ -364,20 +369,29 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     om.model = ["@judge"];
   }
   // 0 would mean "no deadline": a hung gateway would then hold every prompt up to the host's handler budget.
-  om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, 250, 25_000, d.evaluator.omp.timeoutMs);
+  om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, {
+    min: 250,
+    max: 25_000,
+    fallback: d.evaluator.omp.timeoutMs,
+  });
   om.stateChars = Math.floor(
-    clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars),
+    clampNum(w, "evaluator.omp.stateChars", om.stateChars, {
+      min: 500,
+      max: 200_000,
+      fallback: d.evaluator.omp.stateChars,
+    }),
   );
-  c.evaluator.cache.ttlMs = clampNum(
-    w,
-    "evaluator.cache.ttlMs",
-    c.evaluator.cache.ttlMs,
-    0,
-    86_400_000,
-    d.evaluator.cache.ttlMs,
-  );
+  c.evaluator.cache.ttlMs = clampNum(w, "evaluator.cache.ttlMs", c.evaluator.cache.ttlMs, {
+    min: 0,
+    max: 86_400_000,
+    fallback: d.evaluator.cache.ttlMs,
+  });
   c.evaluator.cache.maxEntries = Math.floor(
-    clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, 0, 100_000, d.evaluator.cache.maxEntries),
+    clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, {
+      min: 0,
+      max: 100_000,
+      fallback: d.evaluator.cache.maxEntries,
+    }),
   );
 
   // Tiers: need >=2 well-formed, uniquely named entries, else defaults.
@@ -430,11 +444,15 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   const mp = c.models;
   mp.include = stringList(w, "models.include", mp.include);
   mp.exclude = stringList(w, "models.exclude", mp.exclude);
-  mp.maxCost = clampNum(w, "models.maxCost", mp.maxCost, 0, 1_000_000, d.models.maxCost);
+  mp.maxCost = clampNum(w, "models.maxCost", mp.maxCost, { min: 0, max: 1_000_000, fallback: d.models.maxCost });
   mp.latestOnly = mp.latestOnly !== false;
   mp.clampThinking = mp.clampThinking !== false;
   const r = c.routing;
-  r.minConfidence = clampNum(w, "routing.minConfidence", r.minConfidence, 0, 1, d.routing.minConfidence);
+  r.minConfidence = clampNum(w, "routing.minConfidence", r.minConfidence, {
+    min: 0,
+    max: 1,
+    fallback: d.routing.minConfidence,
+  });
   if (!["keep", "default", "escalate"].includes(r.onUncertain)) {
     w.push(adjusted("routing.onUncertain", `unknown "${r.onUncertain}", using "default"`));
     r.onUncertain = "default";
@@ -448,9 +466,13 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     w.push(adjusted("routing.defaultTier", `"${r.defaultTier}" is not a tier, using "${fb}"`));
     r.defaultTier = fb;
   }
-  r.dedupeMs = clampNum(w, "routing.dedupeMs", r.dedupeMs, 0, 600_000, d.routing.dedupeMs);
+  r.dedupeMs = clampNum(w, "routing.dedupeMs", r.dedupeMs, { min: 0, max: 600_000, fallback: d.routing.dedupeMs });
   r.minPromptChars = Math.floor(
-    clampNum(w, "routing.minPromptChars", r.minPromptChars, 0, 100_000, d.routing.minPromptChars),
+    clampNum(w, "routing.minPromptChars", r.minPromptChars, {
+      min: 0,
+      max: 100_000,
+      fallback: d.routing.minPromptChars,
+    }),
   );
   r.routeWhileStreaming = r.routeWhileStreaming === true;
   r.notify = r.notify === true;
@@ -480,67 +502,83 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
 
   const l = c.learning;
   l.enabled = l.enabled !== false;
-  l.lr = clampNum(w, "learning.lr", l.lr, 0, 1, d.learning.lr);
-  l.gateLr = clampNum(w, "learning.gateLr", l.gateLr, 0, 1, d.learning.gateLr);
-  l.maxBias = clampNum(w, "learning.maxBias", l.maxBias, 0, 10, d.learning.maxBias);
-  l.maxGate = clampNum(w, "learning.maxGate", l.maxGate, 0, 1, d.learning.maxGate);
-  l.minSamples = Math.floor(clampNum(w, "learning.minSamples", l.minSamples, 0, 10_000, d.learning.minSamples));
-  l.overrideNegativeWeight = clampNum(
-    w,
-    "learning.overrideNegativeWeight",
-    l.overrideNegativeWeight,
-    0,
-    1,
-    d.learning.overrideNegativeWeight,
+  l.lr = clampNum(w, "learning.lr", l.lr, { min: 0, max: 1, fallback: d.learning.lr });
+  l.gateLr = clampNum(w, "learning.gateLr", l.gateLr, { min: 0, max: 1, fallback: d.learning.gateLr });
+  l.maxBias = clampNum(w, "learning.maxBias", l.maxBias, { min: 0, max: 10, fallback: d.learning.maxBias });
+  l.maxGate = clampNum(w, "learning.maxGate", l.maxGate, { min: 0, max: 1, fallback: d.learning.maxGate });
+  l.minSamples = Math.floor(
+    clampNum(w, "learning.minSamples", l.minSamples, { min: 0, max: 10_000, fallback: d.learning.minSamples }),
   );
-  l.retryNegativeWeight = clampNum(
-    w,
-    "learning.retryNegativeWeight",
-    l.retryNegativeWeight,
-    0,
-    1,
-    d.learning.retryNegativeWeight,
-  );
-  l.autoPositiveWeight = clampNum(
-    w,
-    "learning.autoPositiveWeight",
-    l.autoPositiveWeight,
-    0,
-    1,
-    d.learning.autoPositiveWeight,
-  );
+  l.overrideNegativeWeight = clampNum(w, "learning.overrideNegativeWeight", l.overrideNegativeWeight, {
+    min: 0,
+    max: 1,
+    fallback: d.learning.overrideNegativeWeight,
+  });
+  l.retryNegativeWeight = clampNum(w, "learning.retryNegativeWeight", l.retryNegativeWeight, {
+    min: 0,
+    max: 1,
+    fallback: d.learning.retryNegativeWeight,
+  });
+  l.autoPositiveWeight = clampNum(w, "learning.autoPositiveWeight", l.autoPositiveWeight, {
+    min: 0,
+    max: 1,
+    fallback: d.learning.autoPositiveWeight,
+  });
   l.judgeScoring = l.judgeScoring === true;
-  l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, 0, 1, d.learning.judgeWeight);
+  l.judgeWeight = clampNum(w, "learning.judgeWeight", l.judgeWeight, {
+    min: 0,
+    max: 1,
+    fallback: d.learning.judgeWeight,
+  });
   l.judgeAnswerChars = Math.floor(
-    clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, 200, 20_000, d.learning.judgeAnswerChars),
+    clampNum(w, "learning.judgeAnswerChars", l.judgeAnswerChars, {
+      min: 200,
+      max: 20_000,
+      fallback: d.learning.judgeAnswerChars,
+    }),
   );
-  l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, 0, 0.5, d.learning.exploreRate);
+  l.exploreRate = clampNum(w, "learning.exploreRate", l.exploreRate, {
+    min: 0,
+    max: 0.5,
+    fallback: d.learning.exploreRate,
+  });
 
   const cb = c.circuitBreaker;
   cb.enabled = cb.enabled !== false;
   cb.failureThreshold = Math.floor(
-    clampNum(w, "circuitBreaker.failureThreshold", cb.failureThreshold, 1, 100, d.circuitBreaker.failureThreshold),
+    clampNum(w, "circuitBreaker.failureThreshold", cb.failureThreshold, {
+      min: 1,
+      max: 100,
+      fallback: d.circuitBreaker.failureThreshold,
+    }),
   );
-  cb.cooldownMs = clampNum(
-    w,
-    "circuitBreaker.cooldownMs",
-    cb.cooldownMs,
-    1000,
-    86_400_000,
-    d.circuitBreaker.cooldownMs,
-  );
+  cb.cooldownMs = clampNum(w, "circuitBreaker.cooldownMs", cb.cooldownMs, {
+    min: 1000,
+    max: 86_400_000,
+    fallback: d.circuitBreaker.cooldownMs,
+  });
 
   c.logging.decisions = c.logging.decisions !== false;
   c.logging.promptExcerpts = c.logging.promptExcerpts === true;
   c.logging.excerptChars = Math.floor(
-    clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, d.logging.excerptChars),
+    clampNum(w, "logging.excerptChars", c.logging.excerptChars, {
+      min: 40,
+      max: 20_000,
+      fallback: d.logging.excerptChars,
+    }),
   );
   c.logging.maxBytes = Math.floor(
-    clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, d.logging.maxBytes),
+    clampNum(w, "logging.maxBytes", c.logging.maxBytes, {
+      min: 100_000,
+      max: 2_000_000_000,
+      fallback: d.logging.maxBytes,
+    }),
   );
-  c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, d.backtest.maxLive));
+  c.backtest.maxLive = Math.floor(
+    clampNum(w, "backtest.maxLive", c.backtest.maxLive, { min: 1, max: 10_000, fallback: d.backtest.maxLive }),
+  );
   c.backtest.concurrency = Math.floor(
-    clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, d.backtest.concurrency),
+    clampNum(w, "backtest.concurrency", c.backtest.concurrency, { min: 1, max: 16, fallback: d.backtest.concurrency }),
   );
 
   return { config: c, warnings: w };

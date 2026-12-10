@@ -18,7 +18,7 @@ const name: string = spawn.agent;
 void name;
 
 // Good: what the host's model facade resolves is the host's own model, accepted by setModel.
-const picked = resolveTier(DEFAULT_CONFIG.tiers[0], 0, DEFAULT_CONFIG, ctx.models).model;
+const picked = resolveTier(DEFAULT_CONFIG.tiers[0], DEFAULT_CONFIG, ctx.models, { index: 0 }).model;
 if (picked) void pi.setModel(picked);
 
 // @ts-expect-error the router's catalog view of a model is not a host model: setModel needs the host's object.

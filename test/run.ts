@@ -482,10 +482,10 @@ test("gate below confidence → keep / default / escalate", () => {
 test("learning: no update before minSamples, then bias shifts and re-centers", () => {
   const cfg = cfgWith({ learning: { minSamples: 3, lr: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "simple", -1, "explicit", 0);
-  applyReward(s, cfg, "simple", -1, "explicit", 0);
+  applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
+  applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
   assert.equal(s.tiers.get("simple")!.bias, 0);
-  applyReward(s, cfg, "simple", -1, "explicit", 0);
+  applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
   const p = tierParams(s, cfg);
   assert.ok(p.bias.simple < 0);
   assert.ok(Math.abs(TIERS.reduce((a, t) => a + p.bias[t], 0)) < 1e-9, "biases re-centered");
@@ -493,7 +493,7 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
   // Borderline simple/standard now resolves upward.
   const c = { choice: "simple", confidence: 0.5, probabilities: { simple: 0.5, standard: 0.45, complex: 0.05 } };
   assert.equal(select(c, cfg, p, () => 1).tier, "standard");
-  applyReward(s, cfg, "nonexistent", -1, "explicit", 0);
+  applyReward(s, cfg, { tier: "nonexistent", reward: -1, source: "explicit", ts: 0 });
   assert.equal(s.tiers.get("nonexistent"), undefined);
 });
 test("replaying the outcome log reproduces what online learning computed, for every kind of signal", () => {
@@ -524,7 +524,7 @@ test("replaying the outcome log reproduces what online learning computed, for ev
     reward,
     source,
   }));
-  for (const o of log) applyReward(online, cfg, o.tier, o.reward, o.source, o.ts);
+  for (const o of log) applyReward(online, cfg, { tier: o.tier, reward: o.reward, source: o.source, ts: o.ts });
   const replayed = replayOutcomes(JSON.parse(JSON.stringify(log)), cfg); // as read back from JSONL (NaN is null there)
   assert.deepEqual(replayed, online, "same state, bit for bit");
   assert.ok(
@@ -674,7 +674,7 @@ test("pool: latest revision per family, dated snapshots dropped, ranked by price
 });
 test("auto spreads default tiers across providers; complex requires reasoning", () => {
   const cfg = cfgWith({});
-  const picks = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
+  const picks = cfg.tiers.map((t, i) => key(resolveTier(t, cfg, facade(), { index: i }).model));
   // simple → free local (strongest of the price tie), standard → middle, complex → top reasoning model (not the pricier non-reasoning one).
   assert.deepEqual(picks, ["local/qwen", "cloud/mid-2", "cloud/top"]);
   const capped = cfgWith({
@@ -684,7 +684,7 @@ test("auto spreads default tiers across providers; complex requires reasoning", 
     ],
   });
   assert.deepEqual(
-    capped.tiers.map((t, i) => key(resolveTier(t, i, capped, facade()).model)),
+    capped.tiers.map((t, i) => key(resolveTier(t, capped, facade(), { index: i }).model)),
     ["local/qwen", "cloud/mid-2"],
   );
 });
@@ -692,7 +692,9 @@ test("auto: models of the same price still spread the tiers; only a model listed
   const cfg = cfgWith({});
   const pick = (list: CatalogModel[]) =>
     cfg.tiers.map((t, i) =>
-      key(resolveTier({ ...t, select: { ...t.select, requireReasoning: false } }, i, cfg, facade(list)).model),
+      key(
+        resolveTier({ ...t, select: { ...t.select, requireReasoning: false } }, cfg, facade(list), { index: i }).model,
+      ),
     );
   const free = (id: string): CatalogModel => ({ provider: "local", id, cost: { input: 0, output: 0 } });
   // Five free local models, listed out of order: ranked by the parameter count in their names.
@@ -760,8 +762,8 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
   );
   // The names are kept, as keys of a Map and nothing more.
   assert.deepEqual([...s.tiers.keys()], ["constructor", "__proto__", "complex"]);
-  applyReward(s, hostile, "constructor", -1, "explicit", 0);
-  applyReward(s, hostile, "complex", -1, "explicit", 0);
+  applyReward(s, hostile, { tier: "constructor", reward: -1, source: "explicit", ts: 0 });
+  applyReward(s, hostile, { tier: "complex", reward: -1, source: "explicit", ts: 0 });
   assert.deepEqual([...s.tiers.keys()].sort(), ["__proto__", "complex", "constructor", "simple", "standard"]);
   assert.equal(s.tiers.get("constructor")?.n, 10, "counted like any other name");
   assert.deepEqual(
@@ -837,11 +839,14 @@ test("explicit candidate lists fall back past unresolvable or unauthenticated mo
   });
   // mid-1 resolves but is not in the authenticated list → skipped.
   const authed = CATALOG.filter((m) => m.id !== "mid-1");
-  const r = resolveTier(cfg.tiers[0], 0, cfg, facade(authed));
+  const r = resolveTier(cfg.tiers[0], cfg, facade(authed), { index: 0 });
   assert.equal(key(r.model), "cloud/top");
   assert.deepEqual(r.tried.map(formatCandidate), ["@missing (unavailable)", "cloud/mid-1 (unavailable)", "cloud/top"]);
-  assert.equal(key(resolveTier(cfg.tiers[1], 1, cfg, facade(CATALOG, { "@fast": CATALOG[1] })).model), "local/qwen");
-  assert.equal(resolveTier(cfg.tiers[1], 1, cfg, facade()).via, "unresolved");
+  assert.equal(
+    key(resolveTier(cfg.tiers[1], cfg, facade(CATALOG, { "@fast": CATALOG[1] }), { index: 1 }).model),
+    "local/qwen",
+  );
+  assert.equal(resolveTier(cfg.tiers[1], cfg, facade(), { index: 1 }).via, "unresolved");
 });
 test("log codes: reasons and candidates read back as what was written; an unknown reason is shown as it is", () => {
   for (const code of REASON_CODES) assert.equal(parseReason(code).code, code);
@@ -1644,10 +1649,12 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
       },
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => {},
-    () => {
-      closed = true;
+    {
+      size: () => ({ columns: 100, rows: 40 }),
+      requestRender: () => {},
+      close: () => {
+        closed = true;
+      },
     },
   );
   const press = (...keys: string[]) => keys.forEach((k) => ui.handleInput(k));
@@ -1688,9 +1695,7 @@ test("config UI: a tier that resolves to nothing says what became of each candid
       apply: () => SAVED,
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => {},
-    () => {},
+    { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
   );
   ui.handleInput("\r");
   assert.match(
@@ -1806,10 +1811,12 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
         apply: () => SAVED,
       },
       { fg: (_t: string, s: string) => s },
-      () => ({ columns: 100, rows: 30 }),
-      () => {},
-      () => {
-        closed = true;
+      {
+        size: () => ({ columns: 100, rows: 30 }),
+        requestRender: () => {},
+        close: () => {
+          closed = true;
+        },
       },
     );
     const crumb = () => ui.render(100)[0];
@@ -1973,10 +1980,12 @@ function mouseUi() {
       apply: (c) => (changes.push(c), SAVED),
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: state.width, rows: 40 }),
-    () => {},
-    () => {
-      state.closed = true;
+    {
+      size: () => ({ columns: state.width, rows: 40 }),
+      requestRender: () => {},
+      close: () => {
+        state.closed = true;
+      },
     },
   );
   const screen = () => ui.render(state.width);
@@ -2168,9 +2177,7 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
       apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => {},
-    () => {},
+    { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
   );
   const crumb = () => ui.render(100)[0];
   const type = (s: string) => ui.handleInput(s);
@@ -2294,9 +2301,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
       apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => {},
-    () => {},
+    { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
   );
   const screen = () => ui.render(100);
   const type = (s: string) => ui.handleInput(s);
@@ -2466,7 +2471,7 @@ test("learning state that is not valid JSON is kept aside and reported, never ov
   );
   assert.equal(fs.existsSync(file), false);
   // The next update starts from a clean state and is saved.
-  router.reward("d1", "simple", -1, "explicit");
+  router.reward({ id: "d1", tier: "simple", reward: -1, source: "explicit" });
   assert.equal(parseLearning(JSON.parse(fs.readFileSync(file, "utf8"))).tiers.get("simple")!.n, 1);
   fs.rmSync(`${file}.corrupt`);
   if (before === undefined) fs.rmSync(file);
@@ -2834,9 +2839,7 @@ test("config UI: a short terminal still reaches every section, keeps the help an
     const ui = new ConfigUi(
       { ...host, apply: (c) => (changes.push(c), host.apply(c)) },
       { fg: (_t: string, s: string) => s },
-      () => ({ columns: 100, rows }),
-      () => {},
-      () => {},
+      { size: () => ({ columns: 100, rows }), requestRender: () => {}, close: () => {} },
     );
     return { ui, changes, screen: (w = 100) => ui.render(w) };
   };
@@ -3009,21 +3012,21 @@ test("circuit breaker: opens after N failures in a row, half-opens after the coo
 });
 test("circuit breaker: blocked models are skipped; auto takes the nearest model without shifting other tiers", () => {
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
-  const base = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
+  const base = cfg.tiers.map((t, i) => key(resolveTier(t, cfg, facade(), { index: i }).model));
   const second = base[1];
   assert.ok(second);
   const blocked = new Set([second]);
-  const after = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade(), undefined, undefined, blocked).model));
+  const after = cfg.tiers.map((t, i) => key(resolveTier(t, cfg, facade(), { index: i, blocked }).model));
   assert.equal(after[0], base[0]);
   assert.equal(after[2], base[2], "other tiers keep their models");
   assert.notEqual(after[1], base[1]);
   assert.ok(after[1], "the tier still resolves, to the nearest pool model");
   const pinned = { ...cfg.tiers[1], model: ["cloud/mid-2", "local/qwen"] };
-  const r = resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2"]));
+  const r = resolveTier(pinned, cfg, facade(), { index: 1, blocked: new Set(["cloud/mid-2"]) });
   assert.equal(key(r.model), "local/qwen");
   assert.deepEqual(r.tried.map(formatCandidate), ["cloud/mid-2 (circuit open)", "local/qwen"]);
   assert.equal(
-    resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2", "local/qwen"])).model,
+    resolveTier(pinned, cfg, facade(), { index: 1, blocked: new Set(["cloud/mid-2", "local/qwen"]) }).model,
     undefined,
   );
 });
@@ -3181,7 +3184,7 @@ test("the router takes its clock, randomness, config file and state directory fr
   assert.ok(logged.includes('"id":"weo-9"'), "the decision is logged in the given state directory");
   // An outcome is stamped with the clock as it is when it happens.
   clock = 43_500;
-  assert.equal(router.reward("weo-9", "simple", 1, "explicit").ts, 43_500);
+  assert.equal(router.reward({ id: "weo-9", tier: "simple", reward: 1, source: "explicit" }).ts, 43_500);
   assert.equal(router.learning.updatedAt, 43_500);
   // A config edit goes to the given file, and the path shown is that file.
   assert.match(plainRows(router.configCommand(["set", "routing.notify", "true"])), new RegExp(`file\\s+${configFile}`));
@@ -3297,10 +3300,12 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
   const ui: ConfigUi = new ConfigUi(
     host,
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => onRender(ui),
-    () => {
-      state.closed = true;
+    {
+      size: () => ({ columns: 100, rows: 40 }),
+      requestRender: () => onRender(ui),
+      close: () => {
+        state.closed = true;
+      },
     },
   );
   return { ui, state, screen: () => ui.render(100).join("\n") };
@@ -3606,9 +3611,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
       apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
-    () => ({ columns: 100, rows: 40 }),
-    () => {},
-    () => {},
+    { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
   );
   const screen = () => ui.render(100);
   const rankUp = () => {
@@ -3702,10 +3705,12 @@ test("config UI against the real router: random key and mouse storms keep the co
         apply: (c) => router.applyChange(c),
       },
       { fg: (_t: string, s: string) => s },
-      () => ({ columns: 100, rows }),
-      () => {},
-      () => {
-        closed = true;
+      {
+        size: () => ({ columns: 100, rows }),
+        requestRender: () => {},
+        close: () => {
+          closed = true;
+        },
       },
     );
     const width = [24, 50, 64, 100][seed % 4];
@@ -3886,10 +3891,12 @@ test("config UI: random key storms never throw, never overflow the width, and Es
         apply: (): ChangeResult => SAVED,
       },
       { fg: (_t: string, s: string) => s },
-      () => ({ columns: 100, rows: 30 }),
-      () => {},
-      () => {
-        closed = true;
+      {
+        size: () => ({ columns: 100, rows: 30 }),
+        requestRender: () => {},
+        close: () => {
+          closed = true;
+        },
       },
     );
     const width = [24, 50, 64, 100][seed % 4];
@@ -4021,24 +4028,24 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   // The same verdicts on a middle tier, where bias can move: directional, and adequate only lowers a gate.
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.2, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "standard", -1, "explicit", 0); // raises the standard gate
+  applyReward(s, cfg, { tier: "standard", reward: -1, source: "explicit", ts: 0 }); // raises the standard gate
   const gate = s.tiers.get("standard")!.gate;
   const bias = s.tiers.get("standard")!.bias;
   assert.ok(gate > 0);
-  applyReward(s, cfg, "standard", 0.1, "judge_ok", 0);
+  applyReward(s, cfg, { tier: "standard", reward: 0.1, source: "judge_ok", ts: 0 });
   assert.equal(s.tiers.get("standard")!.bias, bias, "adequate leaves bias alone on a tier where it could move");
   assert.ok(s.tiers.get("standard")!.gate < gate, "and lowers the gate");
   assert.equal(
     Math.round((gate - s.tiers.get("standard")!.gate) * 1e9) / 1e9,
     Math.round(((cfg.learning.gateLr * 0.1) / 2) * 1e9) / 1e9,
   );
-  applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
+  applyReward(s, cfg, { tier: "standard", reward: -0.5, source: "judge_insufficient", ts: 0 });
   assert.ok(
     s.tiers.get("standard")!.bias < bias && s.tiers.get("complex")!.bias > 0,
     "insufficient moves bias from standard up to complex",
   );
   const gateAfter = s.tiers.get("standard")!.gate;
-  applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
+  applyReward(s, cfg, { tier: "standard", reward: -0.5, source: "judge_overkill", ts: 0 });
   assert.ok(s.tiers.get("simple")!.bias > 0, "overkill moves bias down to simple");
   assert.equal(s.tiers.get("standard")!.gate, gateAfter, "verdicts never raise a gate");
 });
@@ -4058,7 +4065,7 @@ test("switch targets must fit the live context and attachments", () => {
   const [, qwen, , , mid, top] = CATALOG;
   // 200K tokens in context: the 130K local models would force compaction → simple skips to a 1M-window model.
   const big = { contextTokens: 200_000, images: false };
-  assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, big).model), "cloud/mid-2");
+  assert.equal(key(resolveTier(cfg.tiers[0], cfg, facade(), { index: 0, needs: big }).model), "cloud/mid-2");
   // Unknown window passes; an image turn skips text-only models.
   const withImages = [
     { ...qwen, input: ["text"] },
@@ -4073,20 +4080,22 @@ test("switch targets must fit the live context and attachments", () => {
   });
   const r = resolveTier(
     imgCfg.tiers[0],
-    0,
     imgCfg,
     { list: () => withImages, resolve: (s: string) => withImages.find((m) => key(m) === s) },
-    undefined,
-    { contextTokens: 10, images: true },
+    { index: 0, needs: { contextTokens: 10, images: true } },
   );
   assert.equal(key(r.model), "cloud/mid-2");
   assert.deepEqual(r.tried.map(formatCandidate), ["local/qwen (no image input)", "cloud/mid-2"]);
   // Every known window is too small; only cloud/top (window unknown) remains, and it is reasoning-capable.
-  const huge = resolveTier(cfg.tiers[2], 2, cfg, facade(), undefined, { contextTokens: 5_000_000, images: false });
+  const huge = resolveTier(cfg.tiers[2], cfg, facade(), {
+    index: 2,
+    needs: { contextTokens: 5_000_000, images: false },
+  });
   assert.equal(key(huge.model), "cloud/top");
   const sized = CATALOG.map((m) => ({ ...m, contextWindow: m.contextWindow ?? 200_000 }));
   assert.equal(
-    resolveTier(cfg.tiers[2], 2, cfg, facade(sized), undefined, { contextTokens: 5_000_000, images: false }).model,
+    resolveTier(cfg.tiers[2], cfg, facade(sized), { index: 2, needs: { contextTokens: 5_000_000, images: false } })
+      .model,
     undefined,
   );
 });
@@ -4094,18 +4103,18 @@ test("the model the session is on never fails the context check (staying forces 
   const cfg = cfgWith({});
   // 110K tokens > 75% of qwen's 130K window, but the session is already on local/qwen.
   const needs = { contextTokens: 110_000, images: false, currentKey: "local/qwen" };
-  assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, needs).model), "local/qwen");
+  assert.equal(key(resolveTier(cfg.tiers[0], cfg, facade(), { index: 0, needs }).model), "local/qwen");
   // Image check still applies to the current model.
   const textOnly = CATALOG.map((m) => (m.id === "qwen" ? { ...m, input: ["text"] } : m));
   assert.notEqual(
-    key(resolveTier(cfg.tiers[0], 0, cfg, facade(textOnly), undefined, { ...needs, images: true }).model),
+    key(resolveTier(cfg.tiers[0], cfg, facade(textOnly), { index: 0, needs: { ...needs, images: true } }).model),
     "local/qwen",
   );
 });
 test("clean turns never move bias, however many; they only let a raised gate decay", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.5 } });
   const s = emptyLearning();
-  for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok", 0);
+  for (let i = 0; i < 500; i++) applyReward(s, cfg, { tier: "simple", reward: 0.1, source: "turn_ok", ts: 0 });
   assert.equal(s.tiers.get("simple")!.n, 500);
   assert.deepEqual(tierParams(s, cfg), {
     bias: { simple: 0, standard: 0, complex: 0 },
@@ -4114,16 +4123,16 @@ test("clean turns never move bias, however many; they only let a raised gate dec
   const c = { choice: "complex", confidence: 0.6, probabilities: { simple: 0.3, standard: 0.1, complex: 0.6 } };
   assert.equal(select(c, cfg, tierParams(s, cfg)).tier, "complex");
   // Overrides raise the complex gate and lower its bias; clean turns bring the gate back, never the bias.
-  for (let i = 0; i < 10; i++) applyReward(s, cfg, "complex", -0.5, "override", 0);
+  for (let i = 0; i < 10; i++) applyReward(s, cfg, { tier: "complex", reward: -0.5, source: "override", ts: 0 });
   const raised = s.tiers.get("complex")!.gate;
   const bias = s.tiers.get("complex")!.bias;
   assert.ok(raised > 0.09 && bias < 0, `gate ${raised}, bias ${bias}`);
-  applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
+  applyReward(s, cfg, { tier: "complex", reward: 0.1, source: "turn_ok", ts: 0 });
   assert.ok(
     Math.abs(raised - s.tiers.get("complex")!.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12,
     "one clean turn lowers the gate by gateLr·weight/2",
   );
-  for (let i = 0; i < 5000; i++) applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
+  for (let i = 0; i < 5000; i++) applyReward(s, cfg, { tier: "complex", reward: 0.1, source: "turn_ok", ts: 0 });
   assert.equal(s.tiers.get("complex")!.gate, 0, "the gate decays to zero and stops there");
   assert.equal(s.tiers.get("complex")!.bias, bias, "bias untouched by clean turns");
 });
@@ -4132,14 +4141,12 @@ test("provider retries are statistics only: a busy complex tier is not starved b
   const s = emptyLearning();
   // 3000 routed turns on the complex tier, one in ten with a transient provider retry.
   for (let i = 0; i < 3000; i++)
-    applyReward(
-      s,
-      cfg,
-      "complex",
-      i % 10 === 0 ? -cfg.learning.retryNegativeWeight : cfg.learning.autoPositiveWeight,
-      i % 10 === 0 ? "auto_retry" : "turn_ok",
-      0,
-    );
+    applyReward(s, cfg, {
+      tier: "complex",
+      reward: i % 10 === 0 ? -cfg.learning.retryNegativeWeight : cfg.learning.autoPositiveWeight,
+      source: i % 10 === 0 ? "auto_retry" : "turn_ok",
+      ts: 0,
+    });
   assert.deepEqual(
     [s.tiers.get("complex")!.n, s.tiers.get("complex")!.negative],
     [3000, 300],
@@ -4156,10 +4163,10 @@ test("provider retries are statistics only: a busy complex tier is not starved b
 test("a reward that is not a finite number is ignored, so one bad log line cannot poison learning", () => {
   const cfg = cfgWith({ learning: { minSamples: 0 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "complex", -1, "explicit", 0);
+  applyReward(s, cfg, { tier: "complex", reward: -1, source: "explicit", ts: 0 });
   const before = structuredClone(s);
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, "1"])
-    applyReward(s, cfg, "complex", bad as number, "explicit", before.updatedAt);
+    applyReward(s, cfg, { tier: "complex", reward: bad as number, source: "explicit", ts: before.updatedAt });
   assert.deepEqual(s, before);
   const replayed = replayOutcomes(
     [
@@ -4311,21 +4318,21 @@ test("learning file: two routers sharing a state directory do not erase each oth
   const b = new Autorouter(mockHost(() => "simple").pi, {
     gateway: new FakeGateway(() => ({ status: 200, body: {} })),
   });
-  for (let i = 0; i < 5; i++) a.reward(`a${i}`, "complex", -1, "explicit");
+  for (let i = 0; i < 5; i++) a.reward({ id: `a${i}`, tier: "complex", reward: -1, source: "explicit" });
   const afterA = structuredClone(a.learning.tiers.get("complex")!);
   assert.equal(afterA.n, 5);
-  b.reward("b0", "simple", 0.1, "turn_ok"); // one clean turn in the other process
+  b.reward({ id: "b0", tier: "simple", reward: 0.1, source: "turn_ok" }); // one clean turn in the other process
   const disk = parseLearning(
     JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")),
   );
   assert.deepEqual(disk.tiers.get("complex"), afterA, "A's five ratings survive B's write");
   assert.equal(disk.tiers.get("simple")!.n, 1);
   assert.deepEqual(b.learning.tiers.get("complex"), afterA, "B picked up A's state when it wrote");
-  a.reward("a5", "standard", 1, "explicit");
+  a.reward({ id: "a5", tier: "standard", reward: 1, source: "explicit" });
   assert.equal(a.learning.tiers.get("simple")!.n, 1, "and A picks up B's");
   // reset and rebuild go through the same path
   b.learnCommand(["reset"]);
-  a.reward("a6", "complex", -1, "explicit");
+  a.reward({ id: "a6", tier: "complex", reward: -1, source: "explicit" });
   assert.equal(a.learning.tiers.get("complex")!.n, 1, "a reset in one process is not undone by the other's stale copy");
   assert.equal(
     fs.existsSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json.lock")),
@@ -4413,8 +4420,8 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   assert.equal(router.learning.tiers.get("standard")?.n, 4, "and the stats are still there");
   assert.equal(router.undoDepth(), 0);
   router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
-  router.reward("d1", "medium", 1, "explicit"); // learned after the rename
-  router.reward("d2", "complex", -1, "explicit");
+  router.reward({ id: "d1", tier: "medium", reward: 1, source: "explicit" }); // learned after the rename
+  router.reward({ id: "d2", tier: "complex", reward: -1, source: "explicit" });
   assert.equal(router.learning.tiers.get("medium")!.n, 5);
   assert.equal(router.undoChange(), "rename standard → medium");
   assert.equal(
@@ -4426,7 +4433,7 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   assert.equal(router.learning.tiers.get("complex")!.n, 1, "what other tiers learned meanwhile is not rolled back");
   router.applyChange({ kind: "deleteTier", index: 0 });
   assert.equal(router.learning.tiers.get("simple"), undefined);
-  router.reward("d3", "complex", -1, "explicit");
+  router.reward({ id: "d3", tier: "complex", reward: -1, source: "explicit" });
   assert.equal(router.undoChange(), "delete tier simple");
   assert.deepEqual(router.learning.tiers.get("simple"), {
     bias: -0.3,
@@ -4448,17 +4455,17 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
 test("judge verdicts are directional and cannot ratchet gates", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.1, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
-  applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
+  applyReward(s, cfg, { tier: "standard", reward: -0.5, source: "judge_insufficient", ts: 0 });
   assert.ok(s.tiers.get("standard")!.bias < 0 && s.tiers.get("complex")!.bias > 0, "insufficient shifts up");
   assert.equal(s.tiers.get("simple")?.bias ?? 0, 0);
-  applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
+  applyReward(s, cfg, { tier: "standard", reward: -0.5, source: "judge_overkill", ts: 0 });
   assert.ok(s.tiers.get("simple")!.bias > 0, "overkill shifts down");
   // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
   const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"] as const;
   for (let i = 0; i < 2000; i++) {
     const tier = TIERS[i % 3];
     const src = mix[i % 5];
-    applyReward(s, cfg, tier, src === "judge_ok" ? 0.1 : -0.5, src, 0);
+    applyReward(s, cfg, { tier, reward: src === "judge_ok" ? 0.1 : -0.5, source: src, ts: 0 });
   }
   const p = tierParams(s, cfg);
   for (const t of TIERS)
@@ -4467,10 +4474,10 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
       `${t} gate ${p.gates[t]} bias ${p.bias[t]}`,
     );
   // An explicit negative still raises the gate; judge_ok then decays it.
-  applyReward(s, cfg, "simple", -1, "explicit", 0);
+  applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
   const raised = s.tiers.get("simple")!.gate;
   assert.ok(raised > 0);
-  applyReward(s, cfg, "simple", 0.1, "judge_ok", 0);
+  applyReward(s, cfg, { tier: "simple", reward: 0.1, source: "judge_ok", ts: 0 });
   assert.ok(s.tiers.get("simple")!.gate < raised);
 });
 test("steer typed while streaming is not routed when its batch is dequeued", async () => {

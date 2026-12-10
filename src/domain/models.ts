@@ -164,18 +164,24 @@ function applySelect<M extends CatalogModel>(pool: readonly M[], s: TierSelect):
   });
 }
 
+/** What narrows a tier's choice for one turn, beyond its own filters. */
+interface ResolveLimits {
+  /** What the turn needs of the model (context size, image input). */
+  needs?: SwitchNeeds;
+  /** Models whose circuit is open: treated as unavailable, so the next candidate (or nearest pool model) wins. */
+  blocked?: ReadonlySet<string>;
+}
+
 /**
- * `auto` pick for tier `index` of `count`. "position" maps the tier's rank onto the ranked pool
- * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
- * takes the nearest model that also passes the tier's own filters.
+ * `auto` pick for the tier at `rank.index` of `rank.count`. "position" maps the tier's rank onto the
+ * ranked pool (lowest tier → cheapest, highest → most capable) using the tier's place in the full
+ * pool, then takes the nearest model that also passes the tier's own filters.
  */
 function autoPick<M extends CatalogModel>(
   pool: readonly M[],
-  index: number,
-  count: number,
+  { index, count }: { index: number; count: number },
   s: TierSelect,
-  needs?: SwitchNeeds,
-  blocked?: ReadonlySet<string>,
+  { needs, blocked }: ResolveLimits,
 ): M | undefined {
   const eligible = applySelect(pool, s).filter((m) => fits(m, needs) && !blocked?.has(modelKey(m)));
   if (!eligible.length) return undefined;
@@ -196,30 +202,39 @@ function autoPick<M extends CatalogModel>(
   return eligible.findLast((m) => sameModel(m, best)) ?? best;
 }
 
-export interface TierResolution<M extends CatalogModel = CatalogModel> {
-  model?: M;
-  /** Candidate that produced the model ("auto", a spec, a role alias), or why none did. */
-  via: string;
+export type TierResolution<M extends CatalogModel = CatalogModel> = {
   /** Every candidate looked at, in order; the last one is the model's unless all were passed over. */
   tried: Candidate[];
+} & (
+  | {
+      model: M;
+      /** The candidate that produced the model: "auto", a spec or a role alias. */
+      via: string;
+    }
+  | { model?: undefined; via: "unresolved" }
+);
+
+export interface ResolveOptions<M> extends ResolveLimits {
+  /** The tier's position in `cfg.tiers` (0 = lowest): where `auto` aims in the pool. */
+  index: number;
+  /** The ranked pool `auto` picks from. Built from the facade's list when omitted: pass it when resolving several tiers. */
+  pool?: readonly M[];
 }
 
-/** First candidate that resolves to an authenticated model that can take this turn. */
+/** First candidate of `tier` that resolves to an authenticated model that can take this turn. */
 export function resolveTier<M extends CatalogModel>(
   tier: TierConfig,
-  index: number,
   cfg: AutorouterConfig,
   facade: ModelFacade<M>,
-  pool: readonly M[] = buildPool(facade.list(), cfg.models),
-  needs?: SwitchNeeds,
-  /** Models whose circuit is open: treated as unavailable, so the next candidate (or nearest pool model) wins. */
-  blocked?: ReadonlySet<string>,
+  opts: ResolveOptions<M>,
 ): TierResolution<M> {
+  const { index, needs, blocked } = opts;
+  const pool = opts.pool ?? buildPool(facade.list(), cfg.models);
   const available = new Set(facade.list().map(modelKey));
   const tried: Candidate[] = [];
   for (const spec of tier.model) {
     if (spec === "auto") {
-      const m = autoPick(pool, index, cfg.tiers.length, tier.select, needs, blocked);
+      const m = autoPick(pool, { index, count: cfg.tiers.length }, tier.select, opts);
       tried.push(m ? { spec } : { spec, rejected: "no fit" });
       if (m) return { model: m, via: "auto", tried };
       continue;

@@ -70,7 +70,7 @@ function stats(s: LearningState, tier: string): TierStats {
 }
 
 /**
- * Apply one reward (−1…+1) to the tier a decision routed to; `ts` is when the outcome happened.
+ * Apply one outcome (a reward of −1…+1 for the tier a decision routed to).
  * - Statistics always accumulate; a reward that is not a finite number is ignored outright.
  * - Once the tier has `minSamples` outcomes: quality signals move bias by lr·reward and raise the gate
  *   on negatives (gateLr·|r|) / lower it on positives (gateLr·r/2); a clean turn only lowers the gate
@@ -80,10 +80,7 @@ function stats(s: LearningState, tier: string): TierStats {
 export function applyReward(
   s: LearningState,
   cfg: AutorouterConfig,
-  tier: string,
-  reward: number,
-  source: OutcomeSource,
-  ts: number,
+  { tier, reward, source, ts }: Pick<OutcomeRecord, "tier" | "reward" | "source" | "ts">,
 ): void {
   const names = cfg.tiers.map((t) => t.name);
   if (!names.includes(tier) || !Number.isFinite(reward)) return;
@@ -114,7 +111,7 @@ export function applyReward(
     case "judge_ok":
     case "judge_insufficient":
     case "judge_overkill":
-      applyVerdict(s, cfg, tier, source, Math.abs(r));
+      applyVerdict(s, cfg, { tier, verdict: source, weight: Math.abs(r) });
       return;
     case "explicit":
     case "override": {
@@ -138,9 +135,7 @@ export function applyReward(
 function applyVerdict(
   s: LearningState,
   cfg: AutorouterConfig,
-  tier: string,
-  verdict: Extract<OutcomeSource, `judge_${string}`>,
-  weight: number,
+  { tier, verdict, weight }: { tier: string; verdict: Extract<OutcomeSource, `judge_${string}`>; weight: number },
 ): void {
   const L = cfg.learning;
   const names = cfg.tiers.map((t) => t.name);
@@ -172,6 +167,6 @@ export function tierParams(s: LearningState, cfg: AutorouterConfig): TierParams 
 /** Deterministically rebuild learning state from the outcome log (oldest first). */
 export function replayOutcomes(outcomes: readonly OutcomeRecord[], cfg: AutorouterConfig): LearningState {
   const s = emptyLearning();
-  for (const o of outcomes) applyReward(s, cfg, o.tier, o.reward, o.source, o.ts);
+  for (const o of outcomes) applyReward(s, cfg, o);
   return s;
 }

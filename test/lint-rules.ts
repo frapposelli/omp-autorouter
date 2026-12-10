@@ -77,7 +77,14 @@ const cases: Case[] = [
   {
     name: "config defaults: a literal fallback in clampNum is refused; the DEFAULT_CONFIG value is fine",
     file: "src/domain/config.ts",
-    code: 'declare function clampNum(w: string[], where: string, v: unknown, min: number, max: number, fallback: number): number;\ndeclare const d: { learning: { lr: number } };\ndeclare const raw: { lr: unknown };\nexport const bad = clampNum([], "learning.lr", raw.lr, 0, 1, 0.05);\nexport const good = clampNum([], "learning.lr", raw.lr, 0, 1, d.learning.lr);\n',
+    code: [
+      "declare function clampNum(w: string[], where: string, v: unknown, range: { min: number; max: number; fallback: number }): number;",
+      "declare const d: { learning: { lr: number } };",
+      "declare const raw: { lr: unknown };",
+      'export const bad = clampNum([], "learning.lr", raw.lr, { min: 0, max: 1, fallback: 0.05 });',
+      'export const good = clampNum([], "learning.lr", raw.lr, { min: 0, max: 1, fallback: d.learning.lr });',
+      "",
+    ].join("\n"),
     errors: [/defaults have one source: DEFAULT_CONFIG.*d\.<section>\.<setting>/s],
   },
   {
@@ -247,6 +254,24 @@ const cases: Case[] = [
       "",
     ].join("\n"),
     errors: [/JSON\.parse returns data nobody has checked.*parseLogRecord.*src\/domain\/records\.ts/s],
+  },
+  {
+    name: "parameters: more than four positional ones are refused; four and an options object are fine",
+    file: "src/domain/models.ts",
+    code: [
+      "export function bad(tier: string, index: number, pool: string[], needs?: number, blocked?: string[]): number {",
+      "  return tier.length + index + pool.length + (needs ?? 0) + (blocked?.length ?? 0);",
+      "}",
+      "export const alsoBad = (a: number, b: number, c: number, d: number, e: number): number => a + b + c + d + e;",
+      "export function good(tier: string, index: number, pool: string[], opts: { needs?: number } = {}): number {",
+      "  return tier.length + index + pool.length + (opts.needs ?? 0);",
+      "}",
+      "",
+    ].join("\n"),
+    errors: [
+      /More than four positional parameters.*resolveTier.*src\/domain\/models\.ts/s,
+      /More than four positional/,
+    ],
   },
 ];
 

@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionRender } from "@oh-my-pi/
 import type { CorpusReport, LiveReport } from "../domain/backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../domain/backtest.ts";
 import { CircuitBreaker } from "../domain/breaker.ts";
-import type { DecisionReason, OutcomeSource } from "../domain/codes.ts";
+import type { DecisionReason } from "../domain/codes.ts";
 import { formatCandidate, parseReason } from "../domain/codes.ts";
 import type { AutorouterConfig, ChangeResult, ConfigChange, TierConfig } from "../domain/config.ts";
 import {
@@ -414,7 +414,7 @@ export class Autorouter {
     let thinking: ThinkingLevel | undefined;
     let wouldSwitch: boolean | undefined;
     if (tier) {
-      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, needs, blocked);
+      const res = resolveTier(tier, this.cfg, ctx.models, { index: this.cfg.tiers.indexOf(tier), needs, blocked });
       target = res.model;
       via = res.via;
       tried = res.tried.map(formatCandidate);
@@ -684,14 +684,15 @@ export class Autorouter {
 
   // ── learning signals ─────────────────────────────────────────────────────
 
-  reward(decisionId: string, tier: string, reward: number, source: OutcomeSource, note?: string): OutcomeRecord {
-    const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: this.now(), tier, reward, source, note };
+  /** Log an outcome for a decision (`id`) and learn from it. */
+  reward(outcome: Pick<OutcomeRecord, "id" | "tier" | "reward" | "source" | "note">): OutcomeRecord {
+    const o: OutcomeRecord = { v: 1, kind: "outcome", ts: this.now(), ...outcome };
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
     } catch (err) {
       this.warnOnce(undefined, "store", `cannot write outcomes: ${errorMessage(err)}`);
     }
-    if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, tier, reward, source, o.ts));
+    if (this.cfg.learning.enabled) this.mutateLearning((s) => applyReward(s, this.cfg, o));
     return o;
   }
 
@@ -731,13 +732,13 @@ export class Autorouter {
     if (now && now !== p.modelKey) {
       p.penalized = true;
       if (this.cfg.learning.overrideNegativeWeight > 0)
-        this.reward(
-          p.decisionId,
-          p.tier,
-          -this.cfg.learning.overrideNegativeWeight,
-          "override",
-          `${p.modelKey}→${now}`,
-        );
+        this.reward({
+          id: p.decisionId,
+          tier: p.tier,
+          reward: -this.cfg.learning.overrideNegativeWeight,
+          source: "override",
+          note: `${p.modelKey}→${now}`,
+        });
     }
   }
 
@@ -765,7 +766,12 @@ export class Autorouter {
     if (p.penalized) return;
     p.penalized = true;
     if (this.cfg.learning.retryNegativeWeight > 0)
-      this.reward(p.decisionId, p.tier, -this.cfg.learning.retryNegativeWeight, "auto_retry");
+      this.reward({
+        id: p.decisionId,
+        tier: p.tier,
+        reward: -this.cfg.learning.retryNegativeWeight,
+        source: "auto_retry",
+      });
   }
 
   /**
@@ -796,7 +802,7 @@ export class Autorouter {
     }
     if (!p.failed && !p.penalized) this.breaker.success(p.modelKey);
     if (!p.penalized && this.cfg.learning.autoPositiveWeight > 0)
-      this.reward(p.decisionId, p.tier, this.cfg.learning.autoPositiveWeight, "turn_ok");
+      this.reward({ id: p.decisionId, tier: p.tier, reward: this.cfg.learning.autoPositiveWeight, source: "turn_ok" });
     if (this.cfg.learning.judgeScoring && this.active && p.prompt) {
       const job = this.judgeTurn(p, messages).finally(() => this.scoring.delete(job));
       this.scoring.add(job);
@@ -818,7 +824,13 @@ export class Autorouter {
         // "adequate" only decays the tier's gate (judge_ok); it never moves bias, so the busiest tier cannot ratchet.
         const reward = verdict === "adequate" ? L.judgeWeight * 0.2 : -L.judgeWeight;
         if (reward !== 0)
-          this.reward(p.decisionId, p.tier, reward, verdict === "adequate" ? "judge_ok" : `judge_${verdict}`, model);
+          this.reward({
+            id: p.decisionId,
+            tier: p.tier,
+            reward,
+            source: verdict === "adequate" ? "judge_ok" : `judge_${verdict}`,
+            note: model,
+          });
       })
       .catch((err: unknown) => {
         this.lastClassifierError = `judge scoring: ${errorMessage(err)}`;
@@ -840,7 +852,7 @@ export class Autorouter {
       ];
     const tier = d.selectedTier ?? d.classified;
     if (!tier) return [outcome("warn", `last decision (${d.id}) had no tier; nothing to learn`)];
-    this.reward(d.id, tier, good ? 1 : -1, "explicit", note);
+    this.reward({ id: d.id, tier, reward: good ? 1 : -1, source: "explicit", note });
     if (this.pending?.decisionId === d.id) this.pending.penalized = !good || this.pending.penalized;
     return feedbackRows({
       good,
@@ -881,7 +893,7 @@ export class Autorouter {
     const blocked = this.breaker.blocked();
     return this.learnTiers().map((v, i) => {
       const t = this.cfg.tiers[i];
-      const m = resolveTier(t, i, this.cfg, ctx.models, pool, undefined, blocked).model;
+      const m = resolveTier(t, this.cfg, ctx.models, { index: i, pool, blocked }).model;
       return {
         ...v,
         model: m ? modelKey(m) : undefined,
@@ -909,15 +921,10 @@ export class Autorouter {
     if (tier) {
       // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
       if (!ctx) return undefined;
-      const res = resolveTier(
-        tier,
-        this.cfg.tiers.indexOf(tier),
-        this.cfg,
-        ctx.models,
-        undefined,
-        undefined,
-        this.breaker.blocked(),
-      );
+      const res = resolveTier(tier, this.cfg, ctx.models, {
+        index: this.cfg.tiers.indexOf(tier),
+        blocked: this.breaker.blocked(),
+      });
       if (!res.model) {
         this.warnOnce(
           ctx,
@@ -1159,16 +1166,14 @@ export class Autorouter {
       await ctx.ui.custom<undefined>(
         (tui, theme, _kb, done) => {
           const make = (requestRender: () => void): GuardedView => {
-            const view: ConfigUi = new ConfigUi(
-              host,
-              theme,
-              () => tui.size(),
-              requestRender,
-              () => {
+            const view: ConfigUi = new ConfigUi(host, theme, {
+              size: () => tui.size(),
+              requestRender: requestRender,
+              close: () => {
                 changes = view.changes;
                 done(undefined);
               },
-            );
+            });
             return guardView(view, (err) => {
               failure = err;
               changes = view.changes;
@@ -1327,7 +1332,7 @@ export class Autorouter {
       const c = await this.client.classify(state, this.cfg, { noCache: true });
       const sel = select(c, this.cfg, tierParams(this.learning, this.cfg));
       const tier = this.tier(sel.tier);
-      const res = tier ? resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models) : undefined;
+      const res = tier ? resolveTier(tier, this.cfg, ctx.models, { index: this.cfg.tiers.indexOf(tier) }) : undefined;
       return testRows({
         prompt,
         tiers,
