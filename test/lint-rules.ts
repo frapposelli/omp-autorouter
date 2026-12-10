@@ -233,6 +233,21 @@ const cases: Case[] = [
     code: 'export const cut = (reason: string): string => reason.slice(0, reason.indexOf(":"));\n',
     errors: [],
   },
+  {
+    name: "unchecked data: JSON.parse is not given a type with `as`; unknown and a parser are fine",
+    file: "src/infra/store.ts",
+    code: [
+      "interface Rec { id: string }",
+      "export const bad = (text: string): Rec => JSON.parse(text) as Rec;",
+      "export const raw = (text: string): unknown => JSON.parse(text) as unknown;",
+      "export function good(text: string, parse: (x: unknown) => Rec | undefined): Rec | undefined {",
+      "  const doc: unknown = JSON.parse(text);",
+      "  return parse(doc);",
+      "}",
+      "",
+    ].join("\n"),
+    errors: [/JSON\.parse returns data nobody has checked.*parseLogRecord.*src\/domain\/records\.ts/s],
+  },
 ];
 
 const eslint = new ESLint({

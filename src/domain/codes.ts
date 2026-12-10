@@ -90,5 +90,17 @@ export function parseCandidate(logged: string): Candidate {
  * - auto_retry: the provider retried.
  * - judge_*: the judge scored the finished turn.
  */
-export type OutcomeSource =
-  "explicit" | "override" | "turn_ok" | "auto_retry" | "judge_ok" | "judge_insufficient" | "judge_overkill";
+const OUTCOME_SOURCES = [
+  "explicit",
+  "override",
+  "turn_ok",
+  "auto_retry",
+  "judge_ok",
+  "judge_insufficient",
+  "judge_overkill",
+] as const;
+export type OutcomeSource = (typeof OUTCOME_SOURCES)[number];
+
+export function isOutcomeSource(x: unknown): x is OutcomeSource {
+  return OUTCOME_SOURCES.some((s) => s === x);
+}

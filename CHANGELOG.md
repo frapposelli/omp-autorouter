@@ -39,6 +39,9 @@ All notable changes to this project are documented here. The format follows
   only the refusal.
 - In the `/router models` editor the cursor follows a tier that was added, moved or deleted also when the save came
   with a warning.
+- A line in `decisions.jsonl` or `corpus.jsonl` that is not a record this version understands (another format
+  version, a missing or mistyped field, a hand edit) is left out of `/router log`, `explain`, `learn rebuild` and
+  `backtest`. Any JSON object with the right `kind` used to be taken as a record, whatever its fields held.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type
@@ -64,11 +67,13 @@ All notable changes to this project are documented here. The format follows
   backtests) are deterministic by construction instead of by a flag.
 - The codes the decision log stores as text (a decision's reason, what became of each candidate model, an outcome's
   source) are typed, and written and read in one module (`src/domain/codes.ts`); the log format is unchanged. A lint
-  rule refuses taking a reason or a source apart with string methods. An outcome whose source this version does not
-  know now only counts in the statistics; it used to move the bias as `/router bad` does.
+  rule refuses taking a reason or a source apart with string methods.
 - Config warnings are records (`path`, `message`, `fatal`) instead of sentences, and a config edit returns
   `saved` / `refused` / `unchanged` instead of a list of strings. Whether an edit is refused is decided by `fatal`,
   set where the warning is produced, not by matching the warning's wording.
+- The decision log and the corpus are read through parsers that check every field (`src/domain/records.ts`);
+  `Store.readJsonl` takes the parser as an argument instead of a type parameter. A lint rule refuses `JSON.parse(…)
+  as T`.
 
 ## [0.3.0] - 2026-12-10
 

@@ -8,7 +8,7 @@ import type { TierParams } from "./policy.ts";
 import { select } from "./policy.ts";
 import { buildState } from "./state.ts";
 import { errorMessage } from "./textutil.ts";
-import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState } from "./types.ts";
+import type { Classification, CorpusItem, LoggedDecision, OutcomeRecord, SystemOneState } from "./types.ts";
 
 export type Classify = (state: SystemOneState) => Promise<Classification>;
 
@@ -56,7 +56,7 @@ export function rewardsById(outcomes: readonly OutcomeRecord[]): Map<string, num
 }
 
 export function offlineBacktest(
-  decisions: readonly DecisionRecord[],
+  decisions: readonly LoggedDecision[],
   outcomes: readonly OutcomeRecord[],
   cfg: AutorouterConfig,
   params: TierParams,
@@ -150,7 +150,7 @@ function record(rep: LiveReport, expected: string, got: string, latencyMs: numbe
 
 /** Re-classify logged prompt excerpts; compares against the originally classified tier. */
 export async function liveBacktest(
-  decisions: readonly DecisionRecord[],
+  decisions: readonly LoggedDecision[],
   cfg: AutorouterConfig,
   classify: Classify,
 ): Promise<LiveReport> {
@@ -185,18 +185,18 @@ export async function corpusBacktest(
 ): Promise<CorpusReport> {
   const rep: CorpusReport = { ...emptyLive(), labeled: 0, unknownLabels: 0, distribution: {} };
   const tiers = new Set(cfg.tiers.map((t) => t.name));
-  const usable = items.filter((i) => typeof i?.prompt === "string" && i.prompt.trim()).slice(0, cfg.backtest.maxLive);
+  const usable = items.slice(0, cfg.backtest.maxLive);
   rep.attempted = usable.length;
   const stateChars = cfg.evaluator.omp.stateChars;
   await pool(usable, cfg.backtest.concurrency, async (item) => {
     try {
       const c = await classify(buildState({ prompt: item.prompt, historyMessages: 0, stateChars }));
       bump(rep.distribution, c.choice);
-      if (typeof item.expected === "string" && tiers.has(item.expected)) {
+      if (item.expected !== undefined && tiers.has(item.expected)) {
         rep.labeled++;
         record(rep, item.expected, c.choice, c.latencyMs);
       } else {
-        if (item.expected !== undefined && item.expected !== null && item.expected !== "") rep.unknownLabels++;
+        if (item.expected) rep.unknownLabels++;
         rep.ok++;
         rep.latencies.push(c.latencyMs);
       }

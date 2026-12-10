@@ -28,6 +28,7 @@ import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams }
 import type { SwitchNeeds } from "../domain/models.ts";
 import { buildPool, modelKey, price, resolveTier, tierThinking } from "../domain/models.ts";
 import { select } from "../domain/policy.ts";
+import { parseCorpusItem, parseLogRecord } from "../domain/records.ts";
 import type { BranchEntryLike } from "../domain/state.ts";
 import { buildState, contentText } from "../domain/state.ts";
 import { errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "../domain/textutil.ts";
@@ -35,8 +36,8 @@ import type { GatewayTransport } from "../domain/transport.ts";
 import { THINKING_LEVELS } from "../domain/types.ts";
 import type {
   Classification,
-  CorpusItem,
   DecisionRecord,
+  LoggedDecision,
   OutcomeRecord,
   SystemOneState,
   ThinkingLevel,
@@ -582,9 +583,9 @@ export class Autorouter {
 
   /** `/router explain [id]`: one logged decision in full. The id may be any unique part of it (see /router log). */
   explainView(query?: string): Row[] {
-    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE);
-    const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision");
-    let d: DecisionRecord | undefined;
+    const recs = this.store.readJsonl(DECISIONS_FILE, parseLogRecord);
+    const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision");
+    let d: LoggedDecision | undefined;
     if (!query) d = this.lastDecision ?? decisions.at(-1);
     else {
       const hits = decisions.filter((x) => x.id === query || x.id.includes(query));
@@ -817,8 +818,8 @@ export class Autorouter {
     const d =
       this.lastDecision ??
       this.store
-        .readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200)
-        .filter((r): r is DecisionRecord => r.kind === "decision" && r.sessionId === this.sessionId)
+        .readJsonl(DECISIONS_FILE, parseLogRecord, 200)
+        .filter((r): r is LoggedDecision => r.kind === "decision" && r.sessionId === this.sessionId)
         .pop();
     if (!d) return [outcome("warn", "no routing decision to rate yet")];
     if (d.dryRun)
@@ -1341,8 +1342,8 @@ export class Autorouter {
   }
 
   logView(n: number): Row[] {
-    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, Math.max(1, n) * 3);
-    const decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision").slice(-n);
+    const recs = this.store.readJsonl(DECISIONS_FILE, parseLogRecord, Math.max(1, n) * 3);
+    const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision").slice(-n);
     const outcomes = rewardsById(recs.filter((r): r is OutcomeRecord => r.kind === "outcome"));
     const entries: LogEntry[] = decisions.map((d) => ({
       ts: d.ts,
@@ -1372,7 +1373,7 @@ export class Autorouter {
     }
     if (op === "rebuild") {
       const outcomes = this.store
-        .readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE)
+        .readJsonl(DECISIONS_FILE, parseLogRecord)
         .filter((r): r is OutcomeRecord => r.kind === "outcome");
       this.mutateLearning(() => replayOutcomes(outcomes, this.cfg));
       return show(outcome("ok", `rebuilt from ${outcomes.length} outcomes`));
@@ -1385,8 +1386,8 @@ export class Autorouter {
     const corpus = rest.includes("--corpus");
     const li = rest.indexOf("--limit");
     const limit = li >= 0 ? Number.parseInt(rest[li + 1] ?? "", 10) || undefined : undefined;
-    const recs = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE);
-    let decisions = recs.filter((r): r is DecisionRecord => r.kind === "decision");
+    const recs = this.store.readJsonl(DECISIONS_FILE, parseLogRecord);
+    let decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision");
     if (limit) decisions = decisions.slice(-limit);
     const outcomes = recs.filter((r): r is OutcomeRecord => r.kind === "outcome");
     const tiers = this.cfg.tiers.map((t) => t.name);
@@ -1403,7 +1404,7 @@ export class Autorouter {
     let corpusReport: CorpusReport | undefined;
     let corpusItems = 0;
     if (corpus) {
-      const items = this.store.readJsonl<CorpusItem>(CORPUS_FILE);
+      const items = this.store.readJsonl(CORPUS_FILE, parseCorpusItem);
       corpusItems = items.length;
       corpusReport = await corpusBacktest(items, this.cfg, classify);
       sections.push(

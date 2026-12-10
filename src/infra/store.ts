@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { errorCode, errorMessage } from "../domain/textutil.ts";
+import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
 
 /** A JSON document that did not parse. It was moved aside, so it is neither lost nor read again. */
 export class CorruptFileError extends Error {
@@ -18,8 +18,11 @@ export class CorruptFileError extends Error {
   }
 }
 
-/** Records of one JSONL file, oldest first; with a limit only the tail of the file is read. */
-function readRecords<T>(file: string, limit?: number): T[] {
+/**
+ * Records of one JSONL file that `parse` accepts, oldest first; with a limit only the tail of the file
+ * is read. A damaged line, a line that is not a JSON object and a record `parse` refuses are skipped.
+ */
+function readRecords<T>(file: string, parse: (raw: Record<string, unknown>) => T | undefined, limit?: number): T[] {
   let fd: number;
   try {
     fd = fs.openSync(file, "r");
@@ -41,12 +44,14 @@ function readRecords<T>(file: string, limit?: number): T[] {
       for (const line of text.split("\n")) {
         const l = line.trim();
         if (!l) continue;
+        let raw: unknown;
         try {
-          const rec: unknown = JSON.parse(l);
-          if (rec !== null && typeof rec === "object" && !Array.isArray(rec)) out.push(rec as T);
+          raw = JSON.parse(l);
         } catch {
-          // A damaged line: skipped.
+          continue;
         }
+        const rec = isRecord(raw) ? parse(raw) : undefined;
+        if (rec !== undefined) out.push(rec);
       }
       if (limit === undefined || out.length >= limit || want >= size)
         return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
@@ -149,22 +154,24 @@ export class Store {
   }
 
   /**
-   * Parseable records, oldest first (malformed lines and lines that are not JSON objects are skipped),
-   * including the rotated `<name>.1`. `limit` keeps the newest N and reads only the end of the file.
+   * The records of a JSONL file as `parse` reads them, oldest first, including the rotated `<name>.1`.
+   * `parse` is given each line that is a JSON object and returns the record, or undefined to leave it
+   * out: what comes back is what `parse` checked, never a cast. `limit` keeps the newest N and reads
+   * only the end of the file.
    */
-  readJsonl<T>(name: string, limit?: number): T[] {
+  readJsonl<T>(name: string, parse: (raw: Record<string, unknown>) => T | undefined, limit?: number): T[] {
     const files = [`${this.file(name)}.1`, this.file(name)];
     const out: T[] = [];
-    for (const file of files) out.push(...readRecords<T>(file, limit));
+    for (const file of files) out.push(...readRecords(file, parse, limit));
     return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
   }
 
   /**
-   * The parsed document, or undefined when there is none. A file that is not valid JSON is moved to
-   * `<name>.corrupt` and reported with a CorruptFileError: the next read starts clean, and what was in
-   * the file can still be recovered by hand.
+   * The parsed document as it is (unchecked: the caller validates it), or undefined when there is
+   * none. A file that is not valid JSON is moved to `<name>.corrupt` and reported with a
+   * CorruptFileError: the next read starts clean, and what was in the file can still be recovered by hand.
    */
-  readJson<T>(name: string): T | undefined {
+  readJson(name: string): unknown {
     const file = this.file(name);
     let text: string;
     try {
@@ -174,7 +181,8 @@ export class Store {
       throw err;
     }
     try {
-      return JSON.parse(text) as T;
+      const doc: unknown = JSON.parse(text);
+      return doc;
     } catch (err) {
       const keptAs = `${file}.corrupt`;
       fs.renameSync(file, keptAs);

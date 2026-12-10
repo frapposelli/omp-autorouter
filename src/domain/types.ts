@@ -103,6 +103,9 @@ export interface DecisionRecord {
   rubric: number;
 }
 
+/** A decision as read back from the log: its reason may be one another version wrote (see parseReason). */
+export type LoggedDecision = Omit<DecisionRecord, "reason"> & { reason: string };
+
 export interface OutcomeRecord {
   v: 1;
   kind: "outcome";

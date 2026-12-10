@@ -49,6 +49,12 @@ const BANNED_SYNTAX = {
     message:
       "A decision's reason and an outcome's source are codes, not text to take apart. parseReason(reason) gives `{ code, detail, kind }` (kind: routed, uncertain or failed); compare an OutcomeSource with `===` or in a `switch`, so a new code is a compile error where it is not handled. Both are in src/domain/codes.ts.",
   },
+  jsonAsType: {
+    selector:
+      'TSAsExpression[typeAnnotation.type!="TSUnknownKeyword"] > CallExpression[callee.object.name="JSON"][callee.property.name="parse"]',
+    message:
+      "JSON.parse returns data nobody has checked; `as T` makes the compiler believe a file. Give it to a parser instead: parseLogRecord or parseCorpusItem (src/domain/records.ts), parseLearning (src/domain/learning.ts), validateConfig (src/domain/config.ts), or isRecord and field checks. Store.readJsonl(name, parse) takes the parser as an argument.",
+  },
 };
 
 /** Banned only where terminal rows are drawn. */

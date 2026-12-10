@@ -46,6 +46,7 @@ import type { CatalogModel } from "../src/domain/models.ts";
 import { THINKING_LEVELS } from "../src/domain/types.ts";
 import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../src/domain/models.ts";
 import { select } from "../src/domain/policy.ts";
+import { parseCorpusItem, parseLogRecord } from "../src/domain/records.ts";
 import { buildState } from "../src/domain/state.ts";
 import type { Weave } from "../src/view/statusbar.ts";
 import type { StatusView } from "../src/view/statusview.ts";
@@ -441,6 +442,10 @@ test("judge answers need a known choice and a confidence in [0,1]; distributions
 // ── policy / learning ───────────────────────────────────────────────────────
 const noLearning = { bias: {}, gates: {} };
 const SAVED: ChangeResult = { status: "saved", warnings: [] };
+/** Parsers for Store.readJsonl in tests of the store itself. */
+const asIs = (raw: Record<string, unknown>): Record<string, unknown> => raw;
+const withI = (raw: Record<string, unknown>): { i: number } | undefined =>
+  typeof raw.i === "number" ? { i: raw.i } : undefined;
 /** Why a change was refused; "" when it was not. */
 const refusal = (r: ChangeResult): string => (r.status === "refused" ? r.why : "");
 test("zero bias reproduces the classifier choice", () => {
@@ -2416,7 +2421,7 @@ test("store and config files: only a missing file is treated as missing; other f
   assert.equal(fs.readFileSync(path.join(dir, "log.jsonl"), "utf8"), "x".repeat(64));
   // No file yet is still fine.
   store.appendJsonl("fresh.jsonl", { a: 1 }, 32);
-  assert.deepEqual(store.readJsonl("fresh.jsonl"), [{ a: 1 }]);
+  assert.deepEqual(store.readJsonl("fresh.jsonl", asIs), [{ a: 1 }]);
   // A config path that cannot be resolved (a symlink loop) is an error, not "a new file" written over the link.
   const loop = path.join(dir, "loop.json");
   fs.symlinkSync(loop, loop);
@@ -2541,8 +2546,8 @@ test("store: log lines that are not objects are skipped, the log rotates, tail r
   fs.chmodSync(dir, 0o755);
   const store = new Store(dir);
   fs.writeFileSync(path.join(dir, "x.jsonl"), 'null\n7\n"s"\n[1]\n{"a":1}\nnot json\n{"a":2}\n');
-  assert.deepEqual(store.readJsonl("x.jsonl"), [{ a: 1 }, { a: 2 }]);
-  assert.deepEqual(store.readJsonl("x.jsonl", 1), [{ a: 2 }]);
+  assert.deepEqual(store.readJsonl("x.jsonl", asIs), [{ a: 1 }, { a: 2 }]);
+  assert.deepEqual(store.readJsonl("x.jsonl", asIs, 1), [{ a: 2 }]);
   store.appendJsonl("x.jsonl", { a: 3 });
   assert.equal(fs.statSync(dir).mode & 0o077, 0, "a state directory that was group/world readable is closed");
   // rotation: past maxBytes the file moves to .1; reading sees both, oldest first
@@ -2554,7 +2559,7 @@ test("store: log lines that are not objects are skipped, the log rotates, tail r
       fs.statSync(path.join(dir, "log", "d.jsonl.1")).size < 3000,
     "both files stay bounded",
   );
-  const all = log.readJsonl<{ i: number }>("d.jsonl").map((r) => r.i);
+  const all = log.readJsonl("d.jsonl", withI).map((r) => r.i);
   assert.deepEqual(
     all,
     [...all].sort((a, b) => a - b),
@@ -2563,17 +2568,17 @@ test("store: log lines that are not objects are skipped, the log rotates, tail r
   assert.equal(all.at(-1), 39);
   assert.ok(all.length > 10 && all.length < 40, `older records beyond two files are gone (${all.length} kept)`);
   assert.deepEqual(
-    log.readJsonl<{ i: number }>("d.jsonl", 3).map((r) => r.i),
+    log.readJsonl("d.jsonl", withI, 3).map((r) => r.i),
     [37, 38, 39],
   );
   // a tail read of a big file returns the same newest records as a full read, in order
   const big = new Store(path.join(dir, "big"));
   for (let i = 0; i < 3000; i++) big.appendJsonl("b.jsonl", { i, pad: "y".repeat(300 + (i % 7)) });
   assert.deepEqual(
-    big.readJsonl<{ i: number }>("b.jsonl", 7).map((r) => r.i),
+    big.readJsonl("b.jsonl", withI, 7).map((r) => r.i),
     [2993, 2994, 2995, 2996, 2997, 2998, 2999],
   );
-  assert.equal(big.readJsonl("b.jsonl", 100_000).length, 3000, "a limit larger than the file reads it all");
+  assert.equal(big.readJsonl("b.jsonl", asIs, 100_000).length, 3000, "a limit larger than the file reads it all");
   // keyed hashes: stable here, different elsewhere, not the plain digest
   const other = new Store(path.join(dir, "other"));
   const h = store.keyedHash("rename foo to bar");
@@ -4142,6 +4147,131 @@ test("a reward that is not a finite number is ignored, so one bad log line canno
     select({ choice: "complex", confidence: 0.9, probabilities: null }, cfg, tierParams(replayed, cfg)).tier,
     "complex",
   );
+});
+const LOGGED_DECISION = {
+  v: 1,
+  kind: "decision",
+  id: "mabc-1",
+  ts: 1_700_000_000_000,
+  sessionId: "s",
+  trigger: "input",
+  promptHash: "0123456789abcdef",
+  evaluator: "omp",
+  evaluatorModel: "jev-1",
+  classified: "simple",
+  confidence: 0.9,
+  probabilities: { simple: 0.9, standard: 0.05, complex: 0.05 },
+  bias: { simple: 0, standard: 0, complex: 0 },
+  gates: { simple: 0, standard: 0, complex: 0 },
+  selectedTier: "simple",
+  action: "switch",
+  reason: "classified",
+  targetSpec: "auto",
+  targetModelId: "local/qwen",
+  latencyMs: 12,
+  contextTokens: 100,
+  rubric: 1,
+};
+const LOGGED_OUTCOME = {
+  v: 1,
+  kind: "outcome",
+  id: "mabc-1",
+  ts: 1_700_000_000_500,
+  tier: "simple",
+  reward: -1,
+  source: "explicit",
+};
+test("log reading: a record is what its parser checked; a line that does not fit is left out", () => {
+  // What is written is read back the same (undefined optional fields are not written).
+  const written = (r: unknown): unknown => JSON.parse(JSON.stringify(r));
+  assert.deepEqual(written(parseLogRecord(LOGGED_DECISION)), LOGGED_DECISION);
+  assert.deepEqual(written(parseLogRecord(LOGGED_OUTCOME)), LOGGED_OUTCOME);
+  const full = {
+    ...LOGGED_DECISION,
+    excerpt: "rename foo",
+    tried: ["@smol (context)", "auto"],
+    thinking: "high",
+    dryRun: true,
+    wouldSwitch: false,
+    circuit: ["cloud/mid-2"],
+  };
+  assert.deepEqual(written(parseLogRecord(full)), full);
+  assert.deepEqual(written(parseLogRecord({ ...LOGGED_OUTCOME, note: "a→b" })), { ...LOGGED_OUTCOME, note: "a→b" });
+
+  // The earliest builds wrote neither evaluatorModel nor contextTokens.
+  const { evaluatorModel: _m, contextTokens: _c, ...early } = LOGGED_DECISION;
+  const old = parseLogRecord(early);
+  assert.deepEqual(
+    [old?.kind === "decision" && old.evaluatorModel, old?.kind === "decision" && old.contextTokens],
+    [null, 0],
+  );
+
+  // A reason this version does not know is kept (the reports show it as it is); an optional field
+  // that does not fit is dropped and the record kept.
+  const foreign = parseLogRecord({
+    ...LOGGED_DECISION,
+    reason: "teleported",
+    tried: "auto",
+    thinking: 5,
+    circuit: [1],
+  });
+  assert.deepEqual(written(foreign), { ...LOGGED_DECISION, reason: "teleported" });
+
+  const { gates: _g, ...noGates } = LOGGED_DECISION;
+  for (const bad of [
+    { ...LOGGED_DECISION, v: 2 },
+    { ...LOGGED_DECISION, kind: "note" },
+    { ...LOGGED_DECISION, id: "" },
+    { ...LOGGED_DECISION, ts: "1700000000000" },
+    { ...LOGGED_DECISION, confidence: "high" },
+    { ...LOGGED_DECISION, bias: { simple: "0" } },
+    { ...LOGGED_DECISION, probabilities: [0.9] },
+    { ...LOGGED_DECISION, action: "jump" },
+    { ...LOGGED_DECISION, reason: 5 },
+    { ...LOGGED_DECISION, evaluator: "oracle" },
+    noGates,
+    { ...LOGGED_OUTCOME, reward: null },
+    { ...LOGGED_OUTCOME, source: "teleport" },
+    { ...LOGGED_OUTCOME, tier: 5 },
+    {},
+  ])
+    assert.equal(parseLogRecord(bad), undefined, JSON.stringify(bad).slice(0, 80));
+
+  assert.deepEqual(parseCorpusItem({ prompt: "fix it", expected: "simple", tags: ["a"] }), {
+    prompt: "fix it",
+    expected: "simple",
+    tags: ["a"],
+  });
+  assert.deepEqual(written(parseCorpusItem({ prompt: "fix it", expected: 5, tags: "a" })), { prompt: "fix it" });
+  for (const bad of [{ prompt: "" }, { prompt: "  " }, { prompt: 5 }, { expected: "simple" }])
+    assert.equal(parseCorpusItem(bad), undefined);
+});
+test("a decision log with lines from elsewhere: the reports and the rebuild use the lines that fit", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
+  const router = new Autorouter(mockHost(() => "simple").pi, {
+    gateway: new FakeGateway(() => ({ status: 200, body: {} })),
+  });
+  fs.writeFileSync(
+    path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"),
+    [
+      LOGGED_DECISION,
+      { ...LOGGED_DECISION, id: "v2-format", v: 2, shape: "different" },
+      { ...LOGGED_DECISION, id: "no-confidence", confidence: "high" },
+      LOGGED_OUTCOME,
+      { ...LOGGED_OUTCOME, reward: "very bad" },
+      { ...LOGGED_OUTCOME, source: "teleport" },
+      { kind: "outcome" },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join("\n"),
+  );
+  const log = plainRows(router.logView(10));
+  assert.match(log, /Recent decisions \(1\)/);
+  assert.match(log, /mabc-1/);
+  assert.doesNotMatch(log, /v2-format|no-confidence/);
+  assert.match(plainRows(router.learnCommand(["rebuild"])), /rebuilt from 1 outcomes/);
+  assert.deepEqual([router.learning.tiers.simple.n, router.learning.tiers.simple.negative], [1, 1]);
+  assert.match(plainRows(router.explainView("mabc")), /mabc-1/);
 });
 test("learning file: two routers sharing a state directory do not erase each other's updates", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
