@@ -116,6 +116,8 @@ All notable changes to this project are documented here. The format follows
 - Property tests (`test/properties.test.ts`, with fast-check): fifteen laws tried on generated input, among them the
   guarantees of a validated config, the limits on learned bias and gates, learning state that survives a restart at
   any point, rows and text that fit their width, and lines that read back as written.
+- The circuit breaker is checked against its state diagram for every sequence of failures, successes, resets and
+  waits up to six events on two models (299,008 sequences), as the pending turn already was.
 
 ## [0.3.0] - 2026-12-10
 

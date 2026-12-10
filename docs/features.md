@@ -45,7 +45,7 @@ Each tier has a bias and a gate that move with rewards: a manual model change af
 A model that fails several times in a row (provider retries, errors, refused switches) is taken out of rotation for a cooldown; tiers then use their next candidate or the nearest model in the pool.
 
 - Code: `src/domain/breaker.ts` (`CircuitBreaker`), `src/host/router.ts` (`turnEvent`, `noteFailure`)
-- Tests: `test/models.test.ts` "circuit breaker: opens after N failures", "circuit breaker: blocked models are skipped"; `test/router.test.ts` "retries on the router's model open the circuit", "a refused switch counts as a failure", "after the cooldown the next switch is a trial"
+- Tests: `test/breaker.test.ts` "after every sequence of failures, successes, resets and waits", "switched off, nothing opens"; `test/models.test.ts` "circuit breaker: opens after N failures", "circuit breaker: blocked models are skipped"; `test/router.test.ts` "retries on the router's model open the circuit", "a refused switch counts as a failure", "after the cooldown the next switch is a trial"
 - Try: `/router breaker`, `/router breaker reset`
 
 ## Subagent routing
