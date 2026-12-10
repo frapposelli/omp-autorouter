@@ -97,7 +97,8 @@ export class CircuitBreaker {
           failures: e.failures,
           lastFailure: e.lastFailure,
           lastFailureAt: e.lastFailureAt,
-          retryInMs: state === "open" && e.openedAt !== undefined ? Math.max(0, c.cooldownMs - (this.now() - e.openedAt)) : 0,
+          retryInMs:
+            state === "open" && e.openedAt !== undefined ? Math.max(0, c.cooldownMs - (this.now() - e.openedAt)) : 0,
         };
       })
       .sort((a, b) => rank[a.state] - rank[b.state] || a.key.localeCompare(b.key));

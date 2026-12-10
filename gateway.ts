@@ -35,7 +35,9 @@ export const MAX_LINE_BYTES = 4 * 1024 * 1024;
 
 /** One JSON document per line. U+2028/U+2029 are valid inside JSON strings but split lines in line-reading libraries. */
 export function encodeLine(value: unknown): string {
-  return `${JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")}\n`;
+  return `${JSON.stringify(value)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")}\n`;
 }
 
 /** Lazily spawned, restarted after exit; requests are multiplexed by id over JSON lines. */
@@ -67,7 +69,9 @@ export class StdioGateway implements GatewayTransport {
       child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     } catch (err) {
       this.ready = undefined;
-      return Promise.reject(new GatewayUnavailableError(`cannot start ${this.command.join(" ")}: ${(err as Error).message}`));
+      return Promise.reject(
+        new GatewayUnavailableError(`cannot start ${this.command.join(" ")}: ${(err as Error).message}`),
+      );
     }
     this.child = child;
     let isReady = false;
@@ -107,7 +111,9 @@ export class StdioGateway implements GatewayTransport {
       this.stderrTail = (this.stderrTail + chunk.toString()).slice(-500);
     });
     const fail = (why: string) => {
-      const err = new GatewayUnavailableError(`omp auth-gateway ${why}${this.stderrTail ? `: ${cleanText(this.stderrTail)}` : ""}`);
+      const err = new GatewayUnavailableError(
+        `omp auth-gateway ${why}${this.stderrTail ? `: ${cleanText(this.stderrTail)}` : ""}`,
+      );
       if (!isReady) reject(err);
       // Only this child's requests: a restarted child may already have taken new ones.
       for (const [id, w] of this.waiting) {
@@ -130,10 +136,16 @@ export class StdioGateway implements GatewayTransport {
     return promise;
   }
 
-  async request(path: string, body: unknown, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<GatewayResponse> {
+  async request(
+    path: string,
+    body: unknown,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<GatewayResponse> {
     // One deadline covers startup and the request: a gateway that never reports ready must not
     // hold every prompt until the host's handler budget.
-    const signals = [opts.signal, opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined].filter((s): s is AbortSignal => !!s);
+    const signals = [opts.signal, opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined].filter(
+      (s): s is AbortSignal => !!s,
+    );
     const abort = signals.length ? AbortSignal.any(signals) : undefined;
     await this.startWithin(abort, opts);
     const child = this.child;
@@ -155,7 +167,10 @@ export class StdioGateway implements GatewayTransport {
     }
   }
 
-  private async startWithin(abort: AbortSignal | undefined, opts: { timeoutMs: number; signal?: AbortSignal }): Promise<void> {
+  private async startWithin(
+    abort: AbortSignal | undefined,
+    opts: { timeoutMs: number; signal?: AbortSignal },
+  ): Promise<void> {
     const ready = this.start();
     if (!abort) return ready;
     const { promise: aborted, reject } = Promise.withResolvers<never>();

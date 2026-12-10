@@ -23,14 +23,21 @@ export interface Selection {
  * Some judges return only choice+confidence: spread the remainder uniformly so bias can act on it.
  * A full distribution is used as-is.
  */
-export function distribution(c: Pick<Classification, "choice" | "confidence" | "probabilities">, tiers: readonly string[]): Record<string, number> {
+export function distribution(
+  c: Pick<Classification, "choice" | "confidence" | "probabilities">,
+  tiers: readonly string[],
+): Record<string, number> {
   if (c.probabilities) return Object.fromEntries(tiers.map((t) => [t, c.probabilities?.[t] ?? 0]));
   const rest = tiers.length > 1 ? (1 - c.confidence) / (tiers.length - 1) : 0;
   return Object.fromEntries(tiers.map((t) => [t, t === c.choice ? c.confidence : rest]));
 }
 
 /** softmax(log p + bias): bias shifts odds multiplicatively by e^bias. */
-export function adjust(dist: Record<string, number>, bias: Record<string, number>, tiers: readonly string[]): Record<string, number> {
+export function adjust(
+  dist: Record<string, number>,
+  bias: Record<string, number>,
+  tiers: readonly string[],
+): Record<string, number> {
   const logits = tiers.map((t) => Math.log(Math.max(dist[t] ?? 0, 1e-9)) + (bias[t] ?? 0));
   const m = Math.max(...logits);
   const ex = logits.map((l) => Math.exp(l - m));
@@ -58,7 +65,14 @@ export function select(
 
   if (conf < gate) {
     const r = cfg.routing.onUncertain;
-    if (r === "default") return { tier: cfg.routing.defaultTier, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "uncertain:default" };
+    if (r === "default")
+      return {
+        tier: cfg.routing.defaultTier,
+        adjustedChoice: best,
+        adjustedConfidence: conf,
+        gate,
+        reason: "uncertain:default",
+      };
     if (r === "escalate") {
       const up = tiers[Math.min(tiers.length - 1, tiers.indexOf(best) + 1)];
       return { tier: up, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "uncertain:escalate" };

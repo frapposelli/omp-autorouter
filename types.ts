@@ -9,16 +9,7 @@ export interface ModelRef {
 
 export type Backend = "omp";
 
-export type ThinkingLevel =
-  | "default"
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max"
-  | "auto";
+export type ThinkingLevel = "default" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto";
 
 export interface RecentMessage {
   role: string;

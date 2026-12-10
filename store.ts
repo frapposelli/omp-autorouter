@@ -33,7 +33,8 @@ function readRecords<T>(file: string, limit?: number): T[] {
           // A damaged line: skipped.
         }
       }
-      if (limit === undefined || out.length >= limit || want >= size) return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
+      if (limit === undefined || out.length >= limit || want >= size)
+        return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
       want = Math.min(size, want * 4);
     }
   } finally {

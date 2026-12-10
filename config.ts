@@ -117,7 +117,12 @@ export interface AutorouterConfig {
    * After the cooldown one trial switch is allowed: success closes the circuit, failure reopens it.
    */
   circuitBreaker: { enabled: boolean; failureThreshold: number; cooldownMs: number };
-  logging: { decisions: boolean; promptExcerpts: boolean; excerptChars: number; /** The decision log moves to decisions.jsonl.1 once it passes this size (one older file is kept). */ maxBytes: number };
+  logging: {
+    decisions: boolean;
+    promptExcerpts: boolean;
+    excerptChars: number;
+    /** The decision log moves to decisions.jsonl.1 once it passes this size (one older file is kept). */ maxBytes: number;
+  };
   backtest: { maxLive: number; concurrency: number };
 }
 
@@ -230,14 +235,7 @@ export function deepMerge<T>(base: T, over: unknown): T {
   return out as T;
 }
 
-function clampNum(
-  warnings: string[],
-  where: string,
-  v: unknown,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
+function clampNum(warnings: string[], where: string, v: unknown, min: number, max: number, fallback: number): number {
   if (typeof v !== "number" || !Number.isFinite(v)) {
     warnings.push(`${where}: expected number, using ${fallback}`);
     return fallback;
@@ -263,7 +261,8 @@ function stringList(warnings: string[], where: string, v: unknown): string[] {
 export const MAX_CRITERIA_CHARS = 2000;
 
 /** `(a+)+`, `(.*)*`, `(x|y+){2,}`: a group that contains a repetition and is itself repeated. */
-const NESTED_REPEAT = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]|\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\{\d+,\d*\}/;
+const NESTED_REPEAT =
+  /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]|\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\{\d+,\d*\}/;
 
 function boundedCriteria(warnings: string[], index: number, raw: unknown, name: string): string {
   const text = typeof raw === "string" && raw.trim() ? raw.trim() : `Tier ${name}.`;
@@ -281,7 +280,8 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
   return {
     include: stringList(warnings, `${where}.include`, s.include),
     exclude: stringList(warnings, `${where}.exclude`, s.exclude),
-    minContext: s.minContext === undefined ? 0 : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, 0),
+    minContext:
+      s.minContext === undefined ? 0 : clampNum(warnings, `${where}.minContext`, s.minContext, 0, 100_000_000, 0),
     maxCost: s.maxCost === undefined ? 0 : clampNum(warnings, `${where}.maxCost`, s.maxCost, 0, 1_000_000, 0),
     requireReasoning: s.requireReasoning === true,
     prefer: prefer === "cheapest" || prefer === "best" ? prefer : "position",
@@ -317,14 +317,18 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   );
   const om = c.evaluator.omp;
   const rawSel: unknown = om.model;
-  om.model = (Array.isArray(rawSel) ? rawSel : [rawSel]).filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim());
+  om.model = (Array.isArray(rawSel) ? rawSel : [rawSel])
+    .filter((s): s is string => typeof s === "string" && s.trim() !== "")
+    .map((s) => s.trim());
   if (!om.model.length) {
     w.push('evaluator.omp.model: empty, using ["@judge"]');
     om.model = ["@judge"];
   }
   // 0 would mean "no deadline": a hung gateway would then hold every prompt up to the host's handler budget.
   om.timeoutMs = clampNum(w, "evaluator.omp.timeoutMs", om.timeoutMs, 250, 25_000, d.evaluator.omp.timeoutMs);
-  om.stateChars = Math.floor(clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars));
+  om.stateChars = Math.floor(
+    clampNum(w, "evaluator.omp.stateChars", om.stateChars, 500, 200_000, d.evaluator.omp.stateChars),
+  );
   c.evaluator.cache.ttlMs = clampNum(w, "evaluator.cache.ttlMs", c.evaluator.cache.ttlMs, 0, 86_400_000, 300_000);
   c.evaluator.cache.maxEntries = Math.floor(
     clampNum(w, "evaluator.cache.maxEntries", c.evaluator.cache.maxEntries, 0, 100_000, 256),
@@ -405,7 +409,9 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     try {
       new RegExp(String(p));
       if (NESTED_REPEAT.test(String(p))) {
-        w.push(`routing.skipPatterns[${i}]: "${String(p)}" repeats a repeated group (can take exponential time), dropped`);
+        w.push(
+          `routing.skipPatterns[${i}]: "${String(p)}" repeats a repeated group (can take exponential time), dropped`,
+        );
         return false;
       }
       return true;
@@ -442,7 +448,9 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   c.logging.decisions = c.logging.decisions !== false;
   c.logging.promptExcerpts = c.logging.promptExcerpts === true;
   c.logging.excerptChars = Math.floor(clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, 400));
-  c.logging.maxBytes = Math.floor(clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, 20_000_000));
+  c.logging.maxBytes = Math.floor(
+    clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, 20_000_000),
+  );
   c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, 200));
   c.backtest.concurrency = Math.floor(clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, 2));
 

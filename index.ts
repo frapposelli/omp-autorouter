@@ -38,14 +38,35 @@ import { renderChip, wovenLayout } from "./statusbar.ts";
 import type { Row } from "./report.ts";
 import { BLANK, jsonRows, kv, outcome, plainRows, renderRows, seg, storedRows } from "./report.ts";
 import type { ExplainView, LogEntry, TierView } from "./reports.ts";
-import { backtestRows, breakerRows, configChangeRows, dryRunRows, explainRows, feedbackRows, helpRows, judgesRows, learnRows, logRows, modelsRows, reloadRows, testRows } from "./reports.ts";
+import {
+  backtestRows,
+  breakerRows,
+  configChangeRows,
+  dryRunRows,
+  explainRows,
+  feedbackRows,
+  helpRows,
+  judgesRows,
+  learnRows,
+  logRows,
+  modelsRows,
+  reloadRows,
+  testRows,
+} from "./reports.ts";
 import type { StatusView } from "./statusview.ts";
 import { statusRows } from "./statusview.ts";
 import type { ConfigUiHost, GuardedView, UiChange } from "./configui.ts";
 import { ConfigUi, guardView } from "./configui.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "./store.ts";
 import { excerpt, hash64, isRecord, normalizeForHash, redact } from "./textutil.ts";
-import type { Classification, CorpusItem, DecisionRecord, OutcomeRecord, SystemOneState, ThinkingLevel } from "./types.ts";
+import type {
+  Classification,
+  CorpusItem,
+  DecisionRecord,
+  OutcomeRecord,
+  SystemOneState,
+  ThinkingLevel,
+} from "./types.ts";
 
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
@@ -95,7 +116,8 @@ function moveStats(s: LearningState, from: string, to: string): void {
 
 const SKIP_TTL_MS = 10 * 60_000;
 const SKIP_MATCH_CHARS = 4000;
-const FATAL_CONFIG_WARNING = /need at least 2 valid tiers|expected an object, using defaults|reserved name, skipped|duplicate name/;
+const FATAL_CONFIG_WARNING =
+  /need at least 2 valid tiers|expected an object, using defaults|reserved name, skipped|duplicate name/;
 
 /** Non-empty trimmed lowercase lines: what a submission looks like once it is queued and joined with others. */
 function textLines(text: string): string[] {
@@ -155,13 +177,13 @@ export class Autorouter {
    * process (e.g. after /new): judge-less setups never pay its ~300 MB just for a 401.
    */
   warmEvaluator(): void {
-    if (this.active && this.client.ompAnswered && this.gateway instanceof StdioGateway)
-      this.gateway.warm();
+    if (this.active && this.client.ompAnswered && this.gateway instanceof StdioGateway) this.gateway.warm();
   }
 
   async shutdown(): Promise<void> {
     // session_shutdown has a 2 s budget: wait up to 1.5 s for scoring already under way.
-    if (this.scoring.size) await Promise.race([Promise.allSettled([...this.scoring]), new Promise((r) => setTimeout(r, 1500))]);
+    if (this.scoring.size)
+      await Promise.race([Promise.allSettled([...this.scoring]), new Promise((r) => setTimeout(r, 1500))]);
     this.gateway.close();
   }
 
@@ -277,7 +299,12 @@ export class Autorouter {
     this.sessionDry = undefined;
   }
 
-  async route(text: string, ctx: ExtensionContext, trigger: string, images = false): Promise<DecisionRecord | undefined> {
+  async route(
+    text: string,
+    ctx: ExtensionContext,
+    trigger: string,
+    images = false,
+  ): Promise<DecisionRecord | undefined> {
     if (!this.active) return undefined;
     if (ctx.agent && ctx.agent.kind !== "main") return undefined;
     this.syncSession(ctx);
@@ -321,9 +348,14 @@ export class Autorouter {
       selected = sel.tier;
       reason = sel.reason;
     } catch (err) {
-      const msg = err instanceof ClassifierError ? `${err.code}: ${err.message}` : String((err as Error)?.message ?? err);
+      const msg =
+        err instanceof ClassifierError ? `${err.code}: ${err.message}` : String((err as Error)?.message ?? err);
       this.lastClassifierError = msg;
-      this.warnOnce(ctx, `classifier:${err instanceof ClassifierError ? err.code : "other"}`, `classifier unavailable (${msg})`);
+      this.warnOnce(
+        ctx,
+        `classifier:${err instanceof ClassifierError ? err.code : "other"}`,
+        `classifier unavailable (${msg})`,
+      );
       reason = `unavailable:${err instanceof ClassifierError ? err.code : "error"}`;
       if (this.cfg.routing.onUnavailable === "default") selected = this.cfg.routing.defaultTier;
     }
@@ -347,11 +379,17 @@ export class Autorouter {
       if (target) thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
       if (!target) {
         const tried = res.tried.join(", ");
-        this.warnOnce(ctx, `unresolved:${tier.name}:${tried}`, `tier "${tier.name}" [${tried}] has no available model that fits this turn; keeping current model`);
+        this.warnOnce(
+          ctx,
+          `unresolved:${tier.name}:${tried}`,
+          `tier "${tier.name}" [${tried}] has no available model that fits this turn; keeping current model`,
+        );
         reason = `unresolved:${tried}`;
       } else if (dry) {
         // Everything but the switch: what would change, recorded and shown, never applied.
-        wouldSwitch = modelKey(ctx.models.current()) !== modelKey(target) || (thinking !== undefined && thinking !== "default" && this.pi.getThinkingLevel() !== thinking);
+        wouldSwitch =
+          modelKey(ctx.models.current()) !== modelKey(target) ||
+          (thinking !== undefined && thinking !== "default" && this.pi.getThinkingLevel() !== thinking);
       } else {
         try {
           const switched = await this.apply(target, tier, ctx);
@@ -363,7 +401,11 @@ export class Autorouter {
         } catch (err) {
           reason = `setModel_failed:${(err as Error)?.message ?? err}`;
           this.noteFailure(ctx, modelKey(target), `switch failed: ${(err as Error)?.message ?? err}`);
-          this.warnOnce(ctx, `setModel:${modelKey(target)}`, `could not switch to ${modelKey(target)}: ${(err as Error)?.message}`);
+          this.warnOnce(
+            ctx,
+            `setModel:${modelKey(target)}`,
+            `could not switch to ${modelKey(target)}: ${(err as Error)?.message}`,
+          );
         }
       }
     }
@@ -403,11 +445,25 @@ export class Autorouter {
     const current = modelKey(ctx.models.current());
     this.pending =
       !dry && selected && tier && target && current === modelKey(target)
-        ? { decisionId: decision.id, tier: selected, modelKey: current, penalized: false, settled: false, fallbackApplied: false, failed: false, prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined }
+        ? {
+            decisionId: decision.id,
+            tier: selected,
+            modelKey: current,
+            penalized: false,
+            settled: false,
+            fallbackApplied: false,
+            failed: false,
+            prompt: this.cfg.learning.judgeScoring ? excerpt(redact(text), 2000) : undefined,
+          }
         : undefined;
     this.updateStatus(ctx, decision, classification?.cached === true);
-    if (this.cfg.routing.notify && ctx.hasUI && action === "switch") ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
-    else if (this.cfg.routing.notify && ctx.hasUI && wouldSwitch) ctx.ui.notify(`autorouter (dry run): would switch → ${decision.targetModelId} ${decision.thinking ?? ""}`.trim(), "info");
+    if (this.cfg.routing.notify && ctx.hasUI && action === "switch")
+      ctx.ui.notify(`autorouter: ${describe(decision)}`, "info");
+    else if (this.cfg.routing.notify && ctx.hasUI && wouldSwitch)
+      ctx.ui.notify(
+        `autorouter (dry run): would switch → ${decision.targetModelId} ${decision.thinking ?? ""}`.trim(),
+        "info",
+      );
     return decision;
   }
 
@@ -458,7 +514,10 @@ export class Autorouter {
     return {
       kind: "decision",
       tier,
-      rank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === tier)),
+      rank: Math.max(
+        0,
+        this.cfg.tiers.findIndex((t) => t.name === tier),
+      ),
       tierCount: this.cfg.tiers.length,
       confidence: d.confidence,
       uncertain: d.reason.startsWith("uncertain"),
@@ -478,9 +537,17 @@ export class Autorouter {
     let message: Row | undefined;
     if (rest[0] === "reset") {
       const n = this.breaker.reset(rest[1]);
-      message = n ? outcome("ok", rest[1] ? `circuit for ${rest[1]} closed` : `${n} circuit${n === 1 ? "" : "s"} closed`) : outcome("warn", rest[1] ? `no failures on record for ${rest[1]}` : "nothing to reset");
+      message = n
+        ? outcome("ok", rest[1] ? `circuit for ${rest[1]} closed` : `${n} circuit${n === 1 ? "" : "s"} closed`)
+        : outcome("warn", rest[1] ? `no failures on record for ${rest[1]}` : "nothing to reset");
     } else if (rest[0] !== undefined) return [outcome("warn", "usage: /router breaker [reset [provider/model]]")];
-    return breakerRows({ enabled: c.enabled, failureThreshold: c.failureThreshold, cooldownMs: c.cooldownMs, entries: this.breaker.snapshot(), message });
+    return breakerRows({
+      enabled: c.enabled,
+      failureThreshold: c.failureThreshold,
+      cooldownMs: c.cooldownMs,
+      entries: this.breaker.snapshot(),
+      message,
+    });
   }
 
   /** `/router explain [id]`: one logged decision in full. The id may be any unique part of it (see /router log). */
@@ -492,14 +559,27 @@ export class Autorouter {
     else {
       const hits = decisions.filter((x) => x.id === query || x.id.includes(query));
       const exact = hits.find((x) => x.id === query);
-      if (!exact && hits.length > 1) return [outcome("warn", `"${query}" matches ${hits.length} decisions; use more of the id (see /router log)`)];
+      if (!exact && hits.length > 1)
+        return [outcome("warn", `"${query}" matches ${hits.length} decisions; use more of the id (see /router log)`)];
       d = exact ?? hits[0];
     }
-    if (!d) return [outcome("warn", query ? `no decision matches "${query}" (see /router log)` : "no routing decision to explain yet")];
+    if (!d)
+      return [
+        outcome(
+          "warn",
+          query ? `no decision matches "${query}" (see /router log)` : "no routing decision to explain yet",
+        ),
+      ];
     const tiers = this.cfg.tiers.map((t, i) => ({ name: t.name, rank: i }));
     let learned: ExplainView["learned"];
     if (d.classified && d.confidence !== null) {
-      const sel = select({ choice: d.classified, confidence: d.confidence, probabilities: d.probabilities }, this.cfg, { bias: d.bias, gates: d.gates }, Math.random, false);
+      const sel = select(
+        { choice: d.classified, confidence: d.confidence, probabilities: d.probabilities },
+        this.cfg,
+        { bias: d.bias, gates: d.gates },
+        Math.random,
+        false,
+      );
       learned = { choice: sel.adjustedChoice, confidence: sel.adjustedConfidence, gate: sel.gate };
     }
     const id = d.id;
@@ -509,15 +589,40 @@ export class Autorouter {
       trigger: d.trigger,
       dry: d.dryRun === true,
       tiers,
-      classification: d.classified && d.confidence !== null ? { judge: d.evaluatorModel, latencyMs: d.latencyMs, choice: d.classified, confidence: d.confidence, probabilities: d.probabilities } : undefined,
+      classification:
+        d.classified && d.confidence !== null
+          ? {
+              judge: d.evaluatorModel,
+              latencyMs: d.latencyMs,
+              choice: d.classified,
+              confidence: d.confidence,
+              probabilities: d.probabilities,
+            }
+          : undefined,
       bias: d.bias,
       gates: d.gates,
       learned,
-      policy: { minConfidence: this.cfg.routing.minConfidence, onUncertain: this.cfg.routing.onUncertain, onUnavailable: this.cfg.routing.onUnavailable, defaultTier: this.cfg.routing.defaultTier },
+      policy: {
+        minConfidence: this.cfg.routing.minConfidence,
+        onUncertain: this.cfg.routing.onUncertain,
+        onUnavailable: this.cfg.routing.onUnavailable,
+        defaultTier: this.cfg.routing.defaultTier,
+      },
       reason: d.reason,
       selectedTier: d.selectedTier,
-      resolution: { tried: d.tried, via: d.targetSpec, target: d.targetModelId, thinking: d.thinking, action: d.action, wouldSwitch: d.wouldSwitch, circuit: d.circuit, contextTokens: d.contextTokens },
-      outcomes: recs.filter((r): r is OutcomeRecord => r.kind === "outcome" && r.id === id).map((o) => ({ source: o.source, reward: o.reward, note: o.note })),
+      resolution: {
+        tried: d.tried,
+        via: d.targetSpec,
+        target: d.targetModelId,
+        thinking: d.thinking,
+        action: d.action,
+        wouldSwitch: d.wouldSwitch,
+        circuit: d.circuit,
+        contextTokens: d.contextTokens,
+      },
+      outcomes: recs
+        .filter((r): r is OutcomeRecord => r.kind === "outcome" && r.id === id)
+        .map((o) => ({ source: o.source, reward: o.reward, note: o.note })),
       excerpt: d.excerpt,
     });
   }
@@ -531,7 +636,14 @@ export class Autorouter {
       listError = (err as Error).message;
     }
     const e = this.cfg.evaluator.omp;
-    return judgesRows({ judges, listError, selectors: e.model, answeredBy: this.lastDecision?.evaluatorModel ?? undefined, lastError: this.lastClassifierError, timeoutMs: e.timeoutMs });
+    return judgesRows({
+      judges,
+      listError,
+      selectors: e.model,
+      answeredBy: this.lastDecision?.evaluatorModel ?? undefined,
+      lastError: this.lastClassifierError,
+      timeoutMs: e.timeoutMs,
+    });
   }
 
   // ── learning signals ─────────────────────────────────────────────────────
@@ -579,14 +691,24 @@ export class Autorouter {
     if (now && now !== p.modelKey) {
       p.penalized = true;
       if (this.cfg.learning.overrideNegativeWeight > 0)
-        this.reward(p.decisionId, p.tier, -this.cfg.learning.overrideNegativeWeight, "override", `${p.modelKey}→${now}`);
+        this.reward(
+          p.decisionId,
+          p.tier,
+          -this.cfg.learning.overrideNegativeWeight,
+          "override",
+          `${p.modelKey}→${now}`,
+        );
     }
   }
 
   /** A model the router chose failed: count it against its circuit. Notifies once when the circuit opens. */
   private noteFailure(ctx: ExtensionContext | undefined, key: string, why: string): void {
     if (!this.breaker.failure(key, why)) return;
-    this.warnOnce(ctx, `circuit:${key}:${Date.now()}`, `circuit open for ${key} (${why}); routing avoids it for ${Math.round(this.cfg.circuitBreaker.cooldownMs / 1000)}s`);
+    this.warnOnce(
+      ctx,
+      `circuit:${key}:${Date.now()}`,
+      `circuit open for ${key} (${why}); routing avoids it for ${Math.round(this.cfg.circuitBreaker.cooldownMs / 1000)}s`,
+    );
   }
 
   /**
@@ -666,14 +788,33 @@ export class Autorouter {
 
   feedback(good: boolean, note?: string): Row[] {
     // Only this session's decisions can be rated: the log also holds other sessions' and other processes'.
-    const d = this.lastDecision ?? this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200).filter((r): r is DecisionRecord => r.kind === "decision" && r.sessionId === this.sessionId).pop();
+    const d =
+      this.lastDecision ??
+      this.store
+        .readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE, 200)
+        .filter((r): r is DecisionRecord => r.kind === "decision" && r.sessionId === this.sessionId)
+        .pop();
     if (!d) return [outcome("warn", "no routing decision to rate yet")];
-    if (d.dryRun) return [outcome("warn", `last decision (${d.id}) was a dry run: nothing was routed, so there is nothing to rate`)];
+    if (d.dryRun)
+      return [
+        outcome("warn", `last decision (${d.id}) was a dry run: nothing was routed, so there is nothing to rate`),
+      ];
     const tier = d.selectedTier ?? d.classified;
     if (!tier) return [outcome("warn", `last decision (${d.id}) had no tier; nothing to learn`)];
     this.reward(d.id, tier, good ? 1 : -1, "explicit", note);
     if (this.pending?.decisionId === d.id) this.pending.penalized = !good || this.pending.penalized;
-    return feedbackRows({ good, tier, rank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === tier)), count: this.cfg.tiers.length, decisionId: d.id, learn: this.learnTiers(), ...this.learnMeta() });
+    return feedbackRows({
+      good,
+      tier,
+      rank: Math.max(
+        0,
+        this.cfg.tiers.findIndex((t) => t.name === tier),
+      ),
+      count: this.cfg.tiers.length,
+      decisionId: d.id,
+      learn: this.learnTiers(),
+      ...this.learnMeta(),
+    });
   }
 
   private learnMeta(): { enabled: boolean; minSamples: number; lr: number } {
@@ -685,7 +826,17 @@ export class Autorouter {
   private learnTiers(): TierView[] {
     return this.cfg.tiers.map((t, i) => {
       const st = this.learning.tiers[t.name];
-      return { name: t.name, rank: i, candidates: t.model, thinking: t.thinking, bias: st?.bias ?? 0, gate: st?.gate ?? 0, n: st?.n ?? 0, positive: st?.positive ?? 0, negative: st?.negative ?? 0 };
+      return {
+        name: t.name,
+        rank: i,
+        candidates: t.model,
+        thinking: t.thinking,
+        bias: st?.bias ?? 0,
+        gate: st?.gate ?? 0,
+        n: st?.n ?? 0,
+        positive: st?.positive ?? 0,
+        negative: st?.negative ?? 0,
+      };
     });
   }
 
@@ -695,29 +846,54 @@ export class Autorouter {
     return this.learnTiers().map((v, i) => {
       const t = this.cfg.tiers[i];
       const m = resolveTier(t, i, this.cfg, ctx.models, pool, undefined, blocked).model;
-      return { ...v, model: m ? modelKey(m) : undefined, thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking, price: m ? price(m) : undefined };
+      return {
+        ...v,
+        model: m ? modelKey(m) : undefined,
+        thinking: m && this.cfg.models.clampThinking ? effectiveThinking(t.thinking, m) : t.thinking,
+        price: m ? price(m) : undefined,
+      };
     });
   }
 
   // ── subagents ────────────────────────────────────────────────────────────
 
-  subagentModel(event: { agent?: string; modelRole?: string }, ctx?: ExtensionContext): { model: string; note: string } | undefined {
+  subagentModel(
+    event: { agent?: string; modelRole?: string },
+    ctx?: ExtensionContext,
+  ): { model: string; note: string } | undefined {
     const rs = this.cfg.routing.routeSubagents;
     if (!this.active || !rs.enabled || this.dry) return undefined;
     const name = event.agent;
     const role = event.modelRole;
-    const raw = (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ?? (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
+    const raw =
+      (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ??
+      (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
     if (!raw) return undefined;
     const tier = this.tier(raw);
     if (tier) {
       // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
       if (!ctx) return undefined;
-      const res = resolveTier(tier, this.cfg.tiers.indexOf(tier), this.cfg, ctx.models, undefined, undefined, this.breaker.blocked());
+      const res = resolveTier(
+        tier,
+        this.cfg.tiers.indexOf(tier),
+        this.cfg,
+        ctx.models,
+        undefined,
+        undefined,
+        this.breaker.blocked(),
+      );
       if (!res.model) {
-        this.warnOnce(ctx, `sub:${tier.name}`, `subagent tier "${tier.name}" matched no available model; leaving spawn unchanged`);
+        this.warnOnce(
+          ctx,
+          `sub:${tier.name}`,
+          `subagent tier "${tier.name}" matched no available model; leaving spawn unchanged`,
+        );
         return undefined;
       }
-      return { model: modelKey(res.model), note: `autorouter: tier ${tier.name} (${res.via}) → ${modelKey(res.model)}` };
+      return {
+        model: modelKey(res.model),
+        note: `autorouter: tier ${tier.name} (${res.via}) → ${modelKey(res.model)}`,
+      };
     }
     if (raw.startsWith("@")) {
       const m = ctx?.models.resolve(raw);
@@ -730,15 +906,21 @@ export class Autorouter {
     return { model: raw, note: `autorouter: mapped → ${raw}` };
   }
 
-
   modelsView(ctx: ExtensionContext): Row[] {
     const all = ctx.models.list();
     const pool = buildPool(all, this.cfg.models);
     const tiers = this.tierViews(ctx);
     const assigned = new Map<string, Array<{ name: string; rank: number }>>();
-    for (const t of tiers) if (t.model) assigned.set(t.model, [...(assigned.get(t.model) ?? []), { name: t.name, rank: t.rank }]);
+    for (const t of tiers)
+      if (t.model) assigned.set(t.model, [...(assigned.get(t.model) ?? []), { name: t.name, rank: t.rank }]);
     return modelsRows({
-      pool: pool.map((m) => ({ key: modelKey(m), price: price(m), contextWindow: m.contextWindow, efforts: m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "-"), tiers: assigned.get(modelKey(m)) ?? [] })),
+      pool: pool.map((m) => ({
+        key: modelKey(m),
+        price: price(m),
+        contextWindow: m.contextWindow,
+        efforts: m.thinking?.efforts?.join("/") ?? (m.reasoning ? "reasoning" : "-"),
+        tiers: assigned.get(modelKey(m)) ?? [],
+      })),
       totalAvailable: all.length,
       filters: this.cfg.models,
       tiers,
@@ -749,11 +931,22 @@ export class Autorouter {
   applyChange(change: UiChange): string[] {
     const file = configPath();
     const user = readUserConfig(file);
-    const snapshot: HistoryEntry | undefined = this.history && { label: describeChange(change, this.cfg.tiers.map((t) => t.name)), user: structuredClone(user) };
+    const snapshot: HistoryEntry | undefined = this.history && {
+      label: describeChange(
+        change,
+        this.cfg.tiers.map((t) => t.name),
+      ),
+      user: structuredClone(user),
+    };
     let scope: string;
     const baseline = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).warnings;
     // `tiers.0.thinking` with no tiers in the file edits the effective tiers, not a list made of that one field.
-    if ((change.kind === "set" || change.kind === "unset") && /^tiers(\.|$)/.test(change.path) && user.tiers === undefined) user.tiers = structuredClone(this.cfg.tiers);
+    if (
+      (change.kind === "set" || change.kind === "unset") &&
+      /^tiers(\.|$)/.test(change.path) &&
+      user.tiers === undefined
+    )
+      user.tiers = structuredClone(this.cfg.tiers);
     if (change.kind === "set") {
       setPath(user, change.path, change.value);
       scope = change.path;
@@ -825,14 +1018,24 @@ export class Autorouter {
    * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns a
    * refusal message, "" for a no-op, or undefined when `tiers`/`user` were edited.
    */
-  private tierStructure(change: Exclude<UiChange, { kind: "set" | "unset" | "tier" }>, tiers: TierConfig[], user: Record<string, unknown>, undo?: HistoryEntry): string | undefined {
+  private tierStructure(
+    change: Exclude<UiChange, { kind: "set" | "unset" | "tier" }>,
+    tiers: TierConfig[],
+    user: Record<string, unknown>,
+    undo?: HistoryEntry,
+  ): string | undefined {
     const names = tiers.map((t) => t.name);
     const retarget = (from: string, to: string): void => {
       if (this.cfg.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
       const rs = this.cfg.routing.routeSubagents;
       for (const key of ["byRole", "byAgentName"] as const) {
         const map = rs[key];
-        if (Object.values(map).includes(from)) setPath(user, `routing.routeSubagents.${key}`, Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === from ? to : v])));
+        if (Object.values(map).includes(from))
+          setPath(
+            user,
+            `routing.routeSubagents.${key}`,
+            Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === from ? to : v])),
+          );
       }
     };
     switch (change.kind) {
@@ -840,7 +1043,13 @@ export class Autorouter {
         const bad = tierNameError(change.name, names);
         if (bad) return bad;
         const base = DEFAULT_CONFIG.tiers[0];
-        tiers.push({ name: change.name, model: ["auto"], select: { ...structuredClone(base.select), requireReasoning: false }, thinking: "medium", criteria: `Tier ${change.name}.` });
+        tiers.push({
+          name: change.name,
+          model: ["auto"],
+          select: { ...structuredClone(base.select), requireReasoning: false },
+          thinking: "medium",
+          criteria: `Tier ${change.name}.`,
+        });
         return undefined;
       }
       case "renameTier": {
@@ -878,14 +1087,20 @@ export class Autorouter {
   }
 
   /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */
-  async configure(ctx: ExtensionContext, loadView: () => Promise<ViewModule | undefined> = () => import("./configview.tsx")): Promise<number> {
+  async configure(
+    ctx: ExtensionContext,
+    loadView: () => Promise<ViewModule | undefined> = () => import("./configview.tsx"),
+  ): Promise<number> {
     const host: ConfigUiHost = {
       cfg: () => this.cfg,
       catalog: () => ctx.models.list(),
       facade: () => ctx.models,
       currentKey: () => modelKey(ctx.models.current()),
       judges: () => this.client.listJudges(),
-      judgeStatus: () => ({ answeredBy: this.lastDecision?.evaluatorModel ?? undefined, error: this.lastClassifierError }),
+      judgeStatus: () => ({
+        answeredBy: this.lastDecision?.evaluatorModel ?? undefined,
+        error: this.lastClassifierError,
+      }),
       apply: (c) => this.applyChange(c)[0],
       undo: () => this.undoChange(),
       undoDepth: () => this.undoDepth(),
@@ -899,10 +1114,16 @@ export class Autorouter {
       await ctx.ui.custom<undefined>(
         (tui, theme, _kb, done) => {
           const make = (requestRender: () => void): GuardedView => {
-            const view: ConfigUi = new ConfigUi(host, theme, () => tui.size(), requestRender, () => {
-              changes = view.changes;
-              done(undefined);
-            });
+            const view: ConfigUi = new ConfigUi(
+              host,
+              theme,
+              () => tui.size(),
+              requestRender,
+              () => {
+                changes = view.changes;
+                done(undefined);
+              },
+            );
             return guardView(view, (err) => {
               failure = err;
               changes = view.changes;
@@ -921,7 +1142,10 @@ export class Autorouter {
         },
         { overlay: true, mouse: "click" },
       );
-      if (failure !== undefined) throw new Error(`the editor closed after an error: ${(failure as Error)?.message ?? failure}${changes ? ` (${changes} earlier change${changes === 1 ? " is" : "s are"} saved)` : ""}`);
+      if (failure !== undefined)
+        throw new Error(
+          `the editor closed after an error: ${(failure as Error)?.message ?? failure}${changes ? ` (${changes} earlier change${changes === 1 ? " is" : "s are"} saved)` : ""}`,
+        );
     } finally {
       // Whatever happened to the overlay, the undo history must not outlive it.
       this.endHistory();
@@ -956,7 +1180,8 @@ export class Autorouter {
       case "on":
       case "off": {
         this.sessionEnabled = sub === "on";
-        if (sub === "on" && !this.cfg.enabled) return "routing is disabled in config (enabled: false); use `/router config set enabled true`";
+        if (sub === "on" && !this.cfg.enabled)
+          return "routing is disabled in config (enabled: false); use `/router config set enabled true`";
         this.updateStatus(ctx);
         return `routing ${sub} for this session`;
       }
@@ -974,7 +1199,8 @@ export class Autorouter {
       case "good":
       case "bad": {
         const verdict = sub === "feedback" ? rest.shift() : sub;
-        if (verdict !== "good" && verdict !== "bad") return [outcome("warn", "usage: /router feedback good|bad [note]")];
+        if (verdict !== "good" && verdict !== "bad")
+          return [outcome("warn", "usage: /router feedback good|bad [note]")];
         return this.feedback(verdict === "good", rest.join(" ") || undefined);
       }
       case "learn":
@@ -994,7 +1220,12 @@ export class Autorouter {
     const e = this.cfg.evaluator.omp;
     return {
       state: this.active ? "on" : this.cfg.enabled ? "off-session" : "off-config",
-      evaluator: { selectors: e.model, timeoutMs: e.timeoutMs, answeredBy: d?.evaluatorModel ?? undefined, error: this.lastClassifierError },
+      evaluator: {
+        selectors: e.model,
+        timeoutMs: e.timeoutMs,
+        answeredBy: d?.evaluatorModel ?? undefined,
+        error: this.lastClassifierError,
+      },
       current: { model: modelKey(ctx.models.current()), thinking: String(this.pi.getThinkingLevel() ?? "–") },
       tiers: this.tierViews(ctx),
       routing: {
@@ -1005,7 +1236,11 @@ export class Autorouter {
         dryRun: this.dry,
       },
       breaker: this.breaker.snapshot(),
-      learning: { enabled: this.cfg.learning.enabled, minSamples: this.cfg.learning.minSamples, judgeScoring: this.cfg.learning.judgeScoring },
+      learning: {
+        enabled: this.cfg.learning.enabled,
+        minSamples: this.cfg.learning.minSamples,
+        judgeScoring: this.cfg.learning.judgeScoring,
+      },
       last: d && {
         tier: d.selectedTier,
         classified: d.classified,
@@ -1062,11 +1297,20 @@ export class Autorouter {
           gate: sel.gate,
           reason: sel.reason,
           target: res?.model ? modelKey(res.model) : undefined,
-          thinking: tier && res?.model ? (this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, res.model) : tier.thinking) : undefined,
+          thinking:
+            tier && res?.model
+              ? this.cfg.models.clampThinking
+                ? effectiveThinking(tier.thinking, res.model)
+                : tier.thinking
+              : undefined,
         },
       });
     } catch (err) {
-      return testRows({ prompt, tiers, error: `${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}` });
+      return testRows({
+        prompt,
+        tiers,
+        error: `${err instanceof ClassifierError ? `${err.code}: ` : ""}${(err as Error)?.message ?? err}`,
+      });
     }
   }
 
@@ -1079,7 +1323,10 @@ export class Autorouter {
       ts: d.ts,
       id: d.id,
       tier: d.selectedTier,
-      tierRank: Math.max(0, this.cfg.tiers.findIndex((t) => t.name === d.selectedTier)),
+      tierRank: Math.max(
+        0,
+        this.cfg.tiers.findIndex((t) => t.name === d.selectedTier),
+      ),
       classified: d.classified,
       confidence: d.confidence,
       action: d.action,
@@ -1102,7 +1349,9 @@ export class Autorouter {
       return show(outcome("ok", "learning state reset"));
     }
     if (op === "rebuild") {
-      const outcomes = this.store.readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE).filter((r): r is OutcomeRecord => r.kind === "outcome");
+      const outcomes = this.store
+        .readJsonl<DecisionRecord | OutcomeRecord>(DECISIONS_FILE)
+        .filter((r): r is OutcomeRecord => r.kind === "outcome");
       this.mutateLearning(() => replayOutcomes(outcomes, this.cfg));
       return show(outcome("ok", `rebuilt from ${outcomes.length} outcomes`));
     }
@@ -1135,9 +1384,15 @@ export class Autorouter {
       const items = this.store.readJsonl<CorpusItem>(CORPUS_FILE);
       corpusItems = items.length;
       corpusReport = await corpusBacktest(items, this.cfg, classify);
-      sections.push(renderLive(`Corpus (${this.store.file(CORPUS_FILE)})`, corpusReport, tiers, corpusReport.labeled), "");
+      sections.push(
+        renderLive(`Corpus (${this.store.file(CORPUS_FILE)})`, corpusReport, tiers, corpusReport.labeled),
+        "",
+      );
     }
-    const reportFile = this.store.writeText(`backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`, sections.join("\n"));
+    const reportFile = this.store.writeText(
+      `backtest-${new Date().toISOString().replace(/[:.]/g, "-")}.md`,
+      sections.join("\n"),
+    );
     return backtestRows({
       offline,
       live: liveReport,
@@ -1163,7 +1418,10 @@ export function endedInError(messages: readonly unknown[] | undefined): boolean 
 
 /** `from` as omp names a model ("provider/id" or a bare id, optionally `:thinking`) is the router's "provider/id" key. */
 function sameModelRef(from: string, key: string): boolean {
-  const f = from.trim().toLowerCase().replace(/:(?:minimal|low|medium|high|xhigh|max|off|auto)$/, "");
+  const f = from
+    .trim()
+    .toLowerCase()
+    .replace(/:(?:minimal|low|medium|high|xhigh|max|off|auto)$/, "");
   const k = key.toLowerCase();
   return f === k || f === k.slice(k.indexOf("/") + 1);
 }
@@ -1194,7 +1452,9 @@ function describeChange(c: UiChange, tierNames: readonly string[]): string {
     case "unset":
       return `reset ${c.path}`;
     case "tier":
-      return `${tierNames[c.index] ?? "tier"}: ${Object.entries(c.patch).flatMap(([k, v]) => (k === "select" && v && typeof v === "object" ? Object.keys(v) : [k])).join(", ")}`;
+      return `${tierNames[c.index] ?? "tier"}: ${Object.entries(c.patch)
+        .flatMap(([k, v]) => (k === "select" && v && typeof v === "object" ? Object.keys(v) : [k]))
+        .join(", ")}`;
     case "addTier":
       return `new tier ${c.name}`;
     case "renameTier":
@@ -1241,19 +1501,19 @@ async function weaveStatusSegment(pi: ExtensionAPI): Promise<void> {
     // Without the preset table, `custom` and the settings' own segment lists still weave correctly.
   }
   const scope = pi.pi?.settings;
-  const [preset, left, right, options, hookFooter] = ["preset", "leftSegments", "rightSegments", "segmentOptions", "showHookStatus"].map((k) =>
-    lookup(`statusLine.${k}`),
-  );
+  const [preset, left, right, options, hookFooter] = [
+    "preset",
+    "leftSegments",
+    "rightSegments",
+    "segmentOptions",
+    "showHookStatus",
+  ].map((k) => lookup(`statusLine.${k}`));
   if (!scope || !preset || !left || !right || !options || !hookFooter) return;
-  const weave = wovenLayout(
-    String(preset.get(scope)),
-    presets,
-    {
-      leftSegments: (left.get(scope) as string[] | undefined) ?? [],
-      rightSegments: (right.get(scope) as string[] | undefined) ?? [],
-      segmentOptions: (options.get(scope) as Record<string, Record<string, unknown>> | undefined) ?? {},
-    },
-  );
+  const weave = wovenLayout(String(preset.get(scope)), presets, {
+    leftSegments: (left.get(scope) as string[] | undefined) ?? [],
+    rightSegments: (right.get(scope) as string[] | undefined) ?? [],
+    segmentOptions: (options.get(scope) as Record<string, Record<string, unknown>> | undefined) ?? {},
+  });
   // Unknown layout: keep the bar as is, and keep the footer row so the chip stays visible.
   if (weave.kind === "unknown") return;
   if (weave.kind === "woven") {
@@ -1286,12 +1546,15 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
 
   pi.setLabel?.("Autorouter");
 
-  pi.registerMessageRenderer?.(REPORT_TYPE, (message: { details?: { rows?: Row[] } }, _opts: unknown, theme: ChipTheme) => {
-    const rows = storedRows(message.details?.rows);
-    if (!rows) return undefined;
-    // One leading space; the rows themselves never exceed the remaining width.
-    return { render: (width: number) => renderRows(rows, theme, Math.max(1, width - 1)).map((r) => ` ${r}`) };
-  });
+  pi.registerMessageRenderer?.(
+    REPORT_TYPE,
+    (message: { details?: { rows?: Row[] } }, _opts: unknown, theme: ChipTheme) => {
+      const rows = storedRows(message.details?.rows);
+      if (!rows) return undefined;
+      // One leading space; the rows themselves never exceed the remaining width.
+      return { render: (width: number) => renderRows(rows, theme, Math.max(1, width - 1)).map((r) => ` ${r}`) };
+    },
+  );
 
   pi.on("session_start", (_event, ctx) => {
     try {
@@ -1300,7 +1563,8 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
       r.syncSession(ctx);
       r.updateStatus(ctx);
       r.warmEvaluator();
-      if (r.warnings.length && ctx.hasUI) ctx.ui.notify(`autorouter config warnings:\n- ${r.warnings.join("\n- ")}`, "warning");
+      if (r.warnings.length && ctx.hasUI)
+        ctx.ui.notify(`autorouter config warnings:\n- ${r.warnings.join("\n- ")}`, "warning");
     } catch (err) {
       pi.logger?.error?.(`autorouter session_start: ${(err as Error)?.message}`);
     }
@@ -1385,7 +1649,13 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
           return;
         }
         // Plain text is the fallback for hosts without the renderer; the TUI draws the rows with colors.
-        pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${plainRows(result)}\n\`\`\``, details: { rows: result }, display: true, excludeFromContext: true });
+        pi.sendMessage({
+          customType: REPORT_TYPE,
+          content: `\`\`\`\n${plainRows(result)}\n\`\`\``,
+          details: { rows: result },
+          display: true,
+          excludeFromContext: true,
+        });
       } catch (err) {
         pi.logger?.error?.(`autorouter /router: ${(err as Error)?.message}`);
       }

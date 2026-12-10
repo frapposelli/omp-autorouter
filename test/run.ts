@@ -10,12 +10,33 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../backtest.ts";
 import type { AutorouterConfig } from "../config.ts";
-import { DEFAULT_CONFIG, MAX_CRITERIA_CHARS, deepMerge, isReservedName, loadConfig, parseCliValue, readUserConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, unsetPath, validateConfig, writeUserConfig } from "../config.ts";
+import {
+  DEFAULT_CONFIG,
+  MAX_CRITERIA_CHARS,
+  deepMerge,
+  isReservedName,
+  loadConfig,
+  parseCliValue,
+  readUserConfig,
+  setPath,
+  suggestKey,
+  tierNameError,
+  unknownKeyWarnings,
+  unsetPath,
+  validateConfig,
+  writeUserConfig,
+} from "../config.ts";
 import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
 import type { GatewayResponse, GatewayTransport } from "../gateway.ts";
-import { GatewayUnavailableError, MAX_LINE_BYTES, StdioGateway, defaultGatewayCommand, encodeLine } from "../gateway.ts";
+import {
+  GatewayUnavailableError,
+  MAX_LINE_BYTES,
+  StdioGateway,
+  defaultGatewayCommand,
+  encodeLine,
+} from "../gateway.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../learning.ts";
 import { Store } from "../store.ts";
 import type { CatalogModel } from "../models.ts";
@@ -43,7 +64,8 @@ delete process.env.OMP_AUTOROUTER_DISABLED;
 /** Display width as the terminal sees it (Bun's own measure, independent of the code under test), markup stripped. */
 const cellW = (s: string) => Bun.stringWidth(s.replace(/<\/?[a-zA-Z]*>/g, ""));
 
-const cfgWith = (over: unknown): AutorouterConfig => validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), over)).config;
+const cfgWith = (over: unknown): AutorouterConfig =>
+  validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), over)).config;
 const TIERS = ["simple", "standard", "complex"];
 
 const tests: Array<[string, () => void | Promise<void>]> = [];
@@ -61,7 +83,10 @@ test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
       routing: { minConfidence: 3, defaultTier: "nope", onUncertain: "panic", skipPatterns: ["(", "^ok$"] },
     }),
   );
-  assert.deepEqual(config.tiers.map((t) => t.name), TIERS);
+  assert.deepEqual(
+    config.tiers.map((t) => t.name),
+    TIERS,
+  );
   assert.equal(config.routing.minConfidence, 1);
   assert.equal(config.routing.defaultTier, "standard");
   assert.equal(config.routing.onUncertain, "default");
@@ -69,8 +94,20 @@ test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
   assert.ok(warnings.length >= 4);
 });
 test("custom tiers replace defaults; thinking validated", () => {
-  const c = cfgWith({ tiers: [{ name: "fast", model: "a/b", thinking: "bogus" }, { name: "deep", model: "c/d", thinking: "xhigh" }], routing: { defaultTier: "deep" } });
-  assert.deepEqual(c.tiers.map((t) => [t.name, t.thinking]), [["fast", "default"], ["deep", "xhigh"]]);
+  const c = cfgWith({
+    tiers: [
+      { name: "fast", model: "a/b", thinking: "bogus" },
+      { name: "deep", model: "c/d", thinking: "xhigh" },
+    ],
+    routing: { defaultTier: "deep" },
+  });
+  assert.deepEqual(
+    c.tiers.map((t) => [t.name, t.thinking]),
+    [
+      ["fast", "default"],
+      ["deep", "xhigh"],
+    ],
+  );
 });
 test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () => {
   const f = path.join(tmp, "broken.json");
@@ -115,7 +152,10 @@ test("redact: secrets in the shapes they usually take never survive", () => {
     ["xap" + "p-1-A0123456789-abcdef", "A0123456789"],
     ["xo" + "xe-1-abcdefghijklmnop", "abcdefghijklmnop"],
     ["hf_abcdefghijklmnopqrstuvwx", "abcdefghijklmnopqrstuvwx"],
-    ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U here", "eyJzdWIiOiIxMjM0NTY3ODkwIn0"],
+    [
+      "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U here",
+      "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+    ],
     ["Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA"],
     ["Authorization: Bearer abc.def.ghi", "abc.def.ghi"],
     ['"authorization": "token ghx-plain-value-1"', "ghx-plain-value-1"],
@@ -130,7 +170,9 @@ test("redact: secrets in the shapes they usually take never survive", () => {
     assert.ok(out.startsWith("before ") && out.includes("[redacted"), `not marked: ${out}`);
   }
   // text around and between two key blocks survives; both bodies go
-  const two = redact("a\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\nmiddle\n-----BEGIN EC PRIVATE KEY-----\nBBBB\n-----END EC PRIVATE KEY-----\nz");
+  const two = redact(
+    "a\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\nmiddle\n-----BEGIN EC PRIVATE KEY-----\nBBBB\n-----END EC PRIVATE KEY-----\nz",
+  );
   assert.equal(two, "a\n[redacted:key]\nmiddle\n[redacted:key]\nz");
   // the name stays readable, only the value goes
   assert.equal(redact("DB_PASSWORD=hunter2hunter2"), "DB_PASSWORD=[redacted]");
@@ -165,16 +207,25 @@ test("redact: hostile input stays linear", () => {
   const noKey = text.replaceAll("PRIVATE KEY", "PUBLIC KEY");
   const started2 = performance.now();
   redact(noKey);
-  assert.ok(ms < 1500 && performance.now() - started2 < 1500, `redact took ${Math.round(ms)}ms / ${Math.round(performance.now() - started2)}ms`);
+  assert.ok(
+    ms < 1500 && performance.now() - started2 < 1500,
+    `redact took ${Math.round(ms)}ms / ${Math.round(performance.now() - started2)}ms`,
+  );
 });
 test("fitText respects JSON cost budget", () => {
-  const t = `${"\"quoted\\\n".repeat(500)}`;
+  const t = `${'"quoted\\\n'.repeat(500)}`;
   for (const b of [10, 80, 300, 2000]) assert.ok(textCost(fitText(t, b)) <= b, `budget ${b}`);
 });
 test("buildState fits budget, drops duplicate current prompt, counts tools", () => {
   const branch = [
     { type: "message", message: { role: "user", content: "first task: build the cache layer" } },
-    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "ok".repeat(4000) }, { type: "toolCall" }, { type: "toolCall" }] } },
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "ok".repeat(4000) }, { type: "toolCall" }, { type: "toolCall" }],
+      },
+    },
     { type: "message", message: { role: "toolResult", content: "x" } },
     { type: "custom", message: { role: "user", content: "ignored" } },
     { type: "message", message: { role: "user", content: "fix the race now" } },
@@ -197,12 +248,39 @@ test("questions are generated from tiers with an injection notice", () => {
 });
 test("judge answers need a known choice and a confidence in [0,1]; distributions only when complete", () => {
   const ans = (tier: unknown) => ({ answers: { tier } });
-  assert.deepEqual(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7 }), TIERS), { choice: "complex", confidence: 0.7, probabilities: null });
-  const full = validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }), TIERS);
+  assert.deepEqual(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7 }), TIERS), {
+    choice: "complex",
+    confidence: 0.7,
+    probabilities: null,
+  });
+  const full = validateJudgeAnswer(
+    ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }),
+    TIERS,
+  );
   assert.deepEqual(full.probabilities, { simple: 0.1, standard: 0.2, complex: 0.7 });
-  assert.equal(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, standard: 0.2, complex: 0.7 } }), TIERS).probabilities, null, "does not sum to 1");
-  assert.equal(validateJudgeAnswer(ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, complex: 0.7 } }), TIERS).probabilities, null, "incomplete");
-  for (const bad of [ans({ choice: "nope", confidence: 0.5 }), ans({ choice: "simple", confidence: 2 }), ans({ choice: "simple" }), {}, null])
+  assert.equal(
+    validateJudgeAnswer(
+      ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, standard: 0.2, complex: 0.7 } }),
+      TIERS,
+    ).probabilities,
+    null,
+    "does not sum to 1",
+  );
+  assert.equal(
+    validateJudgeAnswer(
+      ans({ choice: "complex", confidence: 0.7, probabilities: { simple: 0.3, complex: 0.7 } }),
+      TIERS,
+    ).probabilities,
+    null,
+    "incomplete",
+  );
+  for (const bad of [
+    ans({ choice: "nope", confidence: 0.5 }),
+    ans({ choice: "simple", confidence: 2 }),
+    ans({ choice: "simple" }),
+    {},
+    null,
+  ])
     assert.throws(() => validateJudgeAnswer(bad, TIERS), /invalid classifier response/);
 });
 
@@ -218,9 +296,19 @@ test("zero bias reproduces the classifier choice", () => {
 test("gate below confidence → keep / default / escalate", () => {
   const c = { choice: "simple", confidence: 0.4, probabilities: { simple: 0.4, standard: 0.35, complex: 0.25 } };
   assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "keep" } }), noLearning).tier, null);
-  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5 } }), noLearning).tier, "standard", "default policy: middle tier, not whatever was set last");
-  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "default" } }), noLearning).tier, "standard");
-  assert.equal(select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "escalate" } }), noLearning).tier, "standard");
+  assert.equal(
+    select(c, cfgWith({ routing: { minConfidence: 0.5 } }), noLearning).tier,
+    "standard",
+    "default policy: middle tier, not whatever was set last",
+  );
+  assert.equal(
+    select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "default" } }), noLearning).tier,
+    "standard",
+  );
+  assert.equal(
+    select(c, cfgWith({ routing: { minConfidence: 0.5, onUncertain: "escalate" } }), noLearning).tier,
+    "standard",
+  );
 });
 test("learning: no update before minSamples, then bias shifts and re-centers", () => {
   const cfg = cfgWith({ learning: { minSamples: 3, lr: 0.5 } });
@@ -242,12 +330,31 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
 test("replaying the outcome log reproduces what online learning computed, for every kind of signal", () => {
   const cfg = cfgWith({ learning: { minSamples: 2, lr: 0.2, gateLr: 0.1 } });
   const signals: Array<[string, string, number]> = [
-    ["complex", "explicit", -1], ["complex", "override", -0.5], ["standard", "turn_ok", 0.1], ["complex", "auto_retry", -0.2], ["standard", "explicit", 1],
-    ["complex", "explicit", -1], ["standard", "judge_insufficient", -0.5], ["simple", "judge_overkill", -0.5], ["standard", "judge_ok", 0.1], ["complex", "turn_ok", 0.1],
-    ["standard", "explicit", -1], ["nonexistent", "explicit", -1], ["complex", "explicit", Number.NaN], ["standard", "override", -0.5],
+    ["complex", "explicit", -1],
+    ["complex", "override", -0.5],
+    ["standard", "turn_ok", 0.1],
+    ["complex", "auto_retry", -0.2],
+    ["standard", "explicit", 1],
+    ["complex", "explicit", -1],
+    ["standard", "judge_insufficient", -0.5],
+    ["simple", "judge_overkill", -0.5],
+    ["standard", "judge_ok", 0.1],
+    ["complex", "turn_ok", 0.1],
+    ["standard", "explicit", -1],
+    ["nonexistent", "explicit", -1],
+    ["complex", "explicit", Number.NaN],
+    ["standard", "override", -0.5],
   ];
   const online = emptyLearning();
-  const log = signals.map(([tier, source, reward], i) => ({ v: 1 as const, kind: "outcome" as const, id: `d${i}`, ts: 1000 + i, tier, reward, source }));
+  const log = signals.map(([tier, source, reward], i) => ({
+    v: 1 as const,
+    kind: "outcome" as const,
+    id: `d${i}`,
+    ts: 1000 + i,
+    tier,
+    reward,
+    source,
+  }));
   for (const o of log) applyReward(online, cfg, o.tier, o.reward, o.source, o.ts);
   const replayed = replayOutcomes(JSON.parse(JSON.stringify(log)), cfg); // as read back from JSONL (NaN is null there)
   assert.deepEqual(replayed, online, "same state, bit for bit");
@@ -267,12 +374,36 @@ test("exploration picks a neighbor tier only when enabled", () => {
 test("offline backtest reports changes caused by learned bias", () => {
   const cfg = cfgWith({});
   const d = (id: string, choice: string, probs: Record<string, number>) => ({
-    v: 1 as const, kind: "decision" as const, id, ts: 1, sessionId: "s", trigger: "t", promptHash: "h", evaluator: "omp" as const, evaluatorModel: null,
-    classified: choice, confidence: probs[choice], probabilities: probs, bias: {}, gates: {}, selectedTier: choice, action: "switch" as const,
-    reason: "classified", targetSpec: null, targetModelId: null, latencyMs: 1, contextTokens: 0, rubric: 1,
+    v: 1 as const,
+    kind: "decision" as const,
+    id,
+    ts: 1,
+    sessionId: "s",
+    trigger: "t",
+    promptHash: "h",
+    evaluator: "omp" as const,
+    evaluatorModel: null,
+    classified: choice,
+    confidence: probs[choice],
+    probabilities: probs,
+    bias: {},
+    gates: {},
+    selectedTier: choice,
+    action: "switch" as const,
+    reason: "classified",
+    targetSpec: null,
+    targetModelId: null,
+    latencyMs: 1,
+    contextTokens: 0,
+    rubric: 1,
   });
-  const ds = [d("a", "simple", { simple: 0.5, standard: 0.45, complex: 0.05 }), d("b", "complex", { simple: 0.05, standard: 0.05, complex: 0.9 })];
-  const outs = [{ v: 1 as const, kind: "outcome" as const, id: "a", ts: 2, tier: "simple", reward: -1, source: "explicit" }];
+  const ds = [
+    d("a", "simple", { simple: 0.5, standard: 0.45, complex: 0.05 }),
+    d("b", "complex", { simple: 0.05, standard: 0.05, complex: 0.9 }),
+  ];
+  const outs = [
+    { v: 1 as const, kind: "outcome" as const, id: "a", ts: 2, tier: "simple", reward: -1, source: "explicit" },
+  ];
   const same = offlineBacktest(ds, outs, cfg, noLearning);
   assert.equal(same.agree, 2);
   const shifted = offlineBacktest(ds, outs, cfg, { bias: { simple: -0.5, standard: 0.25, complex: 0.25 }, gates: {} });
@@ -285,7 +416,13 @@ test("corpus backtest builds a confusion matrix", async () => {
   const r = await corpusBacktest(
     [{ prompt: "typo", expected: "simple" }, { prompt: "race", expected: "complex" }, { prompt: "x" }],
     cfg,
-    async (s) => ({ source: "omp", choice: s.current_task === "race" ? "standard" : "simple", confidence: 0.9, probabilities: null, latencyMs: 5 }),
+    async (s) => ({
+      source: "omp",
+      choice: s.current_task === "race" ? "standard" : "simple",
+      confidence: 0.9,
+      probabilities: null,
+      latencyMs: 5,
+    }),
   );
   assert.equal(r.labeled, 2);
   assert.equal(r.unknownLabels, 0);
@@ -296,12 +433,48 @@ test("corpus backtest builds a confusion matrix", async () => {
 // ── provider-agnostic model pool ────────────────────────────────────────────
 // A mixed catalog: free local model, two cloud families with older/dated duplicates, one non-reasoning model.
 const CATALOG: CatalogModel[] = [
-  { provider: "cloud", id: "top-20250101", cost: { input: 5, output: 25 }, reasoning: true, thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] }, identity: { class: "c", family: "top", revision: "1.0.0" } },
-  { provider: "local", id: "qwen", cost: { input: 0, output: 0 }, reasoning: true, thinking: { efforts: ["low", "medium", "xhigh"], requiresEffort: true }, identity: { class: "qwen", revision: "4.0.0" }, contextWindow: 130000 },
+  {
+    provider: "cloud",
+    id: "top-20250101",
+    cost: { input: 5, output: 25 },
+    reasoning: true,
+    thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] },
+    identity: { class: "c", family: "top", revision: "1.0.0" },
+  },
+  {
+    provider: "local",
+    id: "qwen",
+    cost: { input: 0, output: 0 },
+    reasoning: true,
+    thinking: { efforts: ["low", "medium", "xhigh"], requiresEffort: true },
+    identity: { class: "qwen", revision: "4.0.0" },
+    contextWindow: 130000,
+  },
   { provider: "local", id: "/models/qwen.gguf", cost: { input: 0, output: 0 }, reasoning: true, contextWindow: 130048 },
-  { provider: "cloud", id: "mid-1", cost: { input: 3, output: 15 }, reasoning: true, identity: { class: "c", family: "mid", revision: "1.0.0" } },
-  { provider: "cloud", id: "mid-2", cost: { input: 2, output: 10 }, reasoning: true, thinking: { efforts: ["low", "medium", "high"] }, identity: { class: "c", family: "mid", revision: "2.0.0" }, contextWindow: 1_000_000 },
-  { provider: "cloud", id: "top", cost: { input: 5, output: 25 }, reasoning: true, thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] }, identity: { class: "c", family: "top", revision: "1.0.0" } },
+  {
+    provider: "cloud",
+    id: "mid-1",
+    cost: { input: 3, output: 15 },
+    reasoning: true,
+    identity: { class: "c", family: "mid", revision: "1.0.0" },
+  },
+  {
+    provider: "cloud",
+    id: "mid-2",
+    cost: { input: 2, output: 10 },
+    reasoning: true,
+    thinking: { efforts: ["low", "medium", "high"] },
+    identity: { class: "c", family: "mid", revision: "2.0.0" },
+    contextWindow: 1_000_000,
+  },
+  {
+    provider: "cloud",
+    id: "top",
+    cost: { input: 5, output: 25 },
+    reasoning: true,
+    thinking: { efforts: ["low", "medium", "high", "xhigh", "max"] },
+    identity: { class: "c", family: "top", revision: "1.0.0" },
+  },
   { provider: "other", id: "plain", cost: { input: 40, output: 40 }, reasoning: false },
 ];
 const facade = (list: readonly CatalogModel[] = CATALOG, aliases: Record<string, CatalogModel> = {}) => ({
@@ -313,22 +486,41 @@ const key = (m?: CatalogModel) => (m ? `${m.provider}/${m.id}` : undefined);
 test("pool: latest revision per family, dated snapshots dropped, ranked by price", () => {
   const pool = buildPool(CATALOG, cfgWith({}).models);
   assert.deepEqual(pool.map(key), ["local//models/qwen.gguf", "local/qwen", "cloud/mid-2", "cloud/top", "other/plain"]);
-  assert.deepEqual(buildPool(CATALOG, cfgWith({ models: { exclude: ["other/*"], maxCost: 20 } }).models).map(key), ["local//models/qwen.gguf", "local/qwen", "cloud/mid-2"]);
+  assert.deepEqual(buildPool(CATALOG, cfgWith({ models: { exclude: ["other/*"], maxCost: 20 } }).models).map(key), [
+    "local//models/qwen.gguf",
+    "local/qwen",
+    "cloud/mid-2",
+  ]);
 });
 test("auto spreads default tiers across providers; complex requires reasoning", () => {
   const cfg = cfgWith({});
   const picks = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
   // simple → free local (strongest of the price tie), standard → middle, complex → top reasoning model (not the pricier non-reasoning one).
   assert.deepEqual(picks, ["local/qwen", "cloud/mid-2", "cloud/top"]);
-  const capped = cfgWith({ tiers: [{ name: "a", model: "auto" }, { name: "b", model: "auto", select: { maxCost: 15, prefer: "best" } }] });
-  assert.deepEqual(capped.tiers.map((t, i) => key(resolveTier(t, i, capped, facade()).model)), ["local/qwen", "cloud/mid-2"]);
+  const capped = cfgWith({
+    tiers: [
+      { name: "a", model: "auto" },
+      { name: "b", model: "auto", select: { maxCost: 15, prefer: "best" } },
+    ],
+  });
+  assert.deepEqual(
+    capped.tiers.map((t, i) => key(resolveTier(t, i, capped, facade()).model)),
+    ["local/qwen", "cloud/mid-2"],
+  );
 });
 test("auto: models of the same price still spread the tiers; only a model listed twice collapses", () => {
   const cfg = cfgWith({});
-  const pick = (list: CatalogModel[]) => cfg.tiers.map((t, i) => key(resolveTier({ ...t, select: { ...t.select, requireReasoning: false } }, i, cfg, facade(list)).model));
+  const pick = (list: CatalogModel[]) =>
+    cfg.tiers.map((t, i) =>
+      key(resolveTier({ ...t, select: { ...t.select, requireReasoning: false } }, i, cfg, facade(list)).model),
+    );
   const free = (id: string): CatalogModel => ({ provider: "local", id, cost: { input: 0, output: 0 } });
   // Five free local models, listed out of order: ranked by the parameter count in their names.
-  assert.deepEqual(pick([free("big-35b"), free("tiny-1b"), free("huge-70b"), free("small-3b"), free("mid-9b")]), ["local/tiny-1b", "local/mid-9b", "local/huge-70b"]);
+  assert.deepEqual(pick([free("big-35b"), free("tiny-1b"), free("huge-70b"), free("small-3b"), free("mid-9b")]), [
+    "local/tiny-1b",
+    "local/mid-9b",
+    "local/huge-70b",
+  ]);
   // Three models at one (zero) price with nothing to rank them by: three different models, not one.
   const flat = pick([free("haiku"), free("sonnet"), free("opus")]);
   assert.equal(new Set(flat).size, 3, `collapsed: ${flat.join(", ")}`);
@@ -336,11 +528,26 @@ test("auto: models of the same price still spread the tiers; only a model listed
   const paid = pick(["a", "bb", "ccc", "dddd"].map((id) => ({ provider: "sub", id, cost: { input: 3, output: 3 } })));
   assert.equal(new Set(paid).size, 3, `collapsed: ${paid.join(", ")}`);
   // A model listed twice (file path and alias) is one model: the alias is used, the other tiers are unaffected.
-  const twice = pick([free("/models/Qwen4-35B-A3B/UD-Q4.gguf"), free("qwen4-35b-a3b"), { provider: "cloud", id: "mid", cost: { input: 2, output: 10 } }, { provider: "cloud", id: "top", cost: { input: 5, output: 25 } }]);
+  const twice = pick([
+    free("/models/Qwen4-35B-A3B/UD-Q4.gguf"),
+    free("qwen4-35b-a3b"),
+    { provider: "cloud", id: "mid", cost: { input: 2, output: 10 } },
+    { provider: "cloud", id: "top", cost: { input: 5, output: 25 } },
+  ]);
   assert.deepEqual(twice, ["local/qwen4-35b-a3b", "cloud/mid", "cloud/top"]);
   // Two different free models are not "the same model" just because the price matches.
-  assert.deepEqual(pick([free("alpha-7b"), free("beta-7b"), { provider: "cloud", id: "top", cost: { input: 5, output: 25 } }]).slice(0, 2).sort(), ["local/alpha-7b", "local/beta-7b"]);
-  assert.deepEqual(["qwen4-35b-a3b", "lfm2.5-350m", "gemma-3-1b", "/m/Llama-3.1-70B-Instruct", "claude-opus-5-5", "phi-4"].map(sizeHint), [35, 0.35, 1, 70, undefined, undefined]);
+  assert.deepEqual(
+    pick([free("alpha-7b"), free("beta-7b"), { provider: "cloud", id: "top", cost: { input: 5, output: 25 } }])
+      .slice(0, 2)
+      .sort(),
+    ["local/alpha-7b", "local/beta-7b"],
+  );
+  assert.deepEqual(
+    ["qwen4-35b-a3b", "lfm2.5-350m", "gemma-3-1b", "/m/Llama-3.1-70B-Instruct", "claude-opus-5-5", "phi-4"].map(
+      sizeHint,
+    ),
+    [35, 0.35, 1, 70, undefined, undefined],
+  );
 });
 test("reserved names cannot become tiers, and file-supplied keys never reach Object.prototype", async () => {
   for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
@@ -348,14 +555,29 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     assert.match(tierNameError(name, ["simple"]) ?? "", /reserved name/);
   }
   assert.equal(isReservedName("complex"), false);
-  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: [{ name: "constructor", model: "auto" }, { name: "simple", model: "auto" }, { name: "complex", model: "auto" }] }) as AutorouterConfig);
-  assert.deepEqual(config.tiers.map((t) => t.name), ["simple", "complex"]);
+  const { config, warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), {
+      tiers: [
+        { name: "constructor", model: "auto" },
+        { name: "simple", model: "auto" },
+        { name: "complex", model: "auto" },
+      ],
+    }) as AutorouterConfig,
+  );
+  assert.deepEqual(
+    config.tiers.map((t) => t.name),
+    ["simple", "complex"],
+  );
   assert.ok(warnings.some((w) => /"constructor" is a reserved name/.test(w)));
 
   // Learning: a hostile state file and a tier list that somehow holds a reserved name do no harm.
   const cfg = cfgWith({ learning: { minSamples: 0 } });
   const hostile = { ...cfg, tiers: [...cfg.tiers, { ...cfg.tiers[2], name: "constructor" }] };
-  const s = parseLearning(JSON.parse('{"v":1,"updatedAt":1,"tiers":{"constructor":{"bias":9,"gate":9,"n":9},"__proto__":{"bias":9},"complex":{"bias":0.2,"gate":0.1,"n":3,"rewardSum":0,"positive":0,"negative":0}}}'));
+  const s = parseLearning(
+    JSON.parse(
+      '{"v":1,"updatedAt":1,"tiers":{"constructor":{"bias":9,"gate":9,"n":9},"__proto__":{"bias":9},"complex":{"bias":0.2,"gate":0.1,"n":3,"rewardSum":0,"positive":0,"negative":0}}}',
+    ),
+  );
   assert.deepEqual(Object.keys(s.tiers), ["complex"]);
   applyReward(s, hostile, "constructor", -1, "explicit");
   applyReward(s, hostile, "complex", -1, "explicit");
@@ -365,27 +587,65 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
   assert.equal(Object.hasOwn(Object, "n"), false, "Object itself was not used as a stats record");
 
   // Backtests: labels and logged tier names come from files.
-  const judge = async () => ({ source: "omp" as const, choice: "simple", confidence: 0.9, probabilities: null, latencyMs: 1 });
+  const judge = async () => ({
+    source: "omp" as const,
+    choice: "simple",
+    confidence: 0.9,
+    probabilities: null,
+    latencyMs: 1,
+  });
   const corpus = await corpusBacktest(
-    [{ prompt: "a", expected: "__proto__" }, { prompt: "b", expected: "constructor" }, { prompt: "c", expected: "complex" }, { prompt: "d", expected: "no-such-tier" }, { prompt: "e" }],
+    [
+      { prompt: "a", expected: "__proto__" },
+      { prompt: "b", expected: "constructor" },
+      { prompt: "c", expected: "complex" },
+      { prompt: "d", expected: "no-such-tier" },
+      { prompt: "e" },
+    ],
     cfg,
     judge,
   );
   assert.deepEqual([corpus.labeled, corpus.unknownLabels, corpus.agree, corpus.ok], [1, 3, 0, 5]);
   assert.deepEqual(Object.keys(corpus.confusion), ["complex"]);
   assert.equal(corpus.confusion.complex.simple, 1);
-  const decision = (classified: string) => ({ v: 1, kind: "decision", id: classified, ts: 1, excerpt: "some prompt", classified, selectedTier: classified, confidence: 0.9, probabilities: null, reason: "classified" }) as never;
+  const decision = (classified: string) =>
+    ({
+      v: 1,
+      kind: "decision",
+      id: classified,
+      ts: 1,
+      excerpt: "some prompt",
+      classified,
+      selectedTier: classified,
+      confidence: 0.9,
+      probabilities: null,
+      reason: "classified",
+    }) as never;
   const live = await liveBacktest([decision("__proto__"), decision("constructor"), decision("complex")], cfg, judge);
   assert.deepEqual(Object.keys(live.confusion).sort(), ["__proto__", "complex", "constructor"]);
-  assert.equal(new Map(Object.entries(live.confusion)).get("constructor")?.simple, 1, "an odd logged name is counted like any other");
+  assert.equal(
+    new Map(Object.entries(live.confusion)).get("constructor")?.simple,
+    1,
+    "an odd logged name is counted like any other",
+  );
   assert.equal(Object.hasOwn(Object.prototype, "simple"), false, "Object.prototype is untouched");
   assert.equal(({} as Record<string, unknown>).simple, undefined);
   assert.equal(Object.hasOwn(Object, "simple"), false);
-  const offline = offlineBacktest([{ ...(decision("complex") as object), selectedTier: "constructor" } as never, decision("complex")], [], cfg, tierParams(s, cfg));
+  const offline = offlineBacktest(
+    [{ ...(decision("complex") as object), selectedTier: "constructor" } as never, decision("complex")],
+    [],
+    cfg,
+    tierParams(s, cfg),
+  );
   assert.deepEqual(offline.before, { constructor: 1, complex: 1 });
 });
 test("explicit candidate lists fall back past unresolvable or unauthenticated models", () => {
-  const cfg = cfgWith({ tiers: [{ name: "a", model: ["@missing", "cloud/mid-1", "cloud/top"] }, { name: "b", model: ["@fast"] }] });
+  const cfg = cfgWith({
+    tiers: [
+      { name: "a", model: ["@missing", "cloud/mid-1", "cloud/top"] },
+      { name: "b", model: ["@fast"] },
+    ],
+  });
   // mid-1 resolves but is not in the authenticated list → skipped.
   const authed = CATALOG.filter((m) => m.id !== "mid-1");
   const r = resolveTier(cfg.tiers[0], 0, cfg, facade(authed));
@@ -458,16 +718,30 @@ function mockHost(classifierChoice: () => string | Error) {
     agent: { kind: "main", name: "main" },
     models: { current: () => host.current, resolve: models.resolve, list: models.list },
     sessionManager: { getBranch: () => [], getSessionId: () => "sess-1" },
-    ui: { notify: (m: string) => host.notifications.push(m), setStatus: (_k: string, t: string) => (host.status = t), theme: { fg: (_t: string, s: string) => s } },
+    ui: {
+      notify: (m: string) => host.notifications.push(m),
+      setStatus: (_k: string, t: string) => (host.status = t),
+      theme: { fg: (_t: string, s: string) => s },
+    },
   };
   const gateway = new FakeGateway(() => {
     const c = classifierChoice();
     if (c instanceof Error) return { status: 502, body: {} };
     const probs = Object.fromEntries(TIERS.map((t) => [t, t === c ? 0.9 : 0.05]));
-    return { status: 200, body: { model: "jev", answers: { tier: { type: "choice", choice: c, confidence: 0.9, probabilities: probs } } } };
+    return {
+      status: 200,
+      body: { model: "jev", answers: { tier: { type: "choice", choice: c, confidence: 0.9, probabilities: probs } } },
+    };
   });
   // Test doubles implement only the host members the router touches.
-  return { handlers, commands, host, ctx: ctx as unknown as ExtensionContext, pi: pi as unknown as ExtensionAPI, gateway };
+  return {
+    handlers,
+    commands,
+    host,
+    ctx: ctx as unknown as ExtensionContext,
+    pi: pi as unknown as ExtensionAPI,
+    gateway,
+  };
 }
 
 test("integration: input routes to tier model + thinking; dedupes before_agent_start; logs decision", async () => {
@@ -477,11 +751,19 @@ test("integration: input routes to tier model + thinking; dedupes before_agent_s
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const d = await router.route("why does the scheduler deadlock under load?", m.ctx, "input:interactive");
   assert.equal(d?.action, "switch");
-  assert.equal(d?.contextTokens, 1200 + Math.ceil("why does the scheduler deadlock under load?".length / 4), "live usage + prompt estimate logged");
+  assert.equal(
+    d?.contextTokens,
+    1200 + Math.ceil("why does the scheduler deadlock under load?".length / 4),
+    "live usage + prompt estimate logged",
+  );
   assert.equal(key(m.host.current), "cloud/top");
   assert.equal(m.host.thinking, "high");
   assert.match(m.host.status, /complex/);
-  assert.equal(await router.route("why does the scheduler deadlock under load?", m.ctx, "before_agent_start"), undefined, "deduped");
+  assert.equal(
+    await router.route("why does the scheduler deadlock under load?", m.ctx, "before_agent_start"),
+    undefined,
+    "deduped",
+  );
   assert.equal(await router.route("/model", m.ctx, "input"), undefined, "slash command skipped");
 
   // Clean turn end → small positive reward; manual override before next prompt → penalty.
@@ -491,9 +773,19 @@ test("integration: input routes to tier model + thinking; dedupes before_agent_s
   const d2 = await router.route("rename foo to bar", m.ctx, "input");
   assert.equal(key(m.host.current), "local/qwen");
   assert.equal(m.host.thinking, "low", "off clamped to the local model's lowest effort");
-  const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const log = fs
+    .readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
   const outcomes = log.filter((r) => r.kind === "outcome");
-  assert.deepEqual(outcomes.map((o) => [o.tier, o.reward, o.source]), [["complex", 0.1, "turn_ok"], ["complex", -0.5, "override"]]);
+  assert.deepEqual(
+    outcomes.map((o) => [o.tier, o.reward, o.source]),
+    [
+      ["complex", 0.1, "turn_ok"],
+      ["complex", -0.5, "override"],
+    ],
+  );
   assert.equal(log.filter((r) => r.kind === "decision").length, 2);
   assert.equal(log[0].excerpt, undefined, "no prompt text logged by default");
   assert.equal(m.host.entries.length, 2);
@@ -513,7 +805,15 @@ test("integration: classifier failure keeps the current model; factory wires han
   assert.equal(m.host.notifications.length, 1);
 
   registerAutorouter(m.pi);
-  for (const ev of ["session_start", "input", "before_agent_start", "before_subagent_spawn", "auto_retry_start", "agent_end"]) assert.ok(m.handlers[ev], `handler ${ev}`);
+  for (const ev of [
+    "session_start",
+    "input",
+    "before_agent_start",
+    "before_subagent_spawn",
+    "auto_retry_start",
+    "agent_end",
+  ])
+    assert.ok(m.handlers[ev], `handler ${ev}`);
   assert.ok(m.commands.router);
   await m.commands.router.handler("help", m.ctx);
   assert.match(JSON.stringify(m.host.messages.at(-1)), /backtest/);
@@ -522,7 +822,11 @@ test("integration: classifier failure keeps the current model; factory wires han
   await m.commands.router.handler("config set routing.minConfidence 0.6", m.ctx);
   assert.equal(JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8")).routing.minConfidence, 0.6);
 });
-const otherSession = (m: ReturnType<typeof mockHost>, id = "sess-2") => ({ ...(m.ctx as object), sessionManager: { getBranch: () => [], getSessionId: () => id } }) as unknown as ExtensionContext;
+const otherSession = (m: ReturnType<typeof mockHost>, id = "sess-2") =>
+  ({
+    ...(m.ctx as object),
+    sessionManager: { getBranch: () => [], getSessionId: () => id },
+  }) as unknown as ExtensionContext;
 
 test("session switch while a classification is in flight: the old session's answer is dropped", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
@@ -587,8 +891,15 @@ test("skipped steers match whole lines and expire: a short steer does not swallo
   const route = (text: string) => router.route(text, m.ctx, "before_agent_start");
   router.syncSession(m.ctx); // as the input handler does before it marks a steer
   router.markSkipped("ok");
-  assert.ok(await route("why does the token refresh deadlock under load?"), "'token' contains 'ok' but is not the line 'ok'");
-  assert.equal(await route("first note\r\n  OK  \r\nsecond note"), undefined, "the steer as one of the lines of a joined batch is consumed");
+  assert.ok(
+    await route("why does the token refresh deadlock under load?"),
+    "'token' contains 'ok' but is not the line 'ok'",
+  );
+  assert.equal(
+    await route("first note\r\n  OK  \r\nsecond note"),
+    undefined,
+    "the steer as one of the lines of a joined batch is consumed",
+  );
   assert.ok(await route("another real prompt about the scheduler"), "consumed once");
   // multi-line steer: all its lines, in order
   router.markSkipped("step one\nstep two");
@@ -603,7 +914,12 @@ test("skipped steers match whole lines and expire: a short steer does not swallo
 });
 
 test("subagent mapping resolves tier names and role aliases", () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({
+      routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } },
+    }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   assert.equal(router.subagentModel({ agent: "explore" }, m.ctx)?.model, "local/qwen");
@@ -611,11 +927,18 @@ test("subagent mapping resolves tier names and role aliases", () => {
   assert.equal(router.subagentModel({ agent: "other" }, m.ctx), undefined);
 });
 test("before_subagent_spawn: the event omp emits (agent is the definition name) reaches byAgentName", () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" } } } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" } } } }),
+  );
   const m = mockHost(() => "simple");
   registerAutorouter(m.pi, { gateway: m.gateway });
   // The event as omp's structured-subagent dispatch builds it.
-  const spawn = (agent: string) => m.handlers.before_subagent_spawn({ type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] }, m.ctx);
+  const spawn = (agent: string) =>
+    m.handlers.before_subagent_spawn(
+      { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] },
+      m.ctx,
+    );
   assert.equal(spawn("explore")?.model, "local/qwen");
   assert.equal(spawn("other"), undefined);
 });
@@ -623,10 +946,16 @@ test("before_subagent_spawn: the event omp emits (agent is the definition name) 
 // ── omp judge models through `omp auth-gateway stdio` ───────────────────────
 const judgeReply = (choice: string, extra: Record<string, unknown> = {}): GatewayResponse => ({
   status: 200,
-  body: { model: "jev-1.14.0", answers: { tier: { type: "choice", choice, confidence: 0.7, ...extra } }, usage: { input_tokens: 1, output_tokens: 1 } },
+  body: {
+    model: "jev-1.14.0",
+    answers: { tier: { type: "choice", choice, confidence: 0.7, ...extra } },
+    usage: { input_tokens: 1, output_tokens: 1 },
+  },
 });
 test("omp backend sends the System One body through omp's gateway with the configured selectors", async () => {
-  const gw = new FakeGateway(() => judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }));
+  const gw = new FakeGateway(() =>
+    judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }),
+  );
   const c = new SystemOneClient({ gateway: gw });
   const state = buildState({ prompt: "audit the auth boundary", historyMessages: 0, stateChars: 900 });
   const r = await c.classify(state, cfgWith({ evaluator: { omp: { model: ["@judge", "typesafe/jev-latest"] } } }));
@@ -650,12 +979,30 @@ test("omp judge failures: no credential/judge/gateway back off as config/unavail
     [{ status: 502, body: {} }, "http"],
   ] as const) {
     const c = new SystemOneClient({ gateway: new FakeGateway(() => reply) });
-    await assert.rejects(c.classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && e.code === code, code);
+    await assert.rejects(
+      c.classify(state, cfgWith({})),
+      (e: unknown) => e instanceof ClassifierError && e.code === code,
+      code,
+    );
   }
-  const strict = new SystemOneClient({ gateway: new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential" } } })) });
-  await assert.rejects(strict.classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && /No credential/.test(e.message));
-  await assert.rejects(new SystemOneClient({}).classify(state, cfgWith({})), (e: unknown) => e instanceof ClassifierError && e.code === "unavailable", "no transport");
-  const list = new SystemOneClient({ gateway: new FakeGateway(() => ({ status: 200, body: { data: [{ id: "typesafe/jev-1.14.0", kind: "judge", api: "typesafe" }, { id: "anthropic/x" }] } })) });
+  const strict = new SystemOneClient({
+    gateway: new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential" } } })),
+  });
+  await assert.rejects(
+    strict.classify(state, cfgWith({})),
+    (e: unknown) => e instanceof ClassifierError && /No credential/.test(e.message),
+  );
+  await assert.rejects(
+    new SystemOneClient({}).classify(state, cfgWith({})),
+    (e: unknown) => e instanceof ClassifierError && e.code === "unavailable",
+    "no transport",
+  );
+  const list = new SystemOneClient({
+    gateway: new FakeGateway(() => ({
+      status: 200,
+      body: { data: [{ id: "typesafe/jev-1.14.0", kind: "judge", api: "typesafe" }, { id: "anthropic/x" }] },
+    })),
+  });
   assert.deepEqual(await list.listJudges(), [{ id: "typesafe/jev-1.14.0", api: "typesafe" }]);
 });
 test("classification is cached and coalesced", async () => {
@@ -687,22 +1034,36 @@ createInterface({ input: process.stdin }).on("line", (l) => {
       gw.request("/v1/systemone", { model: "fast" }, { timeoutMs: 5000 }),
     ]);
     assert.deepEqual([(slow.body as { echo: string }).echo, (fast.body as { echo: string }).echo], ["slow", "fast"]);
-    assert.equal(((await gw.request("/v1/models", undefined, { timeoutMs: 5000 })).body as { echo: string }).echo, "GET");
+    assert.equal(
+      ((await gw.request("/v1/models", undefined, { timeoutMs: 5000 })).body as { echo: string }).echo,
+      "GET",
+    );
     const firstPid = (fast.body as { pid: number }).pid;
-    await assert.rejects(gw.request("/v1/systemone", { model: "die" }, { timeoutMs: 5000 }), (e: unknown) => e instanceof GatewayUnavailableError);
+    await assert.rejects(
+      gw.request("/v1/systemone", { model: "die" }, { timeoutMs: 5000 }),
+      (e: unknown) => e instanceof GatewayUnavailableError,
+    );
     const again = await gw.request("/v1/systemone", { model: "fast" }, { timeoutMs: 5000 });
     assert.notEqual((again.body as { pid: number }).pid, firstPid, "respawned");
     await assert.rejects(gw.request("/v1/systemone", { model: "slow" }, { timeoutMs: 5 }), "per-request timeout");
   } finally {
     gw.close();
   }
-  await assert.rejects(new StdioGateway(["/nonexistent/omp", "auth-gateway", "stdio"]).request("/v1/models", undefined, { timeoutMs: 2000 }), (e: unknown) => e instanceof GatewayUnavailableError);
+  await assert.rejects(
+    new StdioGateway(["/nonexistent/omp", "auth-gateway", "stdio"]).request("/v1/models", undefined, {
+      timeoutMs: 2000,
+    }),
+    (e: unknown) => e instanceof GatewayUnavailableError,
+  );
 });
 
 test("omp without a usable judge is backed off and its gateway released until reload or expiry", async () => {
   let now = 1_000_000;
   const state = buildState({ prompt: "rename a variable", historyMessages: 0, stateChars: 900 });
-  const gw = new FakeGateway(() => ({ status: 401, body: { error: { message: "No credential available for provider typesafe" } } }));
+  const gw = new FakeGateway(() => ({
+    status: 401,
+    body: { error: { message: "No credential available for provider typesafe" } },
+  }));
   const c = new SystemOneClient({ gateway: gw, now: () => now });
   const cfg = cfgWith({ evaluator: { cache: { ttlMs: 0 } } });
   await assert.rejects(c.classify(state, cfg), /No credential/);
@@ -746,11 +1107,19 @@ void createInterface;
 }
 
 test("StdioGateway: a restart is not failed by the previous child's late exit", async () => {
-  const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, fakeGatewayScript("restart-gateway.ts")]);
+  const gw = new StdioGateway([
+    "/usr/bin/env",
+    "BUN_BE_BUN=1",
+    process.execPath,
+    fakeGatewayScript("restart-gateway.ts"),
+  ]);
   const first = (await gw.request("/v1/systemone", { model: "a" }, { timeoutMs: 5000 })).body as { pid: number };
   gw.close(); // child 1 now takes 300 ms to die
   const started = Date.now();
-  const second = (await gw.request("/v1/systemone", { model: "slow600" }, { timeoutMs: 5000 })).body as { pid: number; echo: string };
+  const second = (await gw.request("/v1/systemone", { model: "slow600" }, { timeoutMs: 5000 })).body as {
+    pid: number;
+    echo: string;
+  };
   assert.ok(Date.now() - started >= 550, "the request really was still in flight when the old child exited");
   assert.equal(second.echo, "slow600");
   assert.notEqual(second.pid, first.pid);
@@ -763,9 +1132,14 @@ test("StdioGateway: one JSON document per line, whatever the text holds; oversiz
   assert.ok(!/[\u2028\u2029]/.test(encoded));
   assert.equal(JSON.parse(encoded).body.model, "a\u2028b\u2029c\r\nd");
   const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, fakeGatewayScript("line-gateway.ts")]);
-  const out = (await gw.request("/v1/systemone", { model: "a\u2028b\u2029c" }, { timeoutMs: 5000 })).body as { echo: string };
+  const out = (await gw.request("/v1/systemone", { model: "a\u2028b\u2029c" }, { timeoutMs: 5000 })).body as {
+    echo: string;
+  };
   assert.equal(out.echo, "a\u2028b\u2029c", "a prompt containing U+2028 round-trips (the reply is read by \\n only)");
-  await assert.rejects(gw.request("/v1/systemone", { model: "huge" }, { timeoutMs: 8000 }), (e: unknown) => e instanceof GatewayUnavailableError && /oversized line/.test(e.message));
+  await assert.rejects(
+    gw.request("/v1/systemone", { model: "huge" }, { timeoutMs: 8000 }),
+    (e: unknown) => e instanceof GatewayUnavailableError && /oversized line/.test(e.message),
+  );
   const after = (await gw.request("/v1/systemone", { model: "again" }, { timeoutMs: 5000 })).body as { echo: string };
   assert.equal(after.echo, "again", "a fresh child serves the next request");
   gw.close();
@@ -777,27 +1151,51 @@ test("text from the judge is cleaned before it is shown or logged; listing judge
   const cfg = cfgWith({});
   const evil = new FakeGateway((p) =>
     p === "/v1/models"
-      ? { status: 200, body: { data: [{ id: "typesafe/jev\x1b[2J-1", kind: "judge", api: "type\nsafe" }, { id: "x/chat", kind: "chat" }] } }
+      ? {
+          status: 200,
+          body: {
+            data: [
+              { id: "typesafe/jev\x1b[2J-1", kind: "judge", api: "type\nsafe" },
+              { id: "x/chat", kind: "chat" },
+            ],
+          },
+        }
       : { status: 500, body: { error: { message: `bad\x1b[31m thing\n${"!".repeat(1000)}` } } },
   );
   const client = new SystemOneClient({ gateway: evil });
-  const rejected = await client.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true }).catch((e: Error) => e);
+  const rejected = await client
+    .classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true })
+    .catch((e: Error) => e);
   assert.ok(rejected instanceof ClassifierError);
   assert.ok(!/[\x00-\x1f\x7f]/.test(rejected.message), JSON.stringify(rejected.message));
   assert.ok(rejected.message.length < 400, `${rejected.message.length} chars`);
   assert.deepEqual(await client.listJudges(), [{ id: "typesafe/jev [2J-1", api: "type safe" }]);
   assert.equal(evil.closed, true, "the gateway only ever listed judges: it is released again");
-  const ok = new FakeGateway((p) => (p === "/v1/models" ? { status: 200, body: { data: [] } } : { status: 200, body: { model: "jev\x1b[1m", answers: { tier: { type: "choice", choice: "simple", confidence: 0.9 } } } }));
+  const ok = new FakeGateway((p) =>
+    p === "/v1/models"
+      ? { status: 200, body: { data: [] } }
+      : {
+          status: 200,
+          body: { model: "jev\x1b[1m", answers: { tier: { type: "choice", choice: "simple", confidence: 0.9 } } },
+        },
+  );
   const used = new SystemOneClient({ gateway: ok });
-  const c = await used.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, { noCache: true });
+  const c = await used.classify(buildState({ prompt: "hello there", historyMessages: 0, stateChars: 4000 }), cfg, {
+    noCache: true,
+  });
   assert.equal(c.model, "jev [1m", "the judge's model name is cleaned");
   await used.listJudges();
   assert.equal(ok.closed, false, "a gateway that is classifying stays up");
 });
 test("evaluator.omp.timeoutMs has a floor: 0 does not mean no deadline", () => {
-  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { evaluator: { omp: { timeoutMs: 0 } } }) as AutorouterConfig);
+  const { config, warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), { evaluator: { omp: { timeoutMs: 0 } } }) as AutorouterConfig,
+  );
   assert.equal(config.evaluator.omp.timeoutMs, 250);
-  assert.ok(warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(w)), warnings.join("|"));
+  assert.ok(
+    warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(w)),
+    warnings.join("|"),
+  );
 });
 
 test("StdioGateway: startup counts against the request deadline", async () => {
@@ -805,22 +1203,42 @@ test("StdioGateway: startup counts against the request deadline", async () => {
   fs.writeFileSync(script, "setInterval(() => {}, 1000);\n");
   const gw = new StdioGateway(["/usr/bin/env", "BUN_BE_BUN=1", process.execPath, script]);
   const t = Date.now();
-  await assert.rejects(gw.request("/v1/systemone", { model: "x" }, { timeoutMs: 300 }), (e: unknown) => e instanceof GatewayUnavailableError && /not ready within 300ms/.test(e.message));
+  await assert.rejects(
+    gw.request("/v1/systemone", { model: "x" }, { timeoutMs: 300 }),
+    (e: unknown) => e instanceof GatewayUnavailableError && /not ready within 300ms/.test(e.message),
+  );
   assert.ok(Date.now() - t < 2000, "did not wait for the host budget");
   gw.close();
 });
 
 test("status chip: tier colors follow the thinking ladder, confidence meter, uncertain and ascii fallbacks", () => {
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
-  const d = (tier: string, rank: number, confidence: number | null, extra: Partial<{ uncertain: boolean; cached: boolean }> = {}) =>
-    renderChip({ kind: "decision", tier, rank, tierCount: 3, confidence, uncertain: false, cached: false, ...extra }, tag);
+  const d = (
+    tier: string,
+    rank: number,
+    confidence: number | null,
+    extra: Partial<{ uncertain: boolean; cached: boolean }> = {},
+  ) =>
+    renderChip(
+      { kind: "decision", tier, rank, tierCount: 3, confidence, uncertain: false, cached: false, ...extra },
+      tag,
+    );
   assert.equal(d("simple", 0, 1), "<thinkingLow>◈</> <thinkingLow>simple</> <thinkingLow>▰▰▰▰</>");
   assert.equal(d("standard", 1, 0.5), "<thinkingHigh>◈</> <thinkingHigh>standard</> <thinkingHigh>▰▰</><dim>▱▱</>");
   assert.equal(d("complex", 2, 0.98), "<thinkingXhigh>◈</> <thinkingXhigh>complex</> <thinkingXhigh>▰▰▰▰</>");
-  assert.equal(d("standard", 1, 0.4, { uncertain: true, cached: true }), "<warning>◈</> <warning>standard?</> <warning>▰▰</><dim>▱▱</><dim> ↺</>");
+  assert.equal(
+    d("standard", 1, 0.4, { uncertain: true, cached: true }),
+    "<warning>◈</> <warning>standard?</> <warning>▰▰</><dim>▱▱</><dim> ↺</>",
+  );
   assert.equal(d("simple", 0, null), "<thinkingLow>◈</> <thinkingLow>simple</>", "Jev without confidence: no meter");
   assert.equal(renderChip({ kind: "unavailable" }, tag), "<error>◈</> <muted>router offline</>");
-  assert.equal(renderChip({ kind: "decision", tier: "complex", rank: 2, tierCount: 3, confidence: 0.5, uncertain: false, cached: false }, { ...tag, symbols: { preset: "ascii" } }), "<thinkingXhigh>></> <thinkingXhigh>complex</> <thinkingXhigh>##</><dim>..</>");
+  assert.equal(
+    renderChip(
+      { kind: "decision", tier: "complex", rank: 2, tierCount: 3, confidence: 0.5, uncertain: false, cached: false },
+      { ...tag, symbols: { preset: "ascii" } },
+    ),
+    "<thinkingXhigh>></> <thinkingXhigh>complex</> <thinkingXhigh>##</><dim>..</>",
+  );
 });
 
 test("status view: sections, tier colors, learning highlights, truncation, plain fallback", () => {
@@ -829,43 +1247,153 @@ test("status view: sections, tier colors, learning highlights, truncation, plain
     evaluator: { selectors: ["@judge"], timeoutMs: 4000, answeredBy: "jev-1.14.0" },
     current: { model: "local/qwen4-35b-a3b", thinking: "low" },
     tiers: [
-      { name: "simple", rank: 0, candidates: ["auto"], model: "local/qwen4-35b-a3b", thinking: "low", price: 0, bias: 0, gate: 0, n: 2, positive: 2, negative: 0 },
-      { name: "standard", rank: 1, candidates: ["auto"], model: "anthropic/claude-sonnet-5-5", thinking: "low", price: 12, bias: -0.3, gate: 0.1, n: 9, positive: 5, negative: 4 },
-      { name: "complex", rank: 2, candidates: ["@x", "auto"], thinking: "high", bias: 0, gate: 0, n: 0, positive: 0, negative: 0 },
+      {
+        name: "simple",
+        rank: 0,
+        candidates: ["auto"],
+        model: "local/qwen4-35b-a3b",
+        thinking: "low",
+        price: 0,
+        bias: 0,
+        gate: 0,
+        n: 2,
+        positive: 2,
+        negative: 0,
+      },
+      {
+        name: "standard",
+        rank: 1,
+        candidates: ["auto"],
+        model: "anthropic/claude-sonnet-5-5",
+        thinking: "low",
+        price: 12,
+        bias: -0.3,
+        gate: 0.1,
+        n: 9,
+        positive: 5,
+        negative: 4,
+      },
+      {
+        name: "complex",
+        rank: 2,
+        candidates: ["@x", "auto"],
+        thinking: "high",
+        bias: 0,
+        gate: 0,
+        n: 0,
+        positive: 0,
+        negative: 0,
+      },
     ],
-    routing: { minConfidence: 0.5, onUncertain: "default", onUnavailable: "keep", defaultTier: "standard", dryRun: false },
+    routing: {
+      minConfidence: 0.5,
+      onUncertain: "default",
+      onUnavailable: "keep",
+      defaultTier: "standard",
+      dryRun: false,
+    },
     breaker: [],
     learning: { enabled: true, minSamples: 5, judgeScoring: false },
-    last: { tier: "simple", classified: "simple", confidence: 0.98, action: "switch", target: "local/qwen4-35b-a3b", reason: "classified", latencyMs: 543 },
+    last: {
+      tier: "simple",
+      classified: "simple",
+      confidence: 0.98,
+      action: "switch",
+      target: "local/qwen4-35b-a3b",
+      reason: "classified",
+      latencyMs: 543,
+    },
     paths: { config: "/c.json", state: "/s" },
     warnings: ["models.maxCost: clamped"],
   };
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
   const colored = renderStatusRows(view, tag, 100).join("\n");
-  for (const section of ["Evaluator", "Session", "Tiers", "Policy", "Last decision", "Files", "Config warnings"]) assert.match(colored, new RegExp(`── ${section} `));
+  for (const section of ["Evaluator", "Session", "Tiers", "Policy", "Last decision", "Files", "Config warnings"])
+    assert.match(colored, new RegExp(`── ${section} `));
   assert.match(colored, /<thinkingLow>simple\s*<\/>/);
   assert.match(colored, /<thinkingXhigh>complex\s*<\/>/);
   assert.match(colored, /<error>UNRESOLVED\s*<\/>/, "unresolved tier");
   assert.match(colored, /<success>\s*free\s*<\/>/);
-  assert.match(colored, /<warning>−0\.30<\/>.*<warning>0\.10<\/>.*<warning> \(4↓\)<\/>/, "negative bias, raised gate, negatives flagged");
+  assert.match(
+    colored,
+    /<warning>−0\.30<\/>.*<warning>0\.10<\/>.*<warning> \(4↓\)<\/>/,
+    "negative bias, raised gate, negatives flagged",
+  );
   assert.match(colored, /<success>●<\/><success> on<\/>/);
   const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
-  for (const w of [60, 24]) for (const row of renderStatusRows(view, tag, w)) assert.ok(cellW(row) <= w, `row too wide at ${w}: ${strip(row)}`);
+  for (const w of [60, 24])
+    for (const row of renderStatusRows(view, tag, w)) assert.ok(cellW(row) <= w, `row too wide at ${w}: ${strip(row)}`);
   const plain = renderStatusPlain(view);
   assert.ok(!/<|\u001b/.test(plain) && plain.includes("◈ autorouter  ● on"));
-  assert.match(renderStatusPlain({ ...view, state: "off-config", last: undefined, warnings: [] }), /disabled in config/);
+  assert.match(
+    renderStatusPlain({ ...view, state: "off-config", last: undefined, warnings: [] }),
+    /disabled in config/,
+  );
 });
 test("reports never exceed the terminal width, even at 20 columns", () => {
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
   const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
   const rows = [
     ...helpRows(),
-    ...logRows([{ ts: 0, id: "a", tier: "simple", tierRank: 0, classified: "simple", confidence: 0.9, action: "switch", target: "local/qwen4-35b-a3b", reason: "classified", latencyMs: 5, reward: 1 }], 3, "/very/long/path/decisions.jsonl"),
-    ...modelsRows({ pool: [{ key: "provider/some-very-long-model-name", price: 12, efforts: "low/high", tiers: [{ name: "complex", rank: 2 }] }], totalAvailable: 1, filters: { include: [], exclude: [], maxCost: 0, latestOnly: true }, tiers: [] }),
-    ...modelsRows({ pool: [{ key: "日本語プロバイダ/モデル🔍", price: 1, efforts: "低/高", tiers: [{ name: "complex", rank: 2 }] }], totalAvailable: 1, filters: { include: ["日本*"], exclude: [], maxCost: 0, latestOnly: true }, tiers: [] }),
-    ...logRows([{ ts: 0, id: "日本", tier: "simple", tierRank: 0, classified: null, confidence: null, action: "keep", target: "x/日本語", reason: "unavailable:timeout", latencyMs: 1 }], 3, "/路径/decisions.jsonl"),
+    ...logRows(
+      [
+        {
+          ts: 0,
+          id: "a",
+          tier: "simple",
+          tierRank: 0,
+          classified: "simple",
+          confidence: 0.9,
+          action: "switch",
+          target: "local/qwen4-35b-a3b",
+          reason: "classified",
+          latencyMs: 5,
+          reward: 1,
+        },
+      ],
+      3,
+      "/very/long/path/decisions.jsonl",
+    ),
+    ...modelsRows({
+      pool: [
+        {
+          key: "provider/some-very-long-model-name",
+          price: 12,
+          efforts: "low/high",
+          tiers: [{ name: "complex", rank: 2 }],
+        },
+      ],
+      totalAvailable: 1,
+      filters: { include: [], exclude: [], maxCost: 0, latestOnly: true },
+      tiers: [],
+    }),
+    ...modelsRows({
+      pool: [{ key: "日本語プロバイダ/モデル🔍", price: 1, efforts: "低/高", tiers: [{ name: "complex", rank: 2 }] }],
+      totalAvailable: 1,
+      filters: { include: ["日本*"], exclude: [], maxCost: 0, latestOnly: true },
+      tiers: [],
+    }),
+    ...logRows(
+      [
+        {
+          ts: 0,
+          id: "日本",
+          tier: "simple",
+          tierRank: 0,
+          classified: null,
+          confidence: null,
+          action: "keep",
+          target: "x/日本語",
+          reason: "unavailable:timeout",
+          latencyMs: 1,
+        },
+      ],
+      3,
+      "/路径/decisions.jsonl",
+    ),
   ];
-  for (const w of [20, 40]) for (const r of renderRows(rows, tag, w)) assert.ok(cellW(r) <= w, `row too wide at ${w}: ${strip(r)}`);
+  for (const w of [20, 40])
+    for (const r of renderRows(rows, tag, w)) assert.ok(cellW(r) <= w, `row too wide at ${w}: ${strip(r)}`);
 });
 test("config UI: keys edit tiers, pool and policy through the host and stay within width", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
@@ -880,7 +1408,9 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
       facade: () => facade,
       currentKey: () => "local/qwen",
       judges: async () => [{ id: "typesafe/jev-1", api: "typesafe" }],
-      judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0,
+      judgeStatus: () => ({}),
+      undo: () => undefined,
+      undoDepth: () => 0,
       apply: (c) => {
         changes.push(c);
         return undefined;
@@ -907,7 +1437,8 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto", "local/qwen"] } });
   press("\x1b", "\x7f");
   assert.deepEqual(changes.at(-1), { kind: "tier", index: 0, patch: { model: ["auto"] } });
-  for (const w of [30, 64, 100]) for (const line of ui.render(w)) assert.ok(cellW(line) <= w, `ui row too wide at ${w}`);
+  for (const w of [30, 64, 100])
+    for (const line of ui.render(w)) assert.ok(cellW(line) <= w, `ui row too wide at ${w}`);
   // Esc returns to the section list; the Policy group steps minConfidence
   press("\x1b", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[C");
   assert.deepEqual(changes.at(-1), { kind: "set", path: "routing.minConfidence", value: 0.55 });
@@ -919,7 +1450,43 @@ function lcg(seed: number): () => number {
   let x = seed >>> 0;
   return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 }
-const ALL_KEYS = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1bOA", "\x1b[1;5C", "\r", "\x1b", "\t", "\x1b[Z", "\x7f", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", " ", "q", "a", "/", "\x1b[200~", "\x1b[?9999z", "\x00", "\x15", "\x1a", "u", "\x1b[122;5u", "y", "n", "1", "日", "🔍", "\x1b[200~paste\ntext\x1b[201~", "\x1bb", "\x1b[113;3u"];
+const ALL_KEYS = [
+  "\x1b[A",
+  "\x1b[B",
+  "\x1b[C",
+  "\x1b[D",
+  "\x1bOA",
+  "\x1b[1;5C",
+  "\r",
+  "\x1b",
+  "\t",
+  "\x1b[Z",
+  "\x7f",
+  "\x1b[3~",
+  "\x1b[5~",
+  "\x1b[6~",
+  "\x1b[H",
+  "\x1b[F",
+  " ",
+  "q",
+  "a",
+  "/",
+  "\x1b[200~",
+  "\x1b[?9999z",
+  "\x00",
+  "\x15",
+  "\x1a",
+  "u",
+  "\x1b[122;5u",
+  "y",
+  "n",
+  "1",
+  "日",
+  "🔍",
+  "\x1b[200~paste\ntext\x1b[201~",
+  "\x1bb",
+  "\x1b[113;3u",
+];
 
 test("config navigation: tokenizer splits chunks; keys parse; modified arrows are arrows", () => {
   assert.deepEqual(tokenize("ab\x1b[B\r\x1b"), ["a", "b", "\x1b[B", "\r", "\x1b"]);
@@ -930,10 +1497,29 @@ test("config navigation: tokenizer splits chunks; keys parse; modified arrows ar
 });
 test("config navigation: kitty-protocol and modifyOtherKeys encodings parse like the plain keys", () => {
   const cases: Array<[string, string, string?]> = [
-    ["\x1b[27u", "esc"], ["\x1b[27;1u", "esc"], ["\x1b[27;1:1u", "esc"], ["\x1b[27;1:2u", "esc"], ["\x1b[27;1:3u", "other"], ["\x1b[27;1;27~", "esc"],
-    ["\x1b[13u", "enter"], ["\x1b[57414u", "enter"], ["\x1b[9u", "tab"], ["\x1b[9;2u", "backtab"], ["\x1b[127u", "backspace"],
-    ["\x1b[99;5u", "ctrl-c"], ["\x1b[117;5u", "ctrl-u"], ["\x1b[113u", "char", "q"], ["\x1b[97;2u", "char", "A"], ["\x1b[32u", "char", " "],
-    ["\x1b[1;1A", "up"], ["\x1b[1;1:1B", "down"], ["\x1b[1;1:3B", "other"], ["\x1b[1;5D", "left"], ["\x1b[3;1~", "delete"], ["\x1b[5;1:1~", "pageup"], ["\x1b[57358u", "other"],
+    ["\x1b[27u", "esc"],
+    ["\x1b[27;1u", "esc"],
+    ["\x1b[27;1:1u", "esc"],
+    ["\x1b[27;1:2u", "esc"],
+    ["\x1b[27;1:3u", "other"],
+    ["\x1b[27;1;27~", "esc"],
+    ["\x1b[13u", "enter"],
+    ["\x1b[57414u", "enter"],
+    ["\x1b[9u", "tab"],
+    ["\x1b[9;2u", "backtab"],
+    ["\x1b[127u", "backspace"],
+    ["\x1b[99;5u", "ctrl-c"],
+    ["\x1b[117;5u", "ctrl-u"],
+    ["\x1b[113u", "char", "q"],
+    ["\x1b[97;2u", "char", "A"],
+    ["\x1b[32u", "char", " "],
+    ["\x1b[1;1A", "up"],
+    ["\x1b[1;1:1B", "down"],
+    ["\x1b[1;1:3B", "other"],
+    ["\x1b[1;5D", "left"],
+    ["\x1b[3;1~", "delete"],
+    ["\x1b[5;1:1~", "pageup"],
+    ["\x1b[57358u", "other"],
   ];
   for (const [seq, name, char] of cases) {
     const k = parseKey(seq);
@@ -955,7 +1541,17 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
   for (const [name, k] of Object.entries(encodings)) {
     let closed = false;
     const ui = new ConfigUi(
-      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: () => undefined },
+      {
+        cfg: () => cfg,
+        catalog: () => CATALOG,
+        facade: () => facade,
+        currentKey: () => "local/qwen",
+        judges: async () => [],
+        judgeStatus: () => ({}),
+        undo: () => undefined,
+        undoDepth: () => 0,
+        apply: () => undefined,
+      },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
       () => {},
@@ -987,7 +1583,18 @@ function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) 
   return {
     canUndo: () => canUndo,
     sections: () => sections,
-    items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 4 === 0 ? { enter: { type: "openPicker" as const } } : i % 4 === 3 ? { enter: { type: "openEditor" as const, text: "hello", purpose: "criteria" as const } } : i % 4 === 2 ? { enter: { type: "openConfirm" as const } } : i % 4 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
+    items: (nav) =>
+      Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) =>
+        i % 4 === 0
+          ? { enter: { type: "openPicker" as const } }
+          : i % 4 === 3
+            ? { enter: { type: "openEditor" as const, text: "hello", purpose: "criteria" as const } }
+            : i % 4 === 2
+              ? { enter: { type: "openConfirm" as const } }
+              : i % 4 === 1
+                ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) }
+                : {},
+      ),
     pickerSpecs: (nav) => Array.from({ length: specCount(nav.picker.query) }, (_, i) => `p/m${i}`),
     chain: () => ["auto"],
     tierIndex: (nav) => (nav.section < 3 ? nav.section : undefined),
@@ -1010,9 +1617,18 @@ test("config navigation: from any reachable state, at most three Esc presses clo
         nav = r.nav;
         closed = closed || r.effects.some((e) => e.type === "close");
         const items = env.items(nav).length;
-        assert.ok(nav.section >= 0 && nav.section < env.sections(), `section out of range (seed ${seed}: ${trace.join(" ")})`);
-        assert.ok(nav.item >= 0 && nav.item < Math.max(1, items), `item out of range (seed ${seed}: ${trace.join(" ")})`);
-        assert.ok(nav.picker.cursor >= 0 && nav.picker.cursor < Math.max(1, env.pickerSpecs(nav).length), `picker cursor out of range (seed ${seed}: ${trace.join(" ")})`);
+        assert.ok(
+          nav.section >= 0 && nav.section < env.sections(),
+          `section out of range (seed ${seed}: ${trace.join(" ")})`,
+        );
+        assert.ok(
+          nav.item >= 0 && nav.item < Math.max(1, items),
+          `item out of range (seed ${seed}: ${trace.join(" ")})`,
+        );
+        assert.ok(
+          nav.picker.cursor >= 0 && nav.picker.cursor < Math.max(1, env.pickerSpecs(nav).length),
+          `picker cursor out of range (seed ${seed}: ${trace.join(" ")})`,
+        );
       }
     }
     if (closed) continue;
@@ -1025,7 +1641,10 @@ test("config navigation: from any reachable state, at most three Esc presses clo
       nav = r.nav;
       presses++;
     }
-    assert.ok(closed && presses === budget, `Esc did not close within ${budget} presses (seed ${seed}: ${trace.join(" ")})`);
+    assert.ok(
+      closed && presses === budget,
+      `Esc did not close within ${budget} presses (seed ${seed}: ${trace.join(" ")})`,
+    );
   }
 });
 
@@ -1049,7 +1668,11 @@ test("config navigation: Esc pops exactly one level; ← backs out when nothing 
   nav = press(nav, "left").nav;
   assert.equal(nav.focus, "sections");
   assert.ok(press(nav, "esc").effects.some((e) => e.type === "close"));
-  const deep = reduce(reduce(reduce(initialNav(), { name: "enter" }, env).nav, { name: "enter" }, env).nav, { name: "ctrl-c" }, env);
+  const deep = reduce(
+    reduce(reduce(initialNav(), { name: "enter" }, env).nav, { name: "enter" }, env).nav,
+    { name: "ctrl-c" },
+    env,
+  );
   assert.deepEqual(deep.effects, [{ type: "close" }]);
 });
 
@@ -1068,7 +1691,9 @@ test("config navigation: criteria editor edits in place, saves on Enter, cancels
   nav = press(nav, "char", "X").nav;
   assert.deepEqual(nav.editor, { text: "helXo", cursor: 4, purpose: "criteria" });
   const saved = press(nav, "enter");
-  assert.deepEqual(saved.effects, [{ type: "change", change: { kind: "tier", index: 0, patch: { criteria: "helXo" } } }]);
+  assert.deepEqual(saved.effects, [
+    { type: "change", change: { kind: "tier", index: 0, patch: { criteria: "helXo" } } },
+  ]);
   assert.equal(saved.nav.focus, "items");
   assert.deepEqual(press(press(nav, "ctrl-u").nav, "enter").effects, [], "empty text is not saved");
   assert.equal(press(press(nav, "ctrl-u").nav, "enter").nav.focus, "editor");
@@ -1083,7 +1708,17 @@ function mouseUi() {
   const changes: UiChange[] = [];
   const state = { closed: false, width: 100 };
   const ui = new ConfigUi(
-    { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: (c) => (changes.push(c), undefined) },
+    {
+      cfg: () => cfg,
+      catalog: () => CATALOG,
+      facade: () => facade,
+      currentKey: () => "local/qwen",
+      judges: async () => [],
+      judgeStatus: () => ({}),
+      undo: () => undefined,
+      undoDepth: () => 0,
+      apply: (c) => (changes.push(c), undefined),
+    },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: state.width, rows: 40 }),
     () => {},
@@ -1117,7 +1752,10 @@ test("config mouse: click a tier, step and cycle settings, right-click steps bac
   assert.equal(changes.length, n);
   assert.match(crumb(), /Router › standard/);
   ui.handleMouse({ row: 5, col: 40, button: "wheel-down", action: "press" });
-  assert.ok(screen().some((r) => r.includes("❯ Criteria")), "wheel moved the cursor down one item");
+  assert.ok(
+    screen().some((r) => r.includes("❯ Criteria")),
+    "wheel moved the cursor down one item",
+  );
   ui.handleMouse({ row: 5, col: 40, button: "left", action: "release" });
   assert.equal(changes.length, n, "releases are ignored");
   click("Policy"); // another section: left pane switches
@@ -1152,7 +1790,10 @@ test("config mouse: title click goes back one level and is a no-op on the sectio
   title();
   assert.match(crumb(), /Router models/);
   state.width = 40; // one pane at a time
-  assert.ok(screen().some((r) => r.includes("Model pool")), "narrow shows the section list first");
+  assert.ok(
+    screen().some((r) => r.includes("Model pool")),
+    "narrow shows the section list first",
+  );
   click("complex");
   assert.match(crumb(), /Router › complex/);
   for (const row of screen()) assert.ok(cellW(row) <= 40);
@@ -1160,7 +1801,12 @@ test("config mouse: title click goes back one level and is a no-op on the sectio
 test("config mouse: reducer ignores out-of-range targets and unknown buttons", () => {
   const env = stubEnv(4, [3], () => 2);
   const nav = initialNav();
-  for (const target of [{ t: "section" as const, index: 9 }, { t: "item" as const, index: 9 }, { t: "entry" as const, index: 0 }, undefined]) {
+  for (const target of [
+    { t: "section" as const, index: 9 },
+    { t: "item" as const, index: 9 },
+    { t: "entry" as const, index: 0 },
+    undefined,
+  ]) {
     const r = reduceMouse(nav, { button: "left", target }, env);
     assert.deepEqual(r.effects, []);
     assert.equal(r.nav.focus === "picker" || r.nav.focus === "editor", false);
@@ -1177,19 +1823,39 @@ test("config navigation: rename/new-tier editors refuse bad names; delete asks f
   assert.equal(press(typeText(base, "taken"), "enter").nav.focus, "editor");
   const ok = press(typeText(base, "mid"), "enter");
   assert.deepEqual(ok.effects, [{ type: "change", change: { kind: "renameTier", index: 0, name: "mid" } }]);
-  const fresh = press(typeText({ ...base, section: 3, editor: { ...base.editor, purpose: "newTier" } }, "big"), "enter");
+  const fresh = press(
+    typeText({ ...base, section: 3, editor: { ...base.editor, purpose: "newTier" } }, "big"),
+    "enter",
+  );
   assert.deepEqual(fresh.effects, [{ type: "change", change: { kind: "addTier", name: "big" } }]);
   const confirm: Nav = { ...initialNav(), focus: "confirm" };
   assert.deepEqual(press(confirm, "enter").effects, [], "default choice is Cancel");
   assert.equal(press(confirm, "enter").nav.focus, "items");
   assert.deepEqual(press(confirm, "char", "y").effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
-  assert.deepEqual(press(press(confirm, "down").nav, "enter").effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
-  for (const k of [["esc"], ["char", "n"]] as const) assert.deepEqual([press(confirm, k[0], k[1]).effects, press(confirm, k[0], k[1]).nav.focus], [[], "items"]);
+  assert.deepEqual(press(press(confirm, "down").nav, "enter").effects, [
+    { type: "change", change: { kind: "deleteTier", index: 0 } },
+  ]);
+  for (const k of [["esc"], ["char", "n"]] as const)
+    assert.deepEqual([press(confirm, k[0], k[1]).effects, press(confirm, k[0], k[1]).nav.focus], [[], "items"]);
   assert.equal(escapesToClose(confirm), 3);
-  assert.deepEqual(reduceMouse(confirm, { button: "left", target: { t: "entry", index: 1 } }, env).effects, [{ type: "change", change: { kind: "deleteTier", index: 0 } }]);
+  assert.deepEqual(reduceMouse(confirm, { button: "left", target: { t: "entry", index: 1 } }, env).effects, [
+    { type: "change", change: { kind: "deleteTier", index: 0 } },
+  ]);
 });
 test("tier operations: add, rename, move and delete rewrite the config and everything that names a tier", () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { defaultTier: "standard", routeSubagents: { enabled: true, byRole: { task: "standard", plan: "x/y" }, byAgentName: { explore: "simple" } } } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({
+      routing: {
+        defaultTier: "standard",
+        routeSubagents: {
+          enabled: true,
+          byRole: { task: "standard", plan: "x/y" },
+          byAgentName: { explore: "simple" },
+        },
+      },
+    }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const names = () => router.cfg.tiers.map((x) => x.name);
@@ -1233,7 +1899,17 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const names = () => router.cfg.tiers.map((x) => x.name);
   const ui = new ConfigUi(
-    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: (c) => router.applyChange(c)[0] },
+    {
+      cfg: () => router.cfg,
+      catalog: () => m.ctx.models.list(),
+      facade: () => m.ctx.models,
+      currentKey: () => "",
+      judges: async () => [],
+      judgeStatus: () => ({}),
+      undo: () => undefined,
+      undoDepth: () => 0,
+      apply: (c) => router.applyChange(c)[0],
+    },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
     () => {},
@@ -1258,7 +1934,10 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
   type("\x15fast\r");
   assert.deepEqual(names(), ["simple", "standard", "complex", "fast"]);
   assert.match(crumb(), /Router › fast/, "the cursor follows the new tier");
-  assert.ok(ui.render(100).some((r) => r.includes("❯ Criteria")), "lands on its Criteria row");
+  assert.ok(
+    ui.render(100).some((r) => r.includes("❯ Criteria")),
+    "lands on its Criteria row",
+  );
   // Rename via the Name row
   downs(6);
   assert.ok(ui.render(100).some((r) => r.includes("❯ Name")));
@@ -1282,7 +1961,10 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
 });
 
 test("undo: restores the config file, tier names, default tier and learned stats, newest change first", () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { defaultTier: "standard", minConfidence: 0.6 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ routing: { defaultTier: "standard", minConfidence: 0.6 } }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
@@ -1298,11 +1980,20 @@ test("undo: restores the config file, tier names, default tier and learned stats
   router.applyChange({ kind: "deleteTier", index: 0 });
   assert.match(router.applyChange({ kind: "deleteTier", index: 0 })[0] ?? "", /at least 2/);
   assert.equal(router.undoDepth(), 3, "refused changes are not recorded");
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["medium", "complex"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["medium", "complex"],
+  );
   assert.equal(router.undoChange(), "delete tier simple");
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "medium", "complex"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["simple", "medium", "complex"],
+  );
   assert.equal(router.undoChange(), "rename standard → medium");
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["simple", "standard", "complex"],
+  );
   assert.equal(router.cfg.routing.defaultTier, "standard");
   assert.equal(router.learning.tiers.standard?.n, 4, "learned stats are back under the old name");
   assert.equal(router.learning.tiers.medium, undefined);
@@ -1334,7 +2025,17 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   router.beginHistory();
   const ui = new ConfigUi(
-    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+    {
+      cfg: () => router.cfg,
+      catalog: () => m.ctx.models.list(),
+      facade: () => m.ctx.models,
+      currentKey: () => "",
+      judges: async () => [],
+      judgeStatus: () => ({}),
+      undo: () => router.undoChange(),
+      undoDepth: () => router.undoDepth(),
+      apply: (c) => router.applyChange(c)[0],
+    },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
     () => {},
@@ -1383,8 +2084,15 @@ test("config: a section of the wrong type falls back to its defaults with a warn
   for (const [body, section] of cases) {
     fs.writeFileSync(file, JSON.stringify(body));
     const { config, warnings } = loadConfig(file);
-    assert.ok(warnings.includes(`${section}: expected an object, using defaults`), `${JSON.stringify(body)} → ${warnings.join(" | ")}`);
-    assert.deepEqual(config, validateConfig(structuredClone(DEFAULT_CONFIG)).config, `${JSON.stringify(body)} loads as the defaults`);
+    assert.ok(
+      warnings.includes(`${section}: expected an object, using defaults`),
+      `${JSON.stringify(body)} → ${warnings.join(" | ")}`,
+    );
+    assert.deepEqual(
+      config,
+      validateConfig(structuredClone(DEFAULT_CONFIG)).config,
+      `${JSON.stringify(body)} loads as the defaults`,
+    );
   }
   // the rest of a file with one bad section still applies
   fs.writeFileSync(file, JSON.stringify({ routing: null, learning: { minSamples: 9 }, tiers: "nope" }));
@@ -1397,15 +2105,25 @@ test("config: a section of the wrong type falls back to its defaults with a warn
     fs.writeFileSync(file, text);
     const r = loadConfig(file);
     assert.equal(r.config.routing.defaultTier, "standard", text);
-    assert.ok(r.warnings.some((x) => x.includes("using defaults")), text);
+    assert.ok(
+      r.warnings.some((x) => x.includes("using defaults")),
+      text,
+    );
   }
 });
 test("handlers never throw: a broken config still registers /router, and a hostile context is contained", async () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: null, circuitBreaker: { failureThreshold: 1 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ routing: null, circuitBreaker: { failureThreshold: 1 } }),
+  );
   const m = mockHost(() => "complex");
   registerAutorouter(m.pi, { gateway: m.gateway });
   await m.commands.router.handler("status", m.ctx);
-  assert.match(JSON.stringify(m.host.messages.at(-1)), /routing: expected an object, using defaults/, "the report names the problem");
+  assert.match(
+    JSON.stringify(m.host.messages.at(-1)),
+    /routing: expected an object, using defaults/,
+    "the report names the problem",
+  );
   // Route one prompt so a retry/fallback has a routed model to blame; opening the circuit notifies through ctx.
   await m.handlers.input({ text: "why does the scheduler deadlock under heavy load?", source: "interactive" }, m.ctx);
   assert.equal(key(m.host.current), "cloud/top");
@@ -1426,7 +2144,8 @@ test("handlers never throw: a broken config still registers /router, and a hosti
     ["before_subagent_spawn", { agent: "x" }],
     ["session_shutdown", {}],
   ];
-  for (const [name, event] of events) await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
+  for (const [name, event] of events)
+    await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
   await assert.doesNotReject(async () => m.commands.router.handler("status", hostile));
 });
 test("config paths: list containers are made from the next segment; unset closes gaps and ignores inherited keys", () => {
@@ -1437,7 +2156,11 @@ test("config paths: list containers are made from the next segment; unset closes
   setPath(o, "routing.routeSubagents.byRole.task", "x/y");
   assert.deepEqual(o.routing, { routeSubagents: { byRole: { task: "x/y" } } });
   setPath(o, "a.1", "x");
-  assert.equal(Array.isArray(o.a) && (o.a as unknown[])[1], "x", "a numeric last segment under a missing parent makes a list");
+  assert.equal(
+    Array.isArray(o.a) && (o.a as unknown[])[1],
+    "x",
+    "a numeric last segment under a missing parent makes a list",
+  );
   const list = { tiers: [{ n: "a" }, { n: "b" }, { n: "c" }] };
   assert.equal(unsetPath(list, "tiers.1"), true);
   assert.deepEqual(list.tiers, [{ n: "a" }, { n: "c" }], "no null hole");
@@ -1458,14 +2181,26 @@ test("/router config set: seeds tiers from the effective ones, refuses changes t
   assert.equal(router.cfg.tiers[0].thinking, "high");
   assert.equal(router.cfg.tiers[1].name, "standard", "the other tiers are untouched");
   const before = fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8");
-  for (const bad of [["set", "tiers", "5"], ["set", "tiers", '["x"]'], ["set", "routing", "null"], ["set", "tiers.1.name", "constructor"]]) {
+  for (const bad of [
+    ["set", "tiers", "5"],
+    ["set", "tiers", '["x"]'],
+    ["set", "routing", "null"],
+    ["set", "tiers.1.name", "constructor"],
+  ]) {
     const refused = plainRows(router.configCommand(bad));
     assert.match(refused, /not saved: /, `${bad.join(" ")} → ${refused}`);
-    assert.equal(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"), before, `${bad.join(" ")} must not touch the file`);
+    assert.equal(
+      fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"),
+      before,
+      `${bad.join(" ")} must not touch the file`,
+    );
   }
   // removing a tier by path is fine down to two tiers; below that the file would stop meaning what it says
   assert.match(plainRows(router.configCommand(["unset", "tiers.2"])), /tiers\.2 reset to default/);
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["simple", "standard"],
+  );
   const two = fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8");
   assert.match(plainRows(router.configCommand(["unset", "tiers.1"])), /not saved: tiers: need at least 2 valid tiers/);
   assert.equal(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"), two);
@@ -1486,7 +2221,10 @@ test("config file writes keep a symlink, the file's mode, and are private when n
   assert.equal(fs.statSync(fresh).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(fresh)).mode & 0o777, 0o700);
   assert.deepEqual(readUserConfig(fresh), { a: 1 });
-  assert.equal(fs.readdirSync(path.dirname(fresh)).some((f) => f.endsWith(".tmp")), false);
+  assert.equal(
+    fs.readdirSync(path.dirname(fresh)).some((f) => f.endsWith(".tmp")),
+    false,
+  );
   fs.rmSync(dir, { recursive: true, force: true });
 });
 test("store: log lines that are not objects are skipped, the log rotates, tail reads stay correct, prompt hashes are keyed", () => {
@@ -1502,16 +2240,30 @@ test("store: log lines that are not objects are skipped, the log rotates, tail r
   const log = new Store(path.join(dir, "log"));
   for (let i = 0; i < 40; i++) log.appendJsonl("d.jsonl", { i, pad: "x".repeat(100) }, 1500);
   assert.ok(fs.existsSync(path.join(dir, "log", "d.jsonl.1")), "rotated");
-  assert.ok(fs.statSync(path.join(dir, "log", "d.jsonl")).size < 3000 && fs.statSync(path.join(dir, "log", "d.jsonl.1")).size < 3000, "both files stay bounded");
+  assert.ok(
+    fs.statSync(path.join(dir, "log", "d.jsonl")).size < 3000 &&
+      fs.statSync(path.join(dir, "log", "d.jsonl.1")).size < 3000,
+    "both files stay bounded",
+  );
   const all = log.readJsonl<{ i: number }>("d.jsonl").map((r) => r.i);
-  assert.deepEqual(all, [...all].sort((a, b) => a - b), "oldest first across the two files");
+  assert.deepEqual(
+    all,
+    [...all].sort((a, b) => a - b),
+    "oldest first across the two files",
+  );
   assert.equal(all.at(-1), 39);
   assert.ok(all.length > 10 && all.length < 40, `older records beyond two files are gone (${all.length} kept)`);
-  assert.deepEqual(log.readJsonl<{ i: number }>("d.jsonl", 3).map((r) => r.i), [37, 38, 39]);
+  assert.deepEqual(
+    log.readJsonl<{ i: number }>("d.jsonl", 3).map((r) => r.i),
+    [37, 38, 39],
+  );
   // a tail read of a big file returns the same newest records as a full read, in order
   const big = new Store(path.join(dir, "big"));
   for (let i = 0; i < 3000; i++) big.appendJsonl("b.jsonl", { i, pad: "y".repeat(300 + (i % 7)) });
-  assert.deepEqual(big.readJsonl<{ i: number }>("b.jsonl", 7).map((r) => r.i), [2993, 2994, 2995, 2996, 2997, 2998, 2999]);
+  assert.deepEqual(
+    big.readJsonl<{ i: number }>("b.jsonl", 7).map((r) => r.i),
+    [2993, 2994, 2995, 2996, 2997, 2998, 2999],
+  );
   assert.equal(big.readJsonl("b.jsonl", 100_000).length, 3000, "a limit larger than the file reads it all");
   // keyed hashes: stable here, different elsewhere, not the plain digest
   const other = new Store(path.join(dir, "other"));
@@ -1532,20 +2284,33 @@ test("decisions carry a keyed prompt hash and the log is rotated by logging.maxB
   const d = await router.route(text, m.ctx, "input");
   assert.equal(d?.promptHash, router.store.keyedHash(normalizeForHash(text)));
   assert.notEqual(d?.promptHash, hash64(normalizeForHash(text)));
-  const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { logging: { maxBytes: 5 } }) as AutorouterConfig);
+  const { warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), { logging: { maxBytes: 5 } }) as AutorouterConfig,
+  );
   assert.ok(warnings.some((w) => /logging\.maxBytes: 5 out of range/.test(w)));
 });
 test("skip patterns: compiled once, matched against the start of the prompt, exponential shapes refused", () => {
-  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { routing: { skipPatterns: ["^wip:", "(a+)+$", "(.*)*x", "(\\d+){2,}", "(ab)+c", "[unclosed"] } }) as AutorouterConfig);
+  const { config, warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), {
+      routing: { skipPatterns: ["^wip:", "(a+)+$", "(.*)*x", "(\\d+){2,}", "(ab)+c", "[unclosed"] },
+    }) as AutorouterConfig,
+  );
   assert.deepEqual(config.routing.skipPatterns, ["^wip:", "(ab)+c"]);
   assert.equal(warnings.filter((w) => /can take exponential time/.test(w)).length, 3);
   assert.equal(warnings.filter((w) => /invalid regex/.test(w)).length, 1);
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { skipPatterns: ["^wip:", "needle"] } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ routing: { skipPatterns: ["^wip:", "needle"] } }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   assert.equal(router.skipReason("wip: half done thought about the parser"), "skipPattern");
   assert.equal(router.skipReason("a normal prompt about the parser"), undefined);
-  assert.equal(router.skipReason(`${"x".repeat(50_000)} needle`), undefined, "only the start of a very long prompt is matched");
+  assert.equal(
+    router.skipReason(`${"x".repeat(50_000)} needle`),
+    undefined,
+    "only the start of a very long prompt is matched",
+  );
   assert.equal(router.skipReason(`needle ${"x".repeat(50_000)}`), "skipPattern");
   const started = performance.now();
   for (let i = 0; i < 200; i++) router.skipReason("another ordinary prompt about the scheduler");
@@ -1563,7 +2328,14 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
   assert.ok(out.startsWith("[redacted:key] start") && out.endsWith("end [redacted:key]"));
   assert.equal(redact("short text with sk-abcdefghijklmnopqrstuvwxyz"), "short text with [redacted:key]");
   const long = "x".repeat(5000);
-  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: [{ name: "a", model: "auto", criteria: long }, { name: "b", model: "auto", criteria: "short" }] }) as AutorouterConfig);
+  const { config, warnings } = validateConfig(
+    deepMerge(structuredClone(DEFAULT_CONFIG), {
+      tiers: [
+        { name: "a", model: "auto", criteria: long },
+        { name: "b", model: "auto", criteria: "short" },
+      ],
+    }) as AutorouterConfig,
+  );
   assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
   assert.ok(warnings.some((w) => /criteria is 5000 characters, cut to 2000/.test(w)));
   assert.equal(config.tiers[1].criteria, "short");
@@ -1571,8 +2343,21 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
 
 test("display width: CJK and emoji take two cells, combining marks none, sequences are one glyph", () => {
   const cases: Array<[string, number]> = [
-    ["plain ascii", 11], ["日本語", 6], ["한국어", 6], ["🔍", 2], ["a🔍b", 4], ["e\u0301", 1], ["👨‍👩‍👧", 2], ["🇯🇵", 2], ["❤️", 2], ["👍🏽", 2],
-    ["◈ ▰▱ ❯ › ✦ ⚖ ⚙ ⬢ ● ○ ✓ ✗ ⊘ ↶ ⏎ ⎋ ⌫ ⌃ ─ │ █ ░", 44], ["ｱｲｳ", 3], ["Ａ", 2], ["a\u200bb", 2], ["", 0],
+    ["plain ascii", 11],
+    ["日本語", 6],
+    ["한국어", 6],
+    ["🔍", 2],
+    ["a🔍b", 4],
+    ["e\u0301", 1],
+    ["👨‍👩‍👧", 2],
+    ["🇯🇵", 2],
+    ["❤️", 2],
+    ["👍🏽", 2],
+    ["◈ ▰▱ ❯ › ✦ ⚖ ⚙ ⬢ ● ○ ✓ ✗ ⊘ ↶ ⏎ ⎋ ⌫ ⌃ ─ │ █ ░", 44],
+    ["ｱｲｳ", 3],
+    ["Ａ", 2],
+    ["a\u200bb", 2],
+    ["", 0],
   ];
   for (const [text, want] of cases) {
     assert.equal(cells(text), want, JSON.stringify(text));
@@ -1588,17 +2373,47 @@ test("display width: CJK and emoji take two cells, combining marks none, sequenc
 });
 test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combining marks and control characters they hold", () => {
   const rnd = lcg(4242);
-  const alphabet = ["a", "b", " ", "日", "本", "語", "🔍", "👨‍👩‍👧", "é", "e\u0301", "🇯🇵", "❤️", "\n", "\t", "\x1b[31m", "\u0000", "—", "◈", "ｱ", "\u200b"];
+  const alphabet = [
+    "a",
+    "b",
+    " ",
+    "日",
+    "本",
+    "語",
+    "🔍",
+    "👨‍👩‍👧",
+    "é",
+    "e\u0301",
+    "🇯🇵",
+    "❤️",
+    "\n",
+    "\t",
+    "\x1b[31m",
+    "\u0000",
+    "—",
+    "◈",
+    "ｱ",
+    "\u200b",
+  ];
   const tag = { fg: (tok: string, s: string) => `<${tok}>${s}</>` };
   for (let n = 0; n < 400; n++) {
     const word = (k: number) => Array.from({ length: k }, () => alphabet[Math.floor(rnd() * alphabet.length)]).join("");
-    const row = [seg(word(1 + Math.floor(rnd() * 12)), "accent"), seg(word(Math.floor(rnd() * 20))), { t: "─", c: "dim", fill: true }];
+    const row = [
+      seg(word(1 + Math.floor(rnd() * 12)), "accent"),
+      seg(word(Math.floor(rnd() * 20))),
+      { t: "─", c: "dim", fill: true },
+    ];
     for (const width of [1, 2, 3, 7, 20, 41]) {
       const laid = layoutRow(row, width);
       const text = laid.map((s) => s.t).join("");
-      assert.ok(Bun.stringWidth(text) <= width, `layoutRow ${JSON.stringify(text)} is ${Bun.stringWidth(text)} cells at width ${width}`);
+      assert.ok(
+        Bun.stringWidth(text) <= width,
+        `layoutRow ${JSON.stringify(text)} is ${Bun.stringWidth(text)} cells at width ${width}`,
+      );
       assert.ok(!/[\x00-\x1f\x7f-\x9f]/.test(text), "no control character survives");
-      const fitted = fitRow(row.slice(0, 2), width).map((s) => s.t).join("");
+      const fitted = fitRow(row.slice(0, 2), width)
+        .map((s) => s.t)
+        .join("");
       assert.equal(Bun.stringWidth(fitted), width, `fitRow pads to exactly ${width}: ${JSON.stringify(fitted)}`);
       const painted = renderRows([row], tag, width)[0];
       assert.ok(cellW(painted) <= width, `renderRows ${JSON.stringify(painted)}`);
@@ -1610,43 +2425,103 @@ test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combin
   assert.equal(out.split("\n").length, 1);
   assert.ok(Bun.stringWidth(out) <= 30 && !out.includes("\x1b"));
   // columns built from user text align by cells
-  const rows = modelsRows({ pool: [{ key: "日本/モデル-1", price: 0, efforts: "low", tiers: [] }, { key: "plain/model", price: 3, efforts: "high", tiers: [] }], totalAvailable: 2, filters: { include: [], exclude: [], maxCost: 0, latestOnly: true }, tiers: [] });
-  const dataRows = plainRows(rows, 100).split("\n").filter((l) => /^\s+[12]\s/.test(l));
+  const rows = modelsRows({
+    pool: [
+      { key: "日本/モデル-1", price: 0, efforts: "low", tiers: [] },
+      { key: "plain/model", price: 3, efforts: "high", tiers: [] },
+    ],
+    totalAvailable: 2,
+    filters: { include: [], exclude: [], maxCost: 0, latestOnly: true },
+    tiers: [],
+  });
+  const dataRows = plainRows(rows, 100)
+    .split("\n")
+    .filter((l) => /^\s+[12]\s/.test(l));
   assert.equal(dataRows.length, 2);
   const startOfPrice = (row: string) => Bun.stringWidth(row.slice(0, row.search(/free|\$3/)));
-  assert.equal(startOfPrice(dataRows[0]), startOfPrice(dataRows[1]), "the price column starts at the same cell in both rows, wide glyphs or not");
+  assert.equal(
+    startOfPrice(dataRows[0]),
+    startOfPrice(dataRows[1]),
+    "the price column starts at the same cell in both rows, wide glyphs or not",
+  );
 });
 test("stored report rows: well-formed ones are drawn, anything else falls back instead of throwing", () => {
-  const good = [[{ t: "a", c: "accent" }, { t: "─", fill: true }], []];
+  const good = [
+    [
+      { t: "a", c: "accent" },
+      { t: "─", fill: true },
+    ],
+    [],
+  ];
   assert.deepEqual(storedRows(good), good);
-  assert.deepEqual(storedRows([[{ t: "x", c: 5, extra: 1, fill: "yes" }]]), [[{ t: "x" }]], "unknown or mistyped fields are dropped");
-  for (const bad of [undefined, null, "rows", {}, [1], [[null]], [[{ c: "accent" }]], [[{ t: 5 }]], [["text"]]]) assert.equal(storedRows(bad), undefined, JSON.stringify(bad));
+  assert.deepEqual(
+    storedRows([[{ t: "x", c: 5, extra: 1, fill: "yes" }]]),
+    [[{ t: "x" }]],
+    "unknown or mistyped fields are dropped",
+  );
+  for (const bad of [undefined, null, "rows", {}, [1], [[null]], [[{ c: "accent" }]], [[{ t: 5 }]], [["text"]]])
+    assert.equal(storedRows(bad), undefined, JSON.stringify(bad));
   const m = mockHost(() => "simple");
-  const renderers: Record<string, (msg: unknown, opts: unknown, theme: unknown) => { render(w: number): string[] } | undefined> = {};
-  registerAutorouter({ ...(m.pi as object), registerMessageRenderer: (type: string, fn: never) => (renderers[type] = fn) } as unknown as ExtensionAPI, { gateway: m.gateway });
+  const renderers: Record<
+    string,
+    (msg: unknown, opts: unknown, theme: unknown) => { render(w: number): string[] } | undefined
+  > = {};
+  registerAutorouter(
+    {
+      ...(m.pi as object),
+      registerMessageRenderer: (type: string, fn: never) => (renderers[type] = fn),
+    } as unknown as ExtensionAPI,
+    { gateway: m.gateway },
+  );
   const draw = renderers["omp-autorouter.report"];
   assert.equal(draw({ details: { rows: "garbage" } }, {}, { fg: (_t: string, s: string) => s }), undefined);
   assert.equal(draw({ details: { rows: [[{ t: 5 }]] } }, {}, { fg: (_t: string, s: string) => s }), undefined);
-  assert.deepEqual(draw({ details: { rows: good } }, {}, { fg: (_t: string, s: string) => s })?.render(10), [" a────────", " "]);
+  assert.deepEqual(draw({ details: { rows: good } }, {}, { fg: (_t: string, s: string) => s })?.render(10), [
+    " a────────",
+    " ",
+  ]);
 });
 test("config UI: a short terminal still reaches every section, keeps the help and message rows, and scrolls the editor to the caret", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
   const mk = (rows: number, over: Partial<ConfigUiHost> = {}) => {
     const cfg = cfgWith({});
-    const host: ConfigUiHost = { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade(), currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), apply: () => undefined, undo: () => undefined, undoDepth: () => 0, ...over };
+    const host: ConfigUiHost = {
+      cfg: () => cfg,
+      catalog: () => CATALOG,
+      facade: () => facade(),
+      currentKey: () => "",
+      judges: async () => [],
+      judgeStatus: () => ({}),
+      apply: () => undefined,
+      undo: () => undefined,
+      undoDepth: () => 0,
+      ...over,
+    };
     const changes: UiChange[] = [];
-    const ui = new ConfigUi({ ...host, apply: (c) => (changes.push(c), host.apply(c)) }, { fg: (_t: string, s: string) => s }, () => ({ columns: 100, rows }), () => {}, () => {});
+    const ui = new ConfigUi(
+      { ...host, apply: (c) => (changes.push(c), host.apply(c)) },
+      { fg: (_t: string, s: string) => s },
+      () => ({ columns: 100, rows }),
+      () => {},
+      () => {},
+    );
     return { ui, changes, screen: (w = 100) => ui.render(w) };
   };
   // 14 terminal rows: the panel has 10 lines; there are 8 sections plus headers
   const { ui, screen, changes } = mk(14);
   for (let i = 0; i < 7; i++) ui.handleInput("\x1b[B"); // → Learning, the last section
   const last = screen();
-  assert.ok(last.some((r) => r.includes("❯ ✦ Learning")), `the selected section is on screen:\n${last.join("\n")}`);
+  assert.ok(
+    last.some((r) => r.includes("❯ ✦ Learning")),
+    `the selected section is on screen:\n${last.join("\n")}`,
+  );
   const row = last.findIndex((r) => r.includes("Learning"));
   ui.handleInput("\x1b[A\x1b[A");
   const mid = screen();
-  assert.ok(mid.some((r) => r.includes("❯ ⚖ Judge")), "scrolled back up with the cursor");
+  assert.ok(
+    mid.some((r) => r.includes("❯ ⚖ Judge")),
+    "scrolled back up with the cursor",
+  );
   const listed = screen();
   const judgeRow = listed.findIndex((r) => r.slice(0, 26).includes("Judge"));
   assert.ok(judgeRow > 0);
@@ -1658,20 +2533,43 @@ test("config UI: a short terminal still reaches every section, keeps the help an
   const warn = mk(14, { apply: () => "tiers[2]: something to say" });
   warn.ui.handleInput("\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[C");
   const tierPage = warn.screen();
-  assert.ok(tierPage.some((r) => r.includes("tiers[2]: something to say")), `warning visible:\n${tierPage.join("\n")}`);
-  assert.ok(tierPage.some((r) => /Ceiling on input\+output|Smallest context|Only consider|Thinking level/.test(r)), "help line visible");
+  assert.ok(
+    tierPage.some((r) => r.includes("tiers[2]: something to say")),
+    `warning visible:\n${tierPage.join("\n")}`,
+  );
+  assert.ok(
+    tierPage.some((r) => /Ceiling on input\+output|Smallest context|Only consider|Thinking level/.test(r)),
+    "help line visible",
+  );
   for (const r of tierPage) assert.ok(cellW(r) <= 100);
   // the criteria editor: 600 characters of CJK, caret at the end, then Home
   const long = "日本語の基準".repeat(100);
-  const ed = mk(30, { cfg: () => cfgWith({ tiers: [{ name: "a", model: "auto", criteria: long }, { name: "b", model: "auto" }] }) });
+  const ed = mk(30, {
+    cfg: () =>
+      cfgWith({
+        tiers: [
+          { name: "a", model: "auto", criteria: long },
+          { name: "b", model: "auto" },
+        ],
+      }),
+  });
   ed.ui.handleInput("\r\x1b[B\r"); // tier a › Criteria → editor
   const atEnd = ed.screen(80);
-  assert.ok(atEnd.some((r) => r.includes("▏")), "the caret is on screen at the end of a long text");
-  assert.ok(atEnd.some((r) => /line \d+\/\d+/.test(r)), "and the footer says where in the text it is");
+  assert.ok(
+    atEnd.some((r) => r.includes("▏")),
+    "the caret is on screen at the end of a long text",
+  );
+  assert.ok(
+    atEnd.some((r) => /line \d+\/\d+/.test(r)),
+    "and the footer says where in the text it is",
+  );
   ed.screen(80).forEach((r) => assert.ok(cellW(r) <= 80, `editor row too wide: ${cellW(r)}`));
   ed.ui.handleInput("\x1b[H"); // Home
   const atStart = ed.screen(80);
-  assert.ok(atStart.some((r) => /▏日本語の基準/.test(r)), "Home scrolls back to the start");
+  assert.ok(
+    atStart.some((r) => /▏日本語の基準/.test(r)),
+    "Home scrolls back to the start",
+  );
   assert.ok(atStart.some((r) => /line 1\//.test(r)));
 });
 test("editor text edits by glyph: the caret never splits an emoji sequence or an accented letter", () => {
@@ -1683,17 +2581,27 @@ test("editor text edits by glyph: the caret never splits an emoji sequence or an
   nav = key(nav, "backspace");
   assert.deepEqual([nav.editor.text, nav.editor.cursor], ["aé", 1], "backspace deletes the whole glyph");
   nav = key(nav, "char", "\u0301"); // a combining acute typed after the 'a'
-  assert.deepEqual([nav.editor.text, nav.editor.cursor], ["a\u0301é", 1], "joins the previous glyph; the caret stays after it");
+  assert.deepEqual(
+    [nav.editor.text, nav.editor.cursor],
+    ["a\u0301é", 1],
+    "joins the previous glyph; the caret stays after it",
+  );
   nav = key(nav, "delete");
   assert.equal(nav.editor.text, "a\u0301", "delete removes the whole next glyph");
 });
 
 test("unknown settings warn with a did-you-mean hint; the defaults and the example config are clean", () => {
   assert.deepEqual(unknownKeyWarnings(DEFAULT_CONFIG), []);
-  assert.deepEqual(unknownKeyWarnings(JSON.parse(fs.readFileSync(new URL("../config.example.json", import.meta.url), "utf8"))), []);
+  assert.deepEqual(
+    unknownKeyWarnings(JSON.parse(fs.readFileSync(new URL("../config.example.json", import.meta.url), "utf8"))),
+    [],
+  );
   const w = unknownKeyWarnings({
     enabeld: true,
-    routing: { minConfidance: 0.6, routeSubagents: { byRole: { anything: "goes" }, byAgentName: { x: "y" }, enabld: true } },
+    routing: {
+      minConfidance: 0.6,
+      routeSubagents: { byRole: { anything: "goes" }, byAgentName: { x: "y" }, enabld: true },
+    },
     evaluator: { omp: { timeoutMS: 100 }, backend: "old" },
     tiers: [{ name: "a", model: "auto", critera: "x", select: { prefr: "best" } }],
     zzzzzzzz: 1,
@@ -1720,7 +2628,10 @@ test("unknown settings warn with a did-you-mean hint; the defaults and the examp
 test("circuit breaker: opens after N failures in a row, half-opens after the cooldown, trial decides", () => {
   let now = 1_000;
   const cfg = { enabled: true, failureThreshold: 2, cooldownMs: 10_000 };
-  const b = new CircuitBreaker(() => cfg, () => now);
+  const b = new CircuitBreaker(
+    () => cfg,
+    () => now,
+  );
   assert.equal(b.failure("a/x", "provider retry"), false);
   assert.equal(b.state("a/x"), "closed");
   assert.equal(b.failure("a/x", "provider retry"), true, "the failure that opens it says so");
@@ -1744,10 +2655,19 @@ test("circuit breaker: opens after N failures in a row, half-opens after the coo
   assert.equal(b.failure("a/y", "f"), false);
   b.failure("b/z", "f");
   b.failure("b/z", "f");
-  assert.deepEqual(b.snapshot().map((s) => [s.key, s.state]), [["b/z", "open"], ["a/y", "closed"]]);
+  assert.deepEqual(
+    b.snapshot().map((s) => [s.key, s.state]),
+    [
+      ["b/z", "open"],
+      ["a/y", "closed"],
+    ],
+  );
   assert.equal(b.reset("b/z"), 1);
   assert.equal(b.reset(), 1);
-  const off = new CircuitBreaker(() => ({ ...cfg, enabled: false }), () => now);
+  const off = new CircuitBreaker(
+    () => ({ ...cfg, enabled: false }),
+    () => now,
+  );
   off.failure("a/x", "f");
   off.failure("a/x", "f");
   assert.equal(off.blocked().size, 0);
@@ -1767,10 +2687,16 @@ test("circuit breaker: blocked models are skipped; auto takes the nearest model 
   const r = resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2"]));
   assert.equal(key(r.model), "local/qwen");
   assert.deepEqual(r.tried, ["cloud/mid-2 (circuit open)", "local/qwen"]);
-  assert.equal(resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2", "local/qwen"])).model, undefined);
+  assert.equal(
+    resolveTier(pinned, 1, cfg, facade(), undefined, undefined, new Set(["cloud/mid-2", "local/qwen"])).model,
+    undefined,
+  );
 });
 test("circuit breaker: retries on the router's model open the circuit; routing then avoids it; manual switches are not blamed", async () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 2, cooldownMs: 60_000 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ circuitBreaker: { failureThreshold: 2, cooldownMs: 60_000 } }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   router.learning = emptyLearning();
@@ -1778,7 +2704,11 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   const d1 = await router.route("rename the variable foo to bar in utils", m.ctx, "input");
   assert.equal(d1?.targetModelId, "local/qwen");
   assert.deepEqual(d1?.tried, ["auto"]);
-  const outcomesLog = () => fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").split("\n").filter((l) => l.includes('"kind":"outcome"') && l.includes('"auto_retry"')).length;
+  const outcomesLog = () =>
+    fs
+      .readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8")
+      .split("\n")
+      .filter((l) => l.includes('"kind":"outcome"') && l.includes('"auto_retry"')).length;
   const retriesBefore = outcomesLog();
   router.onRetry("someone/else", m.ctx); // the session is no longer on the router's pick: not its failure
   assert.equal(router.breaker.state("local/qwen"), "closed");
@@ -1790,12 +2720,19 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   assert.equal(router.breaker.snapshot()[0].failures, 1, "one failure per routed turn");
   await router.route("rename the variable bar to baz in helpers", m.ctx, "input");
   router.onFallback(m.ctx, { from: "some/other-model" });
-  assert.equal(router.breaker.state("local/qwen"), "closed", "a fallback away from a different model is not the router's failure");
+  assert.equal(
+    router.breaker.state("local/qwen"),
+    "closed",
+    "a fallback away from a different model is not the router's failure",
+  );
   router.onFallback(m.ctx, {});
   assert.equal(router.breaker.state("local/qwen"), "closed", "nor is one that does not say what failed");
   router.onFallback(m.ctx, { from: "local/qwen:high" });
   assert.equal(router.breaker.state("local/qwen"), "open", "second failing turn opens the circuit");
-  assert.ok(m.host.notifications.some((n) => /circuit open for local\/qwen \(provider fallback\)/.test(n)), m.host.notifications.join("|"));
+  assert.ok(
+    m.host.notifications.some((n) => /circuit open for local\/qwen \(provider fallback\)/.test(n)),
+    m.host.notifications.join("|"),
+  );
   const d3 = await router.route("rename the variable baz to qux in config", m.ctx, "input");
   assert.notEqual(d3?.targetModelId, "local/qwen");
   assert.ok(d3?.targetModelId, "still routed, to the nearest model");
@@ -1804,9 +2741,19 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   // a clean turn on the model it was moved to clears an earlier, below-threshold failure there; reset closes the open one
   const alt = d3?.targetModelId ?? "";
   router.breaker.failure(alt, "an earlier hiccup");
-  assert.deepEqual(router.breaker.snapshot().filter((x) => x.key === alt).map((x) => [x.state, x.failures]), [["closed", 1]]);
+  assert.deepEqual(
+    router.breaker
+      .snapshot()
+      .filter((x) => x.key === alt)
+      .map((x) => [x.state, x.failures]),
+    [["closed", 1]],
+  );
   router.onAgentEnd([{ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" }], alt, m.ctx);
-  assert.equal(router.breaker.snapshot().some((x) => x.key === alt), false, "the clean turn made the model forget its failure");
+  assert.equal(
+    router.breaker.snapshot().some((x) => x.key === alt),
+    false,
+    "the clean turn made the model forget its failure",
+  );
   assert.match(plainRows(router.breakerView([])), /✗ local\/qwen\s+open, trial in/);
   assert.match(plainRows(router.breakerView(["reset"])), /1 circuit closed/);
   assert.equal(router.breaker.blocked().size, 0);
@@ -1821,12 +2768,28 @@ test("circuit breaker: a turn that ends in an error is a failure, never a clean 
   const turn = async (prompt: string, stopReason: string | undefined, current = "local/qwen") => {
     await router.route(prompt, m.ctx, "input");
     const before = router.learning.tiers.simple?.n ?? 0;
-    router.onAgentEnd(stopReason ? [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "text", text: "answer" }], stopReason }] : [], current, m.ctx);
+    router.onAgentEnd(
+      stopReason
+        ? [
+            { role: "user", content: "x" },
+            { role: "assistant", content: [{ type: "text", text: "answer" }], stopReason },
+          ]
+        : [],
+      current,
+      m.ctx,
+    );
     return (router.learning.tiers.simple?.n ?? 0) - before;
   };
   assert.equal(await turn("rename the variable foo to bar in utils", "error"), 0, "no turn_ok for an errored turn");
-  assert.deepEqual(router.breaker.snapshot().map((s) => [s.key, s.failures, s.lastFailure]), [["local/qwen", 1, "turn ended in an error"]]);
-  assert.equal(await turn("rename the variable bar to baz in helpers", "aborted"), 1, "a user abort is a normal end of turn");
+  assert.deepEqual(
+    router.breaker.snapshot().map((s) => [s.key, s.failures, s.lastFailure]),
+    [["local/qwen", 1, "turn ended in an error"]],
+  );
+  assert.equal(
+    await turn("rename the variable bar to baz in helpers", "aborted"),
+    1,
+    "a user abort is a normal end of turn",
+  );
   assert.equal(await turn("rename the variable baz to qux in config", "length"), 1, "a length cut-off is not an error");
   assert.equal(router.breaker.state("local/qwen"), "closed", "a clean turn cleared the earlier failure");
   assert.equal(await turn("rename the variable qux to foo in tests", "error", "someone/else"), 0);
@@ -1834,7 +2797,11 @@ test("circuit breaker: a turn that ends in an error is a failure, never a clean 
   await turn("rename the variable foo to bar in docs", "error");
   await turn("rename the variable bar to baz in notes", "error");
   assert.equal(router.breaker.state("local/qwen"), "open", "two errored turns in a row open the circuit");
-  assert.equal(await turn("rename the variable baz to qux in scripts", undefined), 1, "a turn with no assistant message at all counts as clean, as before");
+  assert.equal(
+    await turn("rename the variable baz to qux in scripts", undefined),
+    1,
+    "a turn with no assistant message at all counts as clean, as before",
+  );
 });
 
 test("circuit breaker: a refused switch counts as a failure; a clean turn clears the streak", async () => {
@@ -1864,9 +2831,15 @@ test("dry run: classifies and logs, never switches, learns nothing; the session 
   assert.equal(m.host.setModelCalls.length, 0);
   assert.equal(key(m.host.current), "p/start");
   assert.equal(m.host.thinking, "medium");
-  assert.deepEqual([d?.dryRun, d?.wouldSwitch, d?.action, d?.selectedTier, d?.targetModelId, d?.thinking], [true, true, "keep", "complex", "cloud/top", "high"]);
+  assert.deepEqual(
+    [d?.dryRun, d?.wouldSwitch, d?.action, d?.selectedTier, d?.targetModelId, d?.thinking],
+    [true, true, "keep", "complex", "cloud/top", "high"],
+  );
   assert.match(m.host.status, /complex.* dry/);
-  assert.ok(m.host.notifications.some((n) => /dry run.*would switch → cloud\/top high/.test(n)), m.host.notifications.join("|"));
+  assert.ok(
+    m.host.notifications.some((n) => /dry run.*would switch → cloud\/top high/.test(n)),
+    m.host.notifications.join("|"),
+  );
   router.onAgentEnd();
   assert.deepEqual(router.learning.tiers, {}, "no turn_ok outcome for a turn that was not routed");
   assert.match(plainRows(router.feedback(true)), /was a dry run/);
@@ -1894,7 +2867,8 @@ test("/router explain: one decision in full, in the style of the other reports",
   const d = await router.route("explain this decision for me please", m.ctx, "input:interactive");
   router.feedback(false, "too slow");
   const text = plainRows((await router.command("explain", m.ctx)) as never);
-  for (const section of ["Classification", "Learning", "Policy", "Resolution", "Outcome"]) assert.match(text, new RegExp(`── ${section} `));
+  for (const section of ["Classification", "Learning", "Policy", "Resolution", "Outcome"])
+    assert.match(text, new RegExp(`── ${section} `));
   assert.ok(text.includes(`◈ decision  ${d?.id}`));
   assert.match(text, /judge\s+jev\s+·\s+\d+ms/);
   assert.match(text, /◈ complex\s+█+░*\s+0\.900\s+◀ judge/);
@@ -1910,7 +2884,10 @@ test("/router explain: one decision in full, in the style of the other reports",
   assert.match(plainRows(router.logView(5)), new RegExp(`${d?.id}`));
   // below the gate, unresolved and dry decisions explain themselves
   choice = "simple";
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { minConfidence: 0.95, dryRun: true } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ routing: { minConfidence: 0.95, dryRun: true } }),
+  );
   router.reload();
   await router.route("explain the uncertain dry one please", m.ctx, "input");
   const dry = plainRows((await router.command("explain", m.ctx)) as never);
@@ -1920,7 +2897,8 @@ test("/router explain: one decision in full, in the style of the other reports",
   assert.match(dry, /nothing was routed, so there is no outcome/);
   // widths
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
-  for (const w of [24, 60]) for (const r of renderRows(router.explainView(), tag, w)) assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
+  for (const w of [24, 60])
+    for (const r of renderRows(router.explainView(), tag, w)) assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
   assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning> {2}· {2}dry run<\/>/);
 });
 
@@ -1949,9 +2927,15 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
     return warn;
   };
   if (!over.undoDepth) host.undoDepth = () => written;
-  const ui: ConfigUi = new ConfigUi(host, { fg: (_t: string, s: string) => s }, () => ({ columns: 100, rows: 40 }), () => onRender(ui), () => {
-    state.closed = true;
-  });
+  const ui: ConfigUi = new ConfigUi(
+    host,
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => onRender(ui),
+    () => {
+      state.closed = true;
+    },
+  );
   return { ui, state, screen: () => ui.render(100).join("\n") };
 }
 const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
@@ -2077,7 +3061,12 @@ test("editor: configure() always ends the undo history, falls back when the node
   const tui = { size: () => ({ columns: 100, rows: 40 }), requestRender() {} };
   const theme = { fg: (_t: string, s: string) => s };
   const withCustom = (custom: (factory: (...a: unknown[]) => unknown) => Promise<unknown>, models = m.ctx.models) =>
-    ({ ...(m.ctx as object), mode: "tui", models, ui: { ...(m.ctx.ui as object), custom } }) as unknown as ExtensionContext;
+    ({
+      ...(m.ctx as object),
+      mode: "tui",
+      models,
+      ui: { ...(m.ctx.ui as object), custom },
+    }) as unknown as ExtensionContext;
   /** A host that mounts the view and runs `drive` against it; resolves when the view calls done. */
   const mount = (drive: (view: Plain) => void) => (factory: (...a: unknown[]) => unknown) => {
     const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -2087,7 +3076,13 @@ test("editor: configure() always ends the undo history, falls back when the node
   const noNode = async () => undefined;
 
   // 1. the host rejects the dialog: the error surfaces, and later changes are not recorded as undoable
-  await assert.rejects(router.configure(withCustom(async () => Promise.reject(new Error("dialog aborted"))), noNode), /dialog aborted/);
+  await assert.rejects(
+    router.configure(
+      withCustom(async () => Promise.reject(new Error("dialog aborted"))),
+      noNode,
+    ),
+    /dialog aborted/,
+  );
   router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
   assert.equal(router.undoDepth(), 0, "history ended although the dialog failed");
 
@@ -2114,7 +3109,12 @@ test("editor: configure() always ends the undo history, falls back when the node
 
   // 3. the editor itself throws (model catalog unavailable mid-session): it closes, says why, and cleans up
   let afterError: string[] = ["not rendered"];
-  const brokenModels = { ...m.ctx.models, list: () => { throw new Error("catalog unavailable"); } } as typeof m.ctx.models;
+  const brokenModels = {
+    ...m.ctx.models,
+    list: () => {
+      throw new Error("catalog unavailable");
+    },
+  } as typeof m.ctx.models;
   await assert.rejects(
     router.configure(
       withCustom(
@@ -2143,43 +3143,76 @@ test("editor input: bracketed paste is one insert, line breaks become spaces, te
   // pasted into the editor: not executed as keys
   let nav = crit;
   for (const tok of tokenize("\x1b[200~X\nuq \x1b[31mY\x1b[201~")) nav = reduce(nav, parseKey(tok), env).nav;
-  assert.deepEqual([nav.focus, nav.editor.text, nav.editor.cursor], ["editor", "aX uq [31mYb", 11], "newline became a space; letters were text, not commands; control characters dropped");
+  assert.deepEqual(
+    [nav.focus, nav.editor.text, nav.editor.cursor],
+    ["editor", "aX uq [31mYb", 11],
+    "newline became a space; letters were text, not commands; control characters dropped",
+  );
   // on the section list a paste does nothing at all (no `q` to close, no `u` to undo)
   const list = reduce({ ...initialNav() }, { name: "paste", text: "quq" }, env);
   assert.deepEqual([list.effects, list.nav.focus], [[], "sections"]);
   // length limits: criteria 2000, names 24, search 200
-  const big = reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } }, { name: "paste", text: "日".repeat(5000) }, env).nav;
+  const big = reduce(
+    { ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } },
+    { name: "paste", text: "日".repeat(5000) },
+    env,
+  ).nav;
   assert.equal(graphemes(big.editor.text).length, 2000);
   const full = reduce(big, { name: "char", char: "x" }, env).nav;
   assert.equal(full.editor.text, big.editor.text, "typing past the limit is ignored");
-  const name = reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "rename" } }, { name: "paste", text: "a".repeat(100) }, env).nav;
+  const name = reduce(
+    { ...crit, editor: { text: "", cursor: 0, purpose: "rename" } },
+    { name: "paste", text: "a".repeat(100) },
+    env,
+  ).nav;
   assert.equal(name.editor.text.length, 24);
   const search = reduce({ ...initialNav(), focus: "picker" }, { name: "paste", text: "q".repeat(500) }, env).nav;
   assert.equal(search.picker.query.length, 200);
   // a 200 KB paste is one edit, not 200,000 reductions
   const started = performance.now();
-  reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } }, { name: "paste", text: "z".repeat(200_000) }, env);
+  reduce(
+    { ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } },
+    { name: "paste", text: "z".repeat(200_000) },
+    env,
+  );
   assert.ok(performance.now() - started < 100, `paste took ${Math.round(performance.now() - started)}ms`);
   // Alt/Super chords are not text and not commands; a lone Esc still is Esc
-  for (const seq of ["\x1b[113;3u", "\x1b[117;9u", "\x1b[98;3u", "\x1bb", "\x1bq", "\x1bu"]) assert.equal(parseKey(seq).name, "other", JSON.stringify(seq));
+  for (const seq of ["\x1b[113;3u", "\x1b[117;9u", "\x1b[98;3u", "\x1bb", "\x1bq", "\x1bu"])
+    assert.equal(parseKey(seq).name, "other", JSON.stringify(seq));
   assert.deepEqual(tokenize("\x1bb\x1b"), ["\x1bb", "\x1b"]);
   assert.equal(parseKey("\x1b").name, "esc");
   assert.equal(parseKey("\x1b[113;5u").name, "other", "Ctrl+q is not a command here");
   assert.equal(parseKey("\x1b[113;2u").char, "Q", "Shift is still a capital letter");
-  const alt = reduce({ ...initialNav(), focus: "editor", editor: { text: "keep", cursor: 4, purpose: "criteria" } }, parseKey("\x1bb"), env);
+  const alt = reduce(
+    { ...initialNav(), focus: "editor", editor: { text: "keep", cursor: 4, purpose: "criteria" } },
+    parseKey("\x1bb"),
+    env,
+  );
   assert.deepEqual([alt.nav.focus, alt.nav.editor.text], ["editor", "keep"], "Alt+b does not cancel the editor");
 });
 test("editor undo: ⌃Z keeps typed text when there is nothing to undo, and leaves the field when there is", () => {
   const nothing = stubEnv(4, [4], () => 3, false);
   const some = stubEnv(4, [4], () => 3, true);
-  const editing: Nav = { ...initialNav(), focus: "editor", editor: { text: "half written criteria", cursor: 4, purpose: "criteria" } };
+  const editing: Nav = {
+    ...initialNav(),
+    focus: "editor",
+    editor: { text: "half written criteria", cursor: 4, purpose: "criteria" },
+  };
   const typing: Nav = { ...initialNav(), focus: "picker", picker: { query: "claude", cursor: 0 } };
   for (const nav of [editing, typing, { ...initialNav(), focus: "confirm" as const }]) {
     const kept = reduce(nav, { name: "ctrl-z" }, nothing);
     assert.deepEqual([kept.effects, kept.nav], [[], nav], `nothing to undo in ${nav.focus}: state untouched`);
     const clicked = reduceMouse(nav, { button: "left", target: { t: "undo" } }, nothing);
     assert.deepEqual([clicked.effects, clicked.nav], [[], nav]);
-    for (const r of [reduce(nav, { name: "ctrl-z" }, some), reduceMouse(nav, { button: "left", target: { t: "undo" } }, some)]) assert.deepEqual([r.effects, r.nav.focus], [[{ type: "undo" }], "items"], `${nav.focus} is left when something is undone`);
+    for (const r of [
+      reduce(nav, { name: "ctrl-z" }, some),
+      reduceMouse(nav, { button: "left", target: { t: "undo" } }, some),
+    ])
+      assert.deepEqual(
+        [r.effects, r.nav.focus],
+        [[{ type: "undo" }], "items"],
+        `${nav.focus} is left when something is undone`,
+      );
   }
   // on the lists, an empty history still reports "nothing to undo" through the effect
   assert.deepEqual(reduce(initialNav(), { name: "ctrl-z" }, nothing).effects, [{ type: "undo" }]);
@@ -2190,24 +3223,45 @@ test("editor: undo by footer click while the criteria editor is open cannot save
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   router.beginHistory();
   const ui = new ConfigUi(
-    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+    {
+      cfg: () => router.cfg,
+      catalog: () => m.ctx.models.list(),
+      facade: () => m.ctx.models,
+      currentKey: () => "",
+      judges: async () => [],
+      judgeStatus: () => ({}),
+      undo: () => router.undoChange(),
+      undoDepth: () => router.undoDepth(),
+      apply: (c) => router.applyChange(c)[0],
+    },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
     () => {},
     () => {},
   );
   const screen = () => ui.render(100);
-  const rankUp = () => { /* Rank row of the simple tier */ ui.handleInput("\r" + "\x1b[B".repeat(8) + "\x1b[C"); };
+  const rankUp = () => {
+    /* Rank row of the simple tier */ ui.handleInput("\r" + "\x1b[B".repeat(8) + "\x1b[C");
+  };
   // simple is the lowest tier: moving it up swaps it with standard
   rankUp();
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["standard", "simple", "complex"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["standard", "simple", "complex"],
+  );
   assert.ok(screen().some((r) => r.includes("1 saved")));
   // ← on the same row now moves it back down (a real change), then ← again at the bottom is a no-op: not counted
   ui.handleInput("\x1b[D");
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"]);
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["simple", "standard", "complex"],
+  );
   ui.handleInput("\x1b[D\x1b[D\x1b[D");
   assert.equal(router.undoDepth(), 2, "two real changes in the history");
-  assert.ok(screen().some((r) => r.includes("2 saved")), `refused edits are not counted:\n${screen().join("\n")}`);
+  assert.ok(
+    screen().some((r) => r.includes("2 saved")),
+    `refused edits are not counted:\n${screen().join("\n")}`,
+  );
   // move simple up, open its Criteria editor (the tier now sits at index 1), then click undo in the footer
   ui.handleInput("\x1b[C"); // simple up again: [standard, simple, complex], cursor follows to index 1
   ui.handleInput("\x1b[A".repeat(7)); // Rank (item 8) → Criteria (item 1)
@@ -2217,16 +3271,45 @@ test("editor: undo by footer click while the criteria editor is open cannot save
   const rows = screen();
   const footer = rows.findIndex((r) => r.includes("↶ undo"));
   ui.handleMouse({ row: footer, col: rows[footer].indexOf("↶"), button: "left", action: "press" });
-  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"], "the move was undone");
-  assert.doesNotMatch(screen()[0], /Criteria/, "the editor was left, so Enter cannot save its text onto whichever tier is at that index now");
+  assert.deepEqual(
+    router.cfg.tiers.map((x) => x.name),
+    ["simple", "standard", "complex"],
+    "the move was undone",
+  );
+  assert.doesNotMatch(
+    screen()[0],
+    /Criteria/,
+    "the editor was left, so Enter cannot save its text onto whichever tier is at that index now",
+  );
   ui.handleInput("\r");
-  assert.ok(router.cfg.tiers.every((x) => !x.criteria.includes("XYZ")), "no tier received the half-typed text");
+  assert.ok(
+    router.cfg.tiers.every((x) => !x.criteria.includes("XYZ")),
+    "no tier received the half-typed text",
+  );
   router.endHistory();
 });
 
 test("config UI against the real router: random key and mouse storms keep the config valid, the widths right, and Esc working", () => {
   const file = process.env.OMP_AUTOROUTER_CONFIG!;
-  const keys = [...ALL_KEYS, "\r", "\r", "\r", "\x1b[C", "\x1b[C", "\x1b[D", "\x7f", "u", "y", "\x1b[B", "\x1b[B", "\x1b[A", "a", "b", "e", "w"];
+  const keys = [
+    ...ALL_KEYS,
+    "\r",
+    "\r",
+    "\r",
+    "\x1b[C",
+    "\x1b[C",
+    "\x1b[D",
+    "\x7f",
+    "u",
+    "y",
+    "\x1b[B",
+    "\x1b[B",
+    "\x1b[A",
+    "a",
+    "b",
+    "e",
+    "w",
+  ];
   for (let seed = 1; seed <= 40; seed++) {
     fs.writeFileSync(file, JSON.stringify({}));
     const m = mockHost(() => "simple");
@@ -2236,7 +3319,17 @@ test("config UI against the real router: random key and mouse storms keep the co
     let closed = false;
     const rows = [14, 20, 30, 40][seed % 4];
     const ui = new ConfigUi(
-      { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => key(m.host.current) ?? "", judges: async () => (seed % 5 === 0 ? Promise.reject(new Error("down")) : [{ id: "typesafe/jev-1" }]), judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+      {
+        cfg: () => router.cfg,
+        catalog: () => m.ctx.models.list(),
+        facade: () => m.ctx.models,
+        currentKey: () => key(m.host.current) ?? "",
+        judges: async () => (seed % 5 === 0 ? Promise.reject(new Error("down")) : [{ id: "typesafe/jev-1" }]),
+        judgeStatus: () => ({}),
+        undo: () => router.undoChange(),
+        undoDepth: () => router.undoDepth(),
+        apply: (c) => router.applyChange(c)[0],
+      },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows }),
       () => {},
@@ -2248,7 +3341,12 @@ test("config UI against the real router: random key and mouse storms keep the co
     const trace: string[] = [];
     for (let i = 0; i < 120 && !closed; i++) {
       if (rnd() < 0.3) {
-        const ev = { row: Math.floor(rnd() * (rows - 2)), col: Math.floor(rnd() * width), button: ["left", "left", "right", "wheel-up", "wheel-down"][Math.floor(rnd() * 5)], action: "press" };
+        const ev = {
+          row: Math.floor(rnd() * (rows - 2)),
+          col: Math.floor(rnd() * width),
+          button: ["left", "left", "right", "wheel-up", "wheel-down"][Math.floor(rnd() * 5)],
+          action: "press",
+        };
         trace.push(JSON.stringify(ev));
         ui.handleMouse(ev);
       } else {
@@ -2256,14 +3354,28 @@ test("config UI against the real router: random key and mouse storms keep the co
         trace.push(JSON.stringify(k));
         ui.handleInput(k);
       }
-      for (const line of ui.render(width)) assert.ok(cellW(line) <= width, `row too wide at ${width} (seed ${seed}): ${line}`);
+      for (const line of ui.render(width))
+        assert.ok(cellW(line) <= width, `row too wide at ${width} (seed ${seed}): ${line}`);
       // whatever happened, what is on disk is a valid config the router can use
       const onDisk = JSON.parse(fs.readFileSync(file, "utf8"));
       const loaded = loadConfig(file);
-      assert.ok(loaded.config.tiers.length >= 2, `fewer than two tiers on disk (seed ${seed}): ${trace.slice(-6).join(" ")}`);
-      assert.ok(loaded.config.tiers.some((t) => t.name === loaded.config.routing.defaultTier), `defaultTier names no tier (seed ${seed})`);
-      assert.ok(!loaded.warnings.some((w) => /need at least 2|reserved name|duplicate name|expected an object/.test(w)), `${loaded.warnings.join("|")} (seed ${seed})`);
-      assert.deepEqual(router.cfg.tiers.map((t) => t.name), loaded.config.tiers.map((t) => t.name), "the router follows the file");
+      assert.ok(
+        loaded.config.tiers.length >= 2,
+        `fewer than two tiers on disk (seed ${seed}): ${trace.slice(-6).join(" ")}`,
+      );
+      assert.ok(
+        loaded.config.tiers.some((t) => t.name === loaded.config.routing.defaultTier),
+        `defaultTier names no tier (seed ${seed})`,
+      );
+      assert.ok(
+        !loaded.warnings.some((w) => /need at least 2|reserved name|duplicate name|expected an object/.test(w)),
+        `${loaded.warnings.join("|")} (seed ${seed})`,
+      );
+      assert.deepEqual(
+        router.cfg.tiers.map((t) => t.name),
+        loaded.config.tiers.map((t) => t.name),
+        "the router follows the file",
+      );
       void onDisk;
     }
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");
@@ -2291,7 +3403,11 @@ done
   try {
     const gw = new StdioGateway([script]);
     const out = (await gw.request("/v1/models", undefined, { timeoutMs: 5000 })).body as { bun: string };
-    assert.equal(out.bun, "unset", "the child must not inherit BUN_BE_BUN (it would turn the omp binary into the Bun CLI)");
+    assert.equal(
+      out.bun,
+      "unset",
+      "the child must not inherit BUN_BE_BUN (it would turn the omp binary into the Bun CLI)",
+    );
     gw.close();
   } finally {
     if (before === undefined) delete process.env.BUN_BE_BUN;
@@ -2300,27 +3416,46 @@ done
   fs.rmSync(dir, { recursive: true, force: true });
 });
 test("prompt excerpts are redacted in the decision log and kept out of the session entry; the default gateway command is the omp binary", async () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ logging: { promptExcerpts: true, excerptChars: 300 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ logging: { promptExcerpts: true, excerptChars: 300 } }),
+  );
   fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
-  await router.route("rename foo to bar, DB_PASSWORD=hunter2hunter2 and Authorization: Bearer abc.def.ghi.jkl", m.ctx, "input");
+  await router.route(
+    "rename foo to bar, DB_PASSWORD=hunter2hunter2 and Authorization: Bearer abc.def.ghi.jkl",
+    m.ctx,
+    "input",
+  );
   const logged = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8");
-  assert.match(logged, /"excerpt":"rename foo to bar, DB_PASSWORD=\[redacted\] and Authorization: Bearer \[redacted\]"/);
+  assert.match(
+    logged,
+    /"excerpt":"rename foo to bar, DB_PASSWORD=\[redacted\] and Authorization: Bearer \[redacted\]"/,
+  );
   assert.ok(!logged.includes("hunter2hunter2") && !logged.includes("abc.def.ghi"));
-  assert.ok(m.host.entries.length === 1 && !JSON.stringify(m.host.entries[0]).includes("excerpt"), "the session entry carries no prompt text");
+  assert.ok(
+    m.host.entries.length === 1 && !JSON.stringify(m.host.entries[0]).includes("excerpt"),
+    "the session entry carries no prompt text",
+  );
   const cmd = defaultGatewayCommand();
   assert.deepEqual(cmd.slice(1), ["auth-gateway", "stdio"]);
   assert.ok(cmd[0] === process.execPath || cmd[0] === "omp");
 });
 test("circuit breaker at the router level: after the cooldown the next switch is a trial that closes or reopens the circuit", async () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ circuitBreaker: { failureThreshold: 1, cooldownMs: 10_000 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ circuitBreaker: { failureThreshold: 1, cooldownMs: 10_000 } }),
+  );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   router.learning = emptyLearning();
   router.saveLearning();
   let clock = 1_000_000;
-  (router as { breaker: CircuitBreaker }).breaker = new CircuitBreaker(() => router.cfg.circuitBreaker, () => clock);
+  (router as { breaker: CircuitBreaker }).breaker = new CircuitBreaker(
+    () => router.cfg.circuitBreaker,
+    () => clock,
+  );
   const route = (p: string) => router.route(p, m.ctx, "input");
   assert.equal((await route("rename the variable foo to bar in utils"))?.targetModelId, "local/qwen");
   router.onRetry("local/qwen", m.ctx); // one failure opens it (threshold 1)
@@ -2338,7 +3473,11 @@ test("circuit breaker at the router level: after the cooldown the next switch is
   clock += 1;
   const second = await route("rename the variable qux to foo in tests");
   assert.equal(second?.targetModelId, "local/qwen");
-  router.onAgentEnd([{ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" }], "local/qwen", m.ctx);
+  router.onAgentEnd(
+    [{ role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" }],
+    "local/qwen",
+    m.ctx,
+  );
   assert.equal(router.breaker.snapshot().length, 0, "a clean trial turn closes the circuit and forgets the failures");
   assert.equal((await route("rename the variable foo to bar in docs"))?.targetModelId, "local/qwen");
 });
@@ -2348,19 +3487,46 @@ test("host constraint: the only top-level imports of omp's own packages are type
   assert.ok(sources.length > 10);
   const offenders: string[] = [];
   for (const file of sources) {
-    fs.readFileSync(path.join(dir, file), "utf8").split("\n").forEach((line, i) => {
-      if (/^\s*(?:import|export)\b[^"']*from\s+["']@oh-my-pi\//.test(line) && !/^\s*import\s+type\b/.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
-      if (/^\s*import\s+["']@oh-my-pi\//.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
-    });
+    fs.readFileSync(path.join(dir, file), "utf8")
+      .split("\n")
+      .forEach((line, i) => {
+        if (/^\s*(?:import|export)\b[^"']*from\s+["']@oh-my-pi\//.test(line) && !/^\s*import\s+type\b/.test(line))
+          offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+        if (/^\s*import\s+["']@oh-my-pi\//.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+      });
   }
   // configview.tsx is the one runtime user, and index.ts only ever loads it through import()
-  assert.deepEqual(offenders.filter((o) => !o.startsWith("configview.tsx:")), []);
-  assert.equal(offenders.filter((o) => o.startsWith("configview.tsx:")).length, 1, "configview.tsx imports only the JSX runtime's signal");
+  assert.deepEqual(
+    offenders.filter((o) => !o.startsWith("configview.tsx:")),
+    [],
+  );
+  assert.equal(
+    offenders.filter((o) => o.startsWith("configview.tsx:")).length,
+    1,
+    "configview.tsx imports only the JSX runtime's signal",
+  );
   const index = fs.readFileSync(path.join(dir, "index.ts"), "utf8");
   assert.ok(!/^import[^\n]*configview/m.test(index), "index.ts must not import configview.tsx statically");
 });
 test("parseCliValue: JSON when it parses, the raw text otherwise", () => {
-  assert.deepEqual(["0.6", "true", "null", '["a","b"]', '{"x":1}', '"quoted"', "auto", "@slow", "provider/model", "  7  ", "", "1e3", "nan"].map(parseCliValue), [0.6, true, null, ["a", "b"], { x: 1 }, "quoted", "auto", "@slow", "provider/model", 7, "", 1000, "nan"]);
+  assert.deepEqual(
+    [
+      "0.6",
+      "true",
+      "null",
+      '["a","b"]',
+      '{"x":1}',
+      '"quoted"',
+      "auto",
+      "@slow",
+      "provider/model",
+      "  7  ",
+      "",
+      "1e3",
+      "nan",
+    ].map(parseCliValue),
+    [0.6, true, null, ["a", "b"], { x: 1 }, "quoted", "auto", "@slow", "provider/model", 7, "", 1000, "nan"],
+  );
 });
 
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
@@ -2371,7 +3537,17 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     const rnd = lcg(seed * 7919);
     let closed = false;
     const ui = new ConfigUi(
-      { cfg: () => cfg, catalog: () => CATALOG, facade: () => facade, currentKey: () => "local/qwen", judges: async () => [{ id: "typesafe/jev-1" }], judgeStatus: () => ({}), undo: () => undefined, undoDepth: () => 0, apply: () => undefined },
+      {
+        cfg: () => cfg,
+        catalog: () => CATALOG,
+        facade: () => facade,
+        currentKey: () => "local/qwen",
+        judges: async () => [{ id: "typesafe/jev-1" }],
+        judgeStatus: () => ({}),
+        undo: () => undefined,
+        undoDepth: () => 0,
+        apply: () => undefined,
+      },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
       () => {},
@@ -2381,7 +3557,13 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     );
     const width = [24, 50, 64, 100][seed % 4];
     for (let i = 0; i < 80 && !closed; i++) {
-      if (rnd() < 0.3) ui.handleMouse({ row: Math.floor(rnd() * 28), col: Math.floor(rnd() * 100), button: ["left", "right", "wheel-up", "wheel-down", "middle"][Math.floor(rnd() * 5)], action: rnd() < 0.8 ? "press" : "release" });
+      if (rnd() < 0.3)
+        ui.handleMouse({
+          row: Math.floor(rnd() * 28),
+          col: Math.floor(rnd() * 100),
+          button: ["left", "right", "wheel-up", "wheel-down", "middle"][Math.floor(rnd() * 5)],
+          action: rnd() < 0.8 ? "press" : "release",
+        });
       else ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
       for (const line of ui.render(width)) assert.ok(cellW(line) <= width, `row too wide at ${width} (seed ${seed})`);
     }
@@ -2392,10 +3574,18 @@ test("config UI: random key storms never throw, never overflow the width, and Es
 
 test("woven layout: status sits after model in the active preset, keeping its segments and options", () => {
   const presets = {
-    default: { leftSegments: ["pi", "vim", "model", "mode", "path"], rightSegments: ["session_name"], segmentOptions: { model: { showThinkingLevel: true } } },
+    default: {
+      leftSegments: ["pi", "vim", "model", "mode", "path"],
+      rightSegments: ["session_name"],
+      segmentOptions: { model: { showThinkingLevel: true } },
+    },
     minimal: { leftSegments: ["vim", "path", "git"], rightSegments: [] },
   };
-  const user = { leftSegments: ["vim", "model"], rightSegments: ["cost"], segmentOptions: { path: { abbreviate: false } } };
+  const user = {
+    leftSegments: ["vim", "model"],
+    rightSegments: ["cost"],
+    segmentOptions: { path: { abbreviate: false } },
+  };
   assert.deepEqual(wovenLayout("default", presets, user), {
     kind: "woven",
     layout: {
@@ -2405,8 +3595,16 @@ test("woven layout: status sits after model in the active preset, keeping its se
     },
   });
   const left = (w: Weave) => (w.kind === "woven" ? w.layout.leftSegments : w.kind);
-  assert.deepEqual(left(wovenLayout("minimal", presets, user)), ["vim", "path", "git", "status"], "no model segment: append");
-  assert.deepEqual(left(wovenLayout("custom", presets, user)), ["vim", "model", "status"], "custom uses the user's lists");
+  assert.deepEqual(
+    left(wovenLayout("minimal", presets, user)),
+    ["vim", "path", "git", "status"],
+    "no model segment: append",
+  );
+  assert.deepEqual(
+    left(wovenLayout("custom", presets, user)),
+    ["vim", "model", "status"],
+    "custom uses the user's lists",
+  );
   assert.equal(left(wovenLayout("custom", presets, { ...user, rightSegments: ["status"] })), "present");
   // A preset the table does not know is never rebuilt from the settings' lists (they are not the preset's).
   assert.equal(left(wovenLayout("nerd", presets, user)), "unknown");
@@ -2414,23 +3612,44 @@ test("woven layout: status sits after model in the active preset, keeping its se
 });
 
 test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias up a tier, adequate only decays the gate", async () => {
-  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { judgeScoring: true, minSamples: 0, lr: 0.5, autoPositiveWeight: 0 } }));
+  fs.writeFileSync(
+    process.env.OMP_AUTOROUTER_CONFIG!,
+    JSON.stringify({ learning: { judgeScoring: true, minSamples: 0, lr: 0.5, autoPositiveWeight: 0 } }),
+  );
   fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
   const verdicts = ["insufficient", "adequate"];
   const gw = new FakeGateway((_p, body) => {
-    const b = body as { questions: Record<string, unknown>; state: { current_task: string; recent_messages: Array<{ content: string }> } };
+    const b = body as {
+      questions: Record<string, unknown>;
+      state: { current_task: string; recent_messages: Array<{ content: string }> };
+    };
     assert.ok(b.questions.verdict && !b.questions.tier);
     assert.match(b.state.recent_messages[0].content, /the answer/);
-    assert.ok(!b.state.recent_messages[0].content.includes("AKIAABCDEFGHIJKLMNOP"), "the answer is redacted before the judge sees it");
+    assert.ok(
+      !b.state.recent_messages[0].content.includes("AKIAABCDEFGHIJKLMNOP"),
+      "the answer is redacted before the judge sees it",
+    );
     assert.ok(!b.state.current_task.includes("sk-abcdefghijklmnopqrstuv"), "prompt redacted");
-    return { status: 200, body: { model: "jev", answers: { verdict: { type: "choice", choice: verdicts.shift(), confidence: 0.9 } } } };
+    return {
+      status: 200,
+      body: { model: "jev", answers: { verdict: { type: "choice", choice: verdicts.shift(), confidence: 0.9 } } },
+    };
   });
   const m = mockHost(() => "complex");
   // Classification uses the mock host's gateway; verdicts come from `gw` (same client, so route through one gateway).
-  const router = new Autorouter(m.pi, { gateway: new FakeGateway((path, body) => ((body as { questions: Record<string, unknown> }).questions.verdict ? gw.request(path, body) as never : m.gateway.request(path, body) as never)) });
+  const router = new Autorouter(m.pi, {
+    gateway: new FakeGateway((path, body) =>
+      (body as { questions: Record<string, unknown> }).questions.verdict
+        ? (gw.request(path, body) as never)
+        : (m.gateway.request(path, body) as never),
+    ),
+  });
   router.learning = emptyLearning(); // learning.json persists across tests in the shared state dir
   router.saveLearning();
-  const answer = [{ role: "user", content: "x" }, { role: "assistant", content: [{ type: "text", text: "the answer, using key AKIAABCDEFGHIJKLMNOP" }] }];
+  const answer = [
+    { role: "user", content: "x" },
+    { role: "assistant", content: [{ type: "text", text: "the answer, using key AKIAABCDEFGHIJKLMNOP" }] },
+  ];
   await router.route("design the sharding scheme sk-abcdefghijklmnopqrstuv", m.ctx, "input");
   const p1 = (router as unknown as { pending: never }).pending;
   router.onAgentEnd(answer); // fire-and-forget scoring starts here
@@ -2439,8 +3658,19 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   await router.route("design the replication scheme", m.ctx, "input");
   const p2 = (router as unknown as { pending: never }).pending;
   await router.judgeTurn(p2, answer);
-  const outs = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.kind === "outcome");
-  assert.deepEqual(outs.filter((o) => o.source.startsWith("judge")).map((o) => [o.source, o.reward]), [["judge_insufficient", -0.5], ["judge_ok", 0.1]]);
+  const outs = fs
+    .readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .filter((r) => r.kind === "outcome");
+  assert.deepEqual(
+    outs.filter((o) => o.source.startsWith("judge")).map((o) => [o.source, o.reward]),
+    [
+      ["judge_insufficient", -0.5],
+      ["judge_ok", 0.1],
+    ],
+  );
   assert.equal(router.learning.tiers.complex.negative, 1, "negative verdict recorded");
   assert.equal(router.learning.tiers.complex.bias, 0, "insufficient on the top tier has no tier above to shift to");
   const before = structuredClone(router.learning.tiers.complex);
@@ -2457,9 +3687,15 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
   applyReward(s, cfg, "standard", 0.1, "judge_ok");
   assert.equal(s.tiers.standard.bias, bias, "adequate leaves bias alone on a tier where it could move");
   assert.ok(s.tiers.standard.gate < gate, "and lowers the gate");
-  assert.equal(Math.round((gate - s.tiers.standard.gate) * 1e9) / 1e9, Math.round(((cfg.learning.gateLr * 0.1) / 2) * 1e9) / 1e9);
+  assert.equal(
+    Math.round((gate - s.tiers.standard.gate) * 1e9) / 1e9,
+    Math.round(((cfg.learning.gateLr * 0.1) / 2) * 1e9) / 1e9,
+  );
   applyReward(s, cfg, "standard", -0.5, "judge_insufficient");
-  assert.ok(s.tiers.standard.bias < bias && s.tiers.complex.bias > 0, "insufficient moves bias from standard up to complex");
+  assert.ok(
+    s.tiers.standard.bias < bias && s.tiers.complex.bias > 0,
+    "insufficient moves bias from standard up to complex",
+  );
   const gateAfter = s.tiers.standard.gate;
   applyReward(s, cfg, "standard", -0.5, "judge_overkill");
   assert.ok(s.tiers.simple.bias > 0, "overkill moves bias down to simple");
@@ -2483,16 +3719,35 @@ test("switch targets must fit the live context and attachments", () => {
   const big = { contextTokens: 200_000, images: false };
   assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, big).model), "cloud/mid-2");
   // Unknown window passes; an image turn skips text-only models.
-  const withImages = [{ ...qwen, input: ["text"] }, { ...mid, input: ["text", "image"] }, { ...top, input: ["text", "image"] }];
-  const imgCfg = cfgWith({ tiers: [{ name: "a", model: ["local/qwen", "cloud/mid-2"] }, { name: "b", model: "auto" }] });
-  const r = resolveTier(imgCfg.tiers[0], 0, imgCfg, { list: () => withImages, resolve: (s: string) => withImages.find((m) => key(m) === s) }, undefined, { contextTokens: 10, images: true });
+  const withImages = [
+    { ...qwen, input: ["text"] },
+    { ...mid, input: ["text", "image"] },
+    { ...top, input: ["text", "image"] },
+  ];
+  const imgCfg = cfgWith({
+    tiers: [
+      { name: "a", model: ["local/qwen", "cloud/mid-2"] },
+      { name: "b", model: "auto" },
+    ],
+  });
+  const r = resolveTier(
+    imgCfg.tiers[0],
+    0,
+    imgCfg,
+    { list: () => withImages, resolve: (s: string) => withImages.find((m) => key(m) === s) },
+    undefined,
+    { contextTokens: 10, images: true },
+  );
   assert.equal(key(r.model), "cloud/mid-2");
   assert.deepEqual(r.tried, ["local/qwen (no image input)", "cloud/mid-2"]);
   // Every known window is too small; only cloud/top (window unknown) remains, and it is reasoning-capable.
   const huge = resolveTier(cfg.tiers[2], 2, cfg, facade(), undefined, { contextTokens: 5_000_000, images: false });
   assert.equal(key(huge.model), "cloud/top");
   const sized = CATALOG.map((m) => ({ ...m, contextWindow: m.contextWindow ?? 200_000 }));
-  assert.equal(resolveTier(cfg.tiers[2], 2, cfg, facade(sized), undefined, { contextTokens: 5_000_000, images: false }).model, undefined);
+  assert.equal(
+    resolveTier(cfg.tiers[2], 2, cfg, facade(sized), undefined, { contextTokens: 5_000_000, images: false }).model,
+    undefined,
+  );
 });
 test("the model the session is on never fails the context check (staying forces no compaction)", () => {
   const cfg = cfgWith({});
@@ -2501,14 +3756,20 @@ test("the model the session is on never fails the context check (staying forces 
   assert.equal(key(resolveTier(cfg.tiers[0], 0, cfg, facade(), undefined, needs).model), "local/qwen");
   // Image check still applies to the current model.
   const textOnly = CATALOG.map((m) => (m.id === "qwen" ? { ...m, input: ["text"] } : m));
-  assert.notEqual(key(resolveTier(cfg.tiers[0], 0, cfg, facade(textOnly), undefined, { ...needs, images: true }).model), "local/qwen");
+  assert.notEqual(
+    key(resolveTier(cfg.tiers[0], 0, cfg, facade(textOnly), undefined, { ...needs, images: true }).model),
+    "local/qwen",
+  );
 });
 test("clean turns never move bias, however many; they only let a raised gate decay", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.5 } });
   const s = emptyLearning();
   for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok");
   assert.equal(s.tiers.simple.n, 500);
-  assert.deepEqual(tierParams(s, cfg), { bias: { simple: 0, standard: 0, complex: 0 }, gates: { simple: 0, standard: 0, complex: 0 } });
+  assert.deepEqual(tierParams(s, cfg), {
+    bias: { simple: 0, standard: 0, complex: 0 },
+    gates: { simple: 0, standard: 0, complex: 0 },
+  });
   const c = { choice: "complex", confidence: 0.6, probabilities: { simple: 0.3, standard: 0.1, complex: 0.6 } };
   assert.equal(select(c, cfg, tierParams(s, cfg)).tier, "complex");
   // Overrides raise the complex gate and lower its bias; clean turns bring the gate back, never the bias.
@@ -2517,7 +3778,10 @@ test("clean turns never move bias, however many; they only let a raised gate dec
   const bias = s.tiers.complex.bias;
   assert.ok(raised > 0.09 && bias < 0, `gate ${raised}, bias ${bias}`);
   applyReward(s, cfg, "complex", 0.1, "turn_ok");
-  assert.ok(Math.abs(raised - s.tiers.complex.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12, "one clean turn lowers the gate by gateLr·weight/2");
+  assert.ok(
+    Math.abs(raised - s.tiers.complex.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12,
+    "one clean turn lowers the gate by gateLr·weight/2",
+  );
   for (let i = 0; i < 5000; i++) applyReward(s, cfg, "complex", 0.1, "turn_ok");
   assert.equal(s.tiers.complex.gate, 0, "the gate decays to zero and stops there");
   assert.equal(s.tiers.complex.bias, bias, "bias untouched by clean turns");
@@ -2526,9 +3790,19 @@ test("provider retries are statistics only: a busy complex tier is not starved b
   const cfg = cfgWith({});
   const s = emptyLearning();
   // 3000 routed turns on the complex tier, one in ten with a transient provider retry.
-  for (let i = 0; i < 3000; i++) applyReward(s, cfg, "complex", i % 10 === 0 ? -cfg.learning.retryNegativeWeight : cfg.learning.autoPositiveWeight, i % 10 === 0 ? "auto_retry" : "turn_ok");
+  for (let i = 0; i < 3000; i++)
+    applyReward(
+      s,
+      cfg,
+      "complex",
+      i % 10 === 0 ? -cfg.learning.retryNegativeWeight : cfg.learning.autoPositiveWeight,
+      i % 10 === 0 ? "auto_retry" : "turn_ok",
+    );
   assert.deepEqual([s.tiers.complex.n, s.tiers.complex.negative], [3000, 300], "the retries are still counted");
-  assert.deepEqual(tierParams(s, cfg), { bias: { simple: 0, standard: 0, complex: 0 }, gates: { simple: 0, standard: 0, complex: 0 } });
+  assert.deepEqual(tierParams(s, cfg), {
+    bias: { simple: 0, standard: 0, complex: 0 },
+    gates: { simple: 0, standard: 0, complex: 0 },
+  });
   const answer = { choice: "complex", confidence: 0.85, probabilities: { simple: 0.05, standard: 0.1, complex: 0.85 } };
   const sel = select(answer, cfg, tierParams(s, cfg), Math.random, false);
   assert.deepEqual([sel.tier, sel.reason], ["complex", "classified"]);
@@ -2538,25 +3812,47 @@ test("a reward that is not a finite number is ignored, so one bad log line canno
   const s = emptyLearning();
   applyReward(s, cfg, "complex", -1, "explicit");
   const before = structuredClone(s);
-  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, "1"]) applyReward(s, cfg, "complex", bad as number, "explicit", before.updatedAt);
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, undefined, null, "1"])
+    applyReward(s, cfg, "complex", bad as number, "explicit", before.updatedAt);
   assert.deepEqual(s, before);
-  const replayed = replayOutcomes([{ v: 1, kind: "outcome", id: "a", ts: 1, tier: "complex", source: "explicit" } as never, { v: 1, kind: "outcome", id: "b", ts: 2, tier: "complex", reward: -1, source: "explicit" }], cfg);
+  const replayed = replayOutcomes(
+    [
+      { v: 1, kind: "outcome", id: "a", ts: 1, tier: "complex", source: "explicit" } as never,
+      { v: 1, kind: "outcome", id: "b", ts: 2, tier: "complex", reward: -1, source: "explicit" },
+    ],
+    cfg,
+  );
   assert.equal(replayed.tiers.complex.n, 1);
   for (const v of Object.values(tierParams(replayed, cfg).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
-  assert.equal(select({ choice: "complex", confidence: 0.9, probabilities: null }, cfg, tierParams(replayed, cfg), Math.random, false).tier, "complex");
+  assert.equal(
+    select(
+      { choice: "complex", confidence: 0.9, probabilities: null },
+      cfg,
+      tierParams(replayed, cfg),
+      Math.random,
+      false,
+    ).tier,
+    "complex",
+  );
 });
 test("learning file: two routers sharing a state directory do not erase each other's updates", () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 } }));
-  const a = new Autorouter(mockHost(() => "complex").pi, { gateway: new FakeGateway(() => ({ status: 200, body: {} })) });
+  const a = new Autorouter(mockHost(() => "complex").pi, {
+    gateway: new FakeGateway(() => ({ status: 200, body: {} })),
+  });
   a.learning = emptyLearning();
   a.saveLearning();
   // B loads the (empty) state now and keeps it in memory, like a second omp process started earlier.
-  const b = new Autorouter(mockHost(() => "simple").pi, { gateway: new FakeGateway(() => ({ status: 200, body: {} })) });
+  const b = new Autorouter(mockHost(() => "simple").pi, {
+    gateway: new FakeGateway(() => ({ status: 200, body: {} })),
+  });
   for (let i = 0; i < 5; i++) a.reward(`a${i}`, "complex", -1, "explicit");
   const afterA = structuredClone(a.learning.tiers.complex);
   assert.equal(afterA.n, 5);
   b.reward("b0", "simple", 0.1, "turn_ok"); // one clean turn in the other process
-  const disk = parseLearning(JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")));
+  const disk = parseLearning(
+    JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")),
+  );
   assert.deepEqual(disk.tiers.complex, afterA, "A's five ratings survive B's write");
   assert.equal(disk.tiers.simple.n, 1);
   assert.deepEqual(b.learning.tiers.complex, afterA, "B picked up A's state when it wrote");
@@ -2566,7 +3862,11 @@ test("learning file: two routers sharing a state directory do not erase each oth
   b.learnCommand(["reset"]);
   a.reward("a6", "complex", -1, "explicit");
   assert.equal(a.learning.tiers.complex.n, 1, "a reset in one process is not undone by the other's stale copy");
-  assert.equal(fs.existsSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json.lock")), false, "the lock is released");
+  assert.equal(
+    fs.existsSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json.lock")),
+    false,
+    "the lock is released",
+  );
 });
 test("store.update: serialises writers across processes; a stale lock is taken over, a held one is waited for then bypassed", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-lock-"));
@@ -2577,7 +3877,10 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   );
   const exits = [0, 1, 2].map(() => {
     const { promise, resolve } = Promise.withResolvers<number | null>();
-    spawn(process.execPath, [script, dir], { env: { ...process.env, BUN_BE_BUN: "1" }, stdio: "ignore" }).on("exit", resolve);
+    spawn(process.execPath, [script, dir], { env: { ...process.env, BUN_BE_BUN: "1" }, stdio: "ignore" }).on(
+      "exit",
+      resolve,
+    );
     return promise;
   });
   assert.deepEqual(await Promise.all(exits), [0, 0, 0]);
@@ -2588,20 +3891,30 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   const lock = path.join(dir, "counter.json.lock");
   fs.writeFileSync(lock, "");
   fs.utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
-  assert.deepEqual(store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })), { n: 121 });
+  assert.deepEqual(
+    store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })),
+    { n: 121 },
+  );
   assert.equal(fs.existsSync(lock), false);
   // a live foreign lock: the update still completes (bounded wait) and does not remove a lock it does not hold
   fs.writeFileSync(lock, "");
   const started = Date.now();
-  assert.deepEqual(store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })), { n: 122 });
+  assert.deepEqual(
+    store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })),
+    { n: 122 },
+  );
   const waited = Date.now() - started;
   assert.ok(waited >= 300 && waited < 3000, `waited ${waited}ms`);
   assert.equal(fs.existsSync(lock), true);
   // an update that throws leaves the document and releases the lock
   fs.unlinkSync(lock);
-  assert.throws(() => store.update("counter.json", () => {
-    throw new Error("boom");
-  }), /boom/);
+  assert.throws(
+    () =>
+      store.update("counter.json", () => {
+        throw new Error("boom");
+      }),
+    /boom/,
+  );
   assert.deepEqual(store.readJson("counter.json"), { n: 122 });
   assert.equal(fs.existsSync(lock), false);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -2615,7 +3928,11 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   router.learning.tiers.simple = { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 };
   router.saveLearning();
   router.beginHistory();
-  assert.deepEqual(router.applyChange({ kind: "renameTier", index: 1, name: "standard" }), [], "same name: nothing to do");
+  assert.deepEqual(
+    router.applyChange({ kind: "renameTier", index: 1, name: "standard" }),
+    [],
+    "same name: nothing to do",
+  );
   assert.equal(router.learning.tiers.standard?.n, 4, "and the stats are still there");
   assert.equal(router.undoDepth(), 0);
   router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
@@ -2632,7 +3949,12 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   assert.equal(router.undoChange(), "delete tier simple");
   assert.deepEqual(router.learning.tiers.simple, { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 });
   assert.equal(router.learning.tiers.complex.n, 2);
-  assert.deepEqual(parseLearning(JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8"))).tiers, router.learning.tiers, "disk matches memory");
+  assert.deepEqual(
+    parseLearning(JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")))
+      .tiers,
+    router.learning.tiers,
+    "disk matches memory",
+  );
   router.endHistory();
 });
 test("judge verdicts are directional and cannot ratchet gates", () => {
@@ -2651,7 +3973,11 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
     applyReward(s, cfg, tier, src === "judge_ok" ? 0.1 : -0.5, src);
   }
   const p = tierParams(s, cfg);
-  for (const t of TIERS) assert.ok(p.gates[t] === 0 && Math.abs(p.bias[t]) <= cfg.learning.maxBias, `${t} gate ${p.gates[t]} bias ${p.bias[t]}`);
+  for (const t of TIERS)
+    assert.ok(
+      p.gates[t] === 0 && Math.abs(p.bias[t]) <= cfg.learning.maxBias,
+      `${t} gate ${p.gates[t]} bias ${p.bias[t]}`,
+    );
   // An explicit negative still raises the gate; judge_ok then decays it.
   applyReward(s, cfg, "simple", -1, "explicit");
   const raised = s.tiers.simple.gate;
@@ -2666,7 +3992,10 @@ test("steer typed while streaming is not routed when its batch is dequeued", asy
   const busy = { ...(m.ctx as object), isIdle: () => false } as unknown as ExtensionContext;
   await m.handlers.input({ text: "also handle the deadlock case", source: "interactive" }, busy);
   // Dequeued later, possibly joined with another queued message.
-  await m.handlers.before_agent_start({ reason: "prompt", prompt: "first note\n\nalso handle the deadlock case" }, busy);
+  await m.handlers.before_agent_start(
+    { reason: "prompt", prompt: "first note\n\nalso handle the deadlock case" },
+    busy,
+  );
   assert.equal(m.host.setModelCalls.length, 0);
   assert.equal(m.gateway.calls.length, 0, "not even classified");
   // A later ordinary prompt still routes.
@@ -2681,7 +4010,10 @@ test("session change drops pending outcome: no bogus override penalty", async ()
   await router.route("design the sharding scheme", m.ctx, "input");
   // /new or resume onto a session whose model differs.
   m.host.current = { provider: "p", id: "other-session-model" };
-  const other = { ...(m.ctx as object), sessionManager: { getBranch: () => [], getSessionId: () => "sess-2" } } as unknown as ExtensionContext;
+  const other = {
+    ...(m.ctx as object),
+    sessionManager: { getBranch: () => [], getSessionId: () => "sess-2" },
+  } as unknown as ExtensionContext;
   await router.route("design the replication scheme", other, "input");
   const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8");
   assert.ok(!log.includes('"source":"override"'), log);

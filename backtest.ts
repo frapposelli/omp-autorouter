@@ -76,7 +76,13 @@ export function offlineBacktest(
     if (d.probabilities && !Object.keys(d.probabilities).every((t) => tiers.has(t))) continue;
     rep.replayable++;
     const was = d.reason === "explore" ? d.classified : d.selectedTier;
-    const now = select({ choice: d.classified, confidence: d.confidence, probabilities: d.probabilities }, cfg, params, Math.random, false).tier;
+    const now = select(
+      { choice: d.classified, confidence: d.confidence, probabilities: d.probabilities },
+      cfg,
+      params,
+      Math.random,
+      false,
+    ).tier;
     bump(rep.before, key(was));
     bump(rep.after, key(now));
     const r = rewards.get(d.id);
@@ -94,7 +100,11 @@ export function offlineBacktest(
   return rep;
 }
 
-async function pool<T, R>(items: readonly T[], concurrency: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+async function pool<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, i: number) => Promise<R>,
+): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -146,7 +156,11 @@ export async function liveBacktest(
   rep.attempted = items.length;
   await pool(items, cfg.backtest.concurrency, async (d) => {
     try {
-      const state = buildState({ prompt: d.excerpt ?? "", historyMessages: 0, stateChars: cfg.evaluator.omp.stateChars });
+      const state = buildState({
+        prompt: d.excerpt ?? "",
+        historyMessages: 0,
+        stateChars: cfg.evaluator.omp.stateChars,
+      });
       const c = await classify(state);
       record(rep, d.classified ?? "?", c.choice, c.latencyMs);
     } catch (err) {
@@ -161,7 +175,11 @@ export async function liveBacktest(
  * Score a labeled corpus; unlabeled items only contribute to the distribution/latency. A label that is
  * not a configured tier cannot be scored: the item counts as unlabeled and is reported in `unknownLabels`.
  */
-export async function corpusBacktest(items: readonly CorpusItem[], cfg: AutorouterConfig, classify: Classify): Promise<CorpusReport> {
+export async function corpusBacktest(
+  items: readonly CorpusItem[],
+  cfg: AutorouterConfig,
+  classify: Classify,
+): Promise<CorpusReport> {
   const rep: CorpusReport = { ...emptyLive(), labeled: 0, unknownLabels: 0, distribution: {} };
   const tiers = new Set(cfg.tiers.map((t) => t.name));
   const usable = items.filter((i) => typeof i?.prompt === "string" && i.prompt.trim()).slice(0, cfg.backtest.maxLive);
@@ -211,7 +229,13 @@ export function renderOffline(r: OfflineReport, cfg: AutorouterConfig): string {
     ...names.map((n) => `| ${n} | ${r.before[n] ?? 0} | ${r.after[n] ?? 0} |`),
   ];
   if (r.changed.length) {
-    lines.push("", "### Changed decisions (newest 50)", "", "| id | time | from | to | reward |", "|---|---|---|---|---|");
+    lines.push(
+      "",
+      "### Changed decisions (newest 50)",
+      "",
+      "| id | time | from | to | reward |",
+      "|---|---|---|---|---|",
+    );
     for (const c of r.changed.slice(-50))
       lines.push(`| ${c.id} | ${new Date(c.ts).toISOString()} | ${key(c.from)} | ${key(c.to)} | ${c.reward ?? ""} |`);
   }
@@ -228,7 +252,13 @@ export function renderLive(title: string, r: LiveReport, tiers: readonly string[
   ];
   const rows = Object.keys(r.confusion);
   if (rows.length) {
-    lines.push("", "Confusion (rows = expected, cols = classified):", "", `| expected \\ got | ${tiers.join(" | ")} |`, `|---|${tiers.map(() => "---").join("|")}|`);
+    lines.push(
+      "",
+      "Confusion (rows = expected, cols = classified):",
+      "",
+      `| expected \\ got | ${tiers.join(" | ")} |`,
+      `|---|${tiers.map(() => "---").join("|")}|`,
+    );
     for (const e of rows) lines.push(`| ${e} | ${tiers.map((t) => r.confusion[e][t] ?? 0).join(" | ")} |`);
   }
   if (r.errorSamples.length) lines.push("", "Errors:", ...r.errorSamples.map((e) => `- ${e}`));

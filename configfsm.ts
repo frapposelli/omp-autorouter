@@ -21,16 +21,51 @@ export interface Key {
 }
 
 const NAMED: Record<string, string> = {
-  "\r": "enter", "\n": "enter", "\x1b": "esc", "\t": "tab", "\x7f": "backspace", "\b": "backspace", "\x03": "ctrl-c", "\x15": "ctrl-u", "\x1a": "ctrl-z",
+  "\r": "enter",
+  "\n": "enter",
+  "\x1b": "esc",
+  "\t": "tab",
+  "\x7f": "backspace",
+  "\b": "backspace",
+  "\x03": "ctrl-c",
+  "\x15": "ctrl-u",
+  "\x1a": "ctrl-z",
 };
-const LETTER_KEYS: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", Z: "backtab" };
-const TILDE_KEYS: Record<number, string> = { 1: "home", 3: "delete", 4: "end", 5: "pageup", 6: "pagedown", 7: "home", 8: "end" };
-const CODE_KEYS: Record<number, string> = { 27: "esc", 13: "enter", 9: "tab", 127: "backspace", 8: "backspace", 57414: "enter" };
+const LETTER_KEYS: Record<string, string> = {
+  A: "up",
+  B: "down",
+  C: "right",
+  D: "left",
+  H: "home",
+  F: "end",
+  Z: "backtab",
+};
+const TILDE_KEYS: Record<number, string> = {
+  1: "home",
+  3: "delete",
+  4: "end",
+  5: "pageup",
+  6: "pagedown",
+  7: "home",
+  8: "end",
+};
+const CODE_KEYS: Record<number, string> = {
+  27: "esc",
+  13: "enter",
+  9: "tab",
+  127: "backspace",
+  8: "backspace",
+  57414: "enter",
+};
 
 /** Split one terminal read into key tokens (fast typing and pastes arrive several keys at a time). */
 export function tokenize(data: string): string[] {
   // A bracketed paste (ESC[200~ … ESC[201~) is one token; ESC followed at once by a character is Alt+character.
-  return data.match(/\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)|\x1b\[[0-9;:?<=>]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b[^\x1b[O]|\x1b|[\s\S]/gu) ?? [];
+  return (
+    data.match(
+      /\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)|\x1b\[[0-9;:?<=>]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b[^\x1b[O]|\x1b|[\s\S]/gu,
+    ) ?? []
+  );
 }
 
 const CTRL = 4;
@@ -67,7 +102,14 @@ export function parseKey(tok: string): Key {
     const byCode = CODE_KEYS[code];
     if (byCode) return { name: byCode };
     if (mods & OTHER_MODS) return { name: "other" };
-    if (mods & CTRL) return code === 99 ? { name: "ctrl-c" } : code === 117 ? { name: "ctrl-u" } : code === 122 ? { name: "ctrl-z" } : { name: "other" };
+    if (mods & CTRL)
+      return code === 99
+        ? { name: "ctrl-c" }
+        : code === 117
+          ? { name: "ctrl-u" }
+          : code === 122
+            ? { name: "ctrl-z" }
+            : { name: "other" };
     if (code >= 32 && code < 0x110000 && !(code >= 0xe000 && code <= 0xf8ff)) {
       const ch = String.fromCodePoint(code);
       return { name: "char", char: mods & 1 ? ch.toUpperCase() : ch };
@@ -80,7 +122,12 @@ export function parseKey(tok: string): Key {
 
 export type EditorPurpose = "criteria" | "rename" | "newTier";
 
-export type Act = { type: "change"; change: UiChange } | { type: "openPicker" } | { type: "openConfirm" } | { type: "reloadJudges" } | { type: "openEditor"; text: string; purpose: EditorPurpose };
+export type Act =
+  | { type: "change"; change: UiChange }
+  | { type: "openPicker" }
+  | { type: "openConfirm" }
+  | { type: "reloadJudges" }
+  | { type: "openEditor"; text: string; purpose: EditorPurpose };
 
 export interface ItemActs {
   enter?: Act;
@@ -97,7 +144,8 @@ export interface Nav {
   editor: { text: string; cursor: number; purpose: EditorPurpose };
 }
 
-export type Effect = { type: "close" } | { type: "undo" } | { type: "reloadJudges" } | { type: "change"; change: UiChange };
+export type Effect =
+  { type: "close" } | { type: "undo" } | { type: "reloadJudges" } | { type: "change"; change: UiChange };
 
 /** What the screen offers right now; the reducer never looks at anything else. */
 export interface Env {
@@ -133,7 +181,13 @@ function oneLine(text: string): string {
   return text.replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
 }
 
-export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0, purpose: "criteria" } });
+export const initialNav = (): Nav => ({
+  focus: "sections",
+  section: 0,
+  item: 0,
+  picker: { query: "", cursor: 0 },
+  editor: { text: "", cursor: 0, purpose: "criteria" },
+});
 
 const clamp = (n: number, len: number) => Math.max(0, Math.min(len - 1, n));
 
@@ -157,7 +211,11 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
   };
   if (key.name === "ctrl-c") return { nav, effects: [{ type: "close" }] };
   // Undo works everywhere (⌃Z), and as plain `u` where letters are not text input.
-  if (key.name === "ctrl-z" || (key.name === "char" && key.char === "u" && (nav.focus === "sections" || nav.focus === "items"))) return undoNav(nav, env);
+  if (
+    key.name === "ctrl-z" ||
+    (key.name === "char" && key.char === "u" && (nav.focus === "sections" || nav.focus === "items"))
+  )
+    return undoNav(nav, env);
 
   if (nav.focus === "sections") {
     switch (key.name) {
@@ -284,8 +342,10 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
         const purpose = nav.editor.purpose;
         // An invalid text (empty criteria, taken tier name) keeps the editor open; ⎋ still cancels.
         if (!text || env.checkText(purpose, text, tier)) break;
-        if (purpose === "criteria" && tier !== undefined) effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { criteria: text } } });
-        else if (purpose === "rename" && tier !== undefined) effects.push({ type: "change", change: { kind: "renameTier", index: tier, name: text } });
+        if (purpose === "criteria" && tier !== undefined)
+          effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { criteria: text } } });
+        else if (purpose === "rename" && tier !== undefined)
+          effects.push({ type: "change", change: { kind: "renameTier", index: tier, name: text } });
         else if (purpose === "newTier") effects.push({ type: "change", change: { kind: "addTier", name: text } });
         else break;
         next.focus = "items";
@@ -349,15 +409,21 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
         p.cursor = clamp(specs.length - 1, specs.length);
         break;
       case "enter":
-        if (spec !== undefined && tier !== undefined) effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { model: [spec] } } });
+        if (spec !== undefined && tier !== undefined)
+          effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { model: [spec] } } });
         next.focus = "items";
         break;
       case "tab":
       case "right": {
         if (key.name === "tab" && spec !== undefined && tier !== undefined) {
           const chain = env.chain(nav);
-          const model = !chain.includes(spec) ? [...chain, spec] : chain.length > 1 ? chain.filter((c) => c !== spec) : chain;
-          if (model !== chain) effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { model } } });
+          const model = !chain.includes(spec)
+            ? [...chain, spec]
+            : chain.length > 1
+              ? chain.filter((c) => c !== spec)
+              : chain;
+          if (model !== chain)
+            effects.push({ type: "change", change: { kind: "tier", index: tier, patch: { model } } });
         }
         break;
       }
@@ -372,7 +438,9 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
         break;
       case "char":
       case "paste":
-        p.query = graphemes(p.query + (key.name === "paste" ? oneLine(key.text ?? "") : (key.char ?? ""))).slice(0, SEARCH_LIMIT).join("");
+        p.query = graphemes(p.query + (key.name === "paste" ? oneLine(key.text ?? "") : (key.char ?? "")))
+          .slice(0, SEARCH_LIMIT)
+          .join("");
         p.cursor = 0;
         break;
       case "esc":
@@ -387,7 +455,8 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
 }
 
 /** Number of ⎋ presses that close the editor from this state. */
-export const escapesToClose = (nav: Nav): number => (nav.focus === "picker" || nav.focus === "editor" || nav.focus === "confirm" ? 3 : nav.focus === "items" ? 2 : 1);
+export const escapesToClose = (nav: Nav): number =>
+  nav.focus === "picker" || nav.focus === "editor" || nav.focus === "confirm" ? 3 : nav.focus === "items" ? 2 : 1;
 
 /** What a mouse report landed on, as laid out by the last render. */
 export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "back" } | { t: "undo" };
@@ -398,7 +467,11 @@ export type Target = { t: "section" | "item" | "entry"; index: number } | { t: "
  * item down. The wheel moves the cursor like ↑/↓. Clicking a section always leaves a picker or editor
  * (cancelling it), so a click never traps you either.
  */
-export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, env: Env): { nav: Nav; effects: Effect[] } {
+export function reduceMouse(
+  nav: Nav,
+  ev: { button: string; target?: Target },
+  env: Env,
+): { nav: Nav; effects: Effect[] } {
   const none = { nav, effects: [] as Effect[] };
   if (ev.button === "wheel-up" || ev.button === "wheel-down") {
     return nav.focus === "editor" ? none : reduce(nav, { name: ev.button === "wheel-up" ? "up" : "down" }, env);
@@ -409,7 +482,17 @@ export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, e
   if (target.t === "back") return nav.focus === "sections" ? none : reduce(nav, { name: "esc" }, env);
   if (target.t === "section") {
     if (ev.button !== "left" || target.index < 0 || target.index >= env.sections()) return none;
-    return { nav: { ...nav, focus: "items", section: target.index, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0, purpose: "criteria" } }, effects: [] };
+    return {
+      nav: {
+        ...nav,
+        focus: "items",
+        section: target.index,
+        item: 0,
+        picker: { query: "", cursor: 0 },
+        editor: { text: "", cursor: 0, purpose: "criteria" },
+      },
+      effects: [],
+    };
   }
   if (target.t === "entry" && nav.focus === "confirm") {
     if (ev.button !== "left" || target.index < 0 || target.index > 1) return none;

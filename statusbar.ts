@@ -99,7 +99,9 @@ export type Weave =
   | { kind: "unknown" };
 
 function segmentOptionsOf(layout: PresetLayout): Array<[string, Record<string, unknown>]> {
-  return Object.entries(layout.segmentOptions ?? {}).filter((e): e is [string, Record<string, unknown>] => e[1] !== null && typeof e[1] === "object");
+  return Object.entries(layout.segmentOptions ?? {}).filter(
+    (e): e is [string, Record<string, unknown>] => e[1] !== null && typeof e[1] === "object",
+  );
 }
 
 /**
@@ -108,13 +110,19 @@ function segmentOptionsOf(layout: PresetLayout): Array<[string, Record<string, u
  * user's own options layered on top. A non-`custom` preset missing from the table is never guessed:
  * the settings' lists are not the preset's lists, so rewriting from them would drop segments.
  */
-export function wovenLayout(presetName: string, presets: Readonly<Record<string, PresetLayout>>, user: PresetLayout): Weave {
+export function wovenLayout(
+  presetName: string,
+  presets: Readonly<Record<string, PresetLayout>>,
+  user: PresetLayout,
+): Weave {
   const base = presetName === "custom" ? user : presets[presetName];
   if (!base) return { kind: "unknown" };
   if (base.leftSegments.includes("status") || base.rightSegments.includes("status")) return { kind: "present" };
   const at = base.leftSegments.indexOf("model");
   const leftSegments =
-    at >= 0 ? [...base.leftSegments.slice(0, at + 1), "status", ...base.leftSegments.slice(at + 1)] : [...base.leftSegments, "status"];
+    at >= 0
+      ? [...base.leftSegments.slice(0, at + 1), "status", ...base.leftSegments.slice(at + 1)]
+      : [...base.leftSegments, "status"];
   const segmentOptions = Object.fromEntries(segmentOptionsOf(base));
   for (const [seg, opts] of segmentOptionsOf(user)) segmentOptions[seg] = { ...segmentOptions[seg], ...opts };
   return { kind: "woven", layout: { leftSegments, rightSegments: [...base.rightSegments], segmentOptions } };

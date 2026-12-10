@@ -85,7 +85,9 @@ export function buildState(opts: {
   const currentBudget = Math.floor(budget * 0.55);
   const state: SystemOneState = {
     system: "",
-    original_task: firstUser ? fitText(redact(firstUser.content), Math.min(ORIGINAL_MAX, Math.floor(budget * 0.15))) : "",
+    original_task: firstUser
+      ? fitText(redact(firstUser.content), Math.min(ORIGINAL_MAX, Math.floor(budget * 0.15)))
+      : "",
     current_task: fitText(prompt, currentBudget),
     recent_messages: [],
     message_count: tr.messageCount + 1,

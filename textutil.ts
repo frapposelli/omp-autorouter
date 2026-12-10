@@ -83,7 +83,8 @@ export function redact(text: string): string {
   let out = String(text ?? "");
   // Pasted logs can be megabytes, and everything that leaves the machine is cut to an excerpt anyway:
   // scrub the two ends rather than scan all of it.
-  if (out.length > REDACT_MAX_CHARS) out = `${out.slice(0, REDACT_MAX_CHARS / 2)}\n…\n${out.slice(-REDACT_MAX_CHARS / 2)}`;
+  if (out.length > REDACT_MAX_CHARS)
+    out = `${out.slice(0, REDACT_MAX_CHARS / 2)}\n…\n${out.slice(-REDACT_MAX_CHARS / 2)}`;
   out = redactPrivateKeys(out);
   for (const [re, rep] of TOKEN_PATTERNS) out = out.replace(re, rep);
   return out.replace(ASSIGNMENT, redactAssignment);

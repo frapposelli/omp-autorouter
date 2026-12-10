@@ -95,7 +95,8 @@ function latestOnly<M extends CatalogModel>(models: readonly M[]): M[] {
     }
     const rev = compareRevision(m.identity?.revision, cur.identity?.revision);
     // Same revision: prefer the undated alias, then the shorter id.
-    if (rev > 0 || (rev === 0 && (DATED.test(cur.id) && !DATED.test(m.id) || m.id.length < cur.id.length))) best.set(group, m);
+    if (rev > 0 || (rev === 0 && ((DATED.test(cur.id) && !DATED.test(m.id)) || m.id.length < cur.id.length)))
+      best.set(group, m);
   }
   return [...best.values()];
 }
@@ -131,7 +132,8 @@ function capabilityOrder(a: CatalogModel, b: CatalogModel): number {
 function sameModel(a: CatalogModel, b: CatalogModel): boolean {
   if (a === b) return true;
   if (price(a) !== price(b)) return false;
-  const [long, short] = a.id.length >= b.id.length ? [a.id.toLowerCase(), b.id.toLowerCase()] : [b.id.toLowerCase(), a.id.toLowerCase()];
+  const [long, short] =
+    a.id.length >= b.id.length ? [a.id.toLowerCase(), b.id.toLowerCase()] : [b.id.toLowerCase(), a.id.toLowerCase()];
   return short.length >= 3 && long.includes("/") && long.includes(short);
 }
 
@@ -165,7 +167,14 @@ function applySelect<M extends CatalogModel>(pool: readonly M[], s: TierSelect):
  * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
  * takes the nearest model that also passes the tier's own filters.
  */
-export function autoPick<M extends CatalogModel>(pool: readonly M[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds, blocked?: ReadonlySet<string>): M | undefined {
+export function autoPick<M extends CatalogModel>(
+  pool: readonly M[],
+  index: number,
+  count: number,
+  s: TierSelect,
+  needs?: SwitchNeeds,
+  blocked?: ReadonlySet<string>,
+): M | undefined {
   const eligible = applySelect(pool, s).filter((m) => fits(m, needs) && !blocked?.has(modelKey(m)));
   if (!eligible.length) return undefined;
   if (s.prefer === "cheapest") return eligible[0];

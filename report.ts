@@ -115,7 +115,10 @@ export function plainLength(row: Row): number {
 
 /** Pad (or truncate with …) a row to exactly `width` cells; fill segments are not expected inside. */
 export function fitRow(row: Row, width: number): Row {
-  const out = layoutRow(row.filter((s) => !s.fill), width);
+  const out = layoutRow(
+    row.filter((s) => !s.fill),
+    width,
+  );
   const left = Math.max(0, width) - plainLength(out);
   if (left > 0) out.push({ t: " ".repeat(left) });
   return out;
@@ -175,7 +178,14 @@ export function renderRows(rows: readonly Row[], theme: ChipTheme, width: number
 }
 
 export function plainRows(rows: readonly Row[], width = 100): string {
-  return rows.map((r) => layoutRow(r, width).map((s) => s.t).join("").trimEnd()).join("\n");
+  return rows
+    .map((r) =>
+      layoutRow(r, width)
+        .map((s) => s.t)
+        .join("")
+        .trimEnd(),
+    )
+    .join("\n");
 }
 
 /** Compact JSON-ish rendering with colored keys and values. */
@@ -190,11 +200,19 @@ export function jsonRows(value: unknown, indent = 2, depth = 0): Row[] {
   if (Array.isArray(value)) {
     if (value.every((x) => x === null || typeof x !== "object") && JSON.stringify(value).length < 70)
       return [[seg(pad), ...value.flatMap((x, i) => (i ? [seg(", ", "dim"), scalar(x)] : [scalar(x)]))]];
-    return value.flatMap((x) => (x !== null && typeof x === "object" ? [[seg(`${pad}-`, "dim")], ...jsonRows(x, indent, depth + 1)] : [[seg(`${pad}- `, "dim"), scalar(x)]]));
+    return value.flatMap((x) =>
+      x !== null && typeof x === "object"
+        ? [[seg(`${pad}-`, "dim")], ...jsonRows(x, indent, depth + 1)]
+        : [[seg(`${pad}- `, "dim"), scalar(x)]],
+    );
   }
   if (value !== null && typeof value === "object") {
     return Object.entries(value as Record<string, unknown>).flatMap(([k, v]): Row[] => {
-      if (v !== null && typeof v === "object" && !(Array.isArray(v) && v.every((x) => x === null || typeof x !== "object") && JSON.stringify(v).length < 70))
+      if (
+        v !== null &&
+        typeof v === "object" &&
+        !(Array.isArray(v) && v.every((x) => x === null || typeof x !== "object") && JSON.stringify(v).length < 70)
+      )
         return [[seg(`${pad}${k}`, "muted"), seg(":", "dim")], ...jsonRows(v, indent, depth + 1)];
       const inline = jsonRows(v, indent, 0)[0] ?? [];
       return [[seg(`${pad}${k}`, "muted"), seg(": ", "dim"), ...inline.filter((s) => s.t.trim() !== "" || s.c)]];
