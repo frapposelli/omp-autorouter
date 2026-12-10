@@ -1107,6 +1107,8 @@ test("editor: undo by footer click while the criteria editor is open cannot save
   );
   router.endHistory();
 });
+// The two storms below run thousands of random edits, the first through the real config file and state
+// store. That takes 4 to 6 s on a GitHub runner, over the 5 s a test gets by default: hence their 30 s.
 test("config UI against the real router: random key and mouse storms keep the config valid, the widths right, and Esc working", () => {
   const file = box.configFile;
   const keys = [
@@ -1198,7 +1200,7 @@ test("config UI against the real router: random key and mouse storms keep the co
     assert.ok(closed, `Esc did not close the editor (seed ${seed}): ${trace.slice(-8).join(" ")}`);
     router.endHistory();
   }
-});
+}, 30_000);
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
@@ -1242,4 +1244,4 @@ test("config UI: random key storms never throw, never overflow the width, and Es
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");
     assert.ok(closed, `editor did not close (seed ${seed})`);
   }
-});
+}, 30_000);
