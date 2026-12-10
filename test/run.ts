@@ -40,7 +40,14 @@ import { Autorouter, registerAutorouter } from "../src/host/extension.ts";
 import type { GatewayResponse, GatewayTransport } from "../src/domain/transport.ts";
 import { GatewayUnavailableError } from "../src/domain/transport.ts";
 import { MAX_LINE_BYTES, StdioGateway, defaultGatewayCommand, encodeLine } from "../src/infra/gateway.ts";
-import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../src/domain/learning.ts";
+import {
+  applyReward,
+  emptyLearning,
+  parseLearning,
+  replayOutcomes,
+  serializeLearning,
+  tierParams,
+} from "../src/domain/learning.ts";
 import { Store } from "../src/infra/store.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import { THINKING_LEVELS } from "../src/domain/types.ts";
@@ -477,7 +484,7 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
   const s = emptyLearning();
   applyReward(s, cfg, "simple", -1, "explicit", 0);
   applyReward(s, cfg, "simple", -1, "explicit", 0);
-  assert.equal(s.tiers.simple.bias, 0);
+  assert.equal(s.tiers.get("simple")!.bias, 0);
   applyReward(s, cfg, "simple", -1, "explicit", 0);
   const p = tierParams(s, cfg);
   assert.ok(p.bias.simple < 0);
@@ -487,7 +494,7 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
   const c = { choice: "simple", confidence: 0.5, probabilities: { simple: 0.5, standard: 0.45, complex: 0.05 } };
   assert.equal(select(c, cfg, p, () => 1).tier, "standard");
   applyReward(s, cfg, "nonexistent", -1, "explicit", 0);
-  assert.equal(s.tiers.nonexistent, undefined);
+  assert.equal(s.tiers.get("nonexistent"), undefined);
 });
 test("replaying the outcome log reproduces what online learning computed, for every kind of signal", () => {
   const cfg = cfgWith({ learning: { minSamples: 2, lr: 0.2, gateLr: 0.1 } });
@@ -520,8 +527,11 @@ test("replaying the outcome log reproduces what online learning computed, for ev
   for (const o of log) applyReward(online, cfg, o.tier, o.reward, o.source, o.ts);
   const replayed = replayOutcomes(JSON.parse(JSON.stringify(log)), cfg); // as read back from JSONL (NaN is null there)
   assert.deepEqual(replayed, online, "same state, bit for bit");
-  assert.ok(online.tiers.complex.bias < 0 && online.tiers.complex.gate > 0, "the signals really did move something");
-  assert.equal(online.tiers.nonexistent, undefined);
+  assert.ok(
+    online.tiers.get("complex")!.bias < 0 && online.tiers.get("complex")!.gate > 0,
+    "the signals really did move something",
+  );
+  assert.equal(online.tiers.get("nonexistent"), undefined);
   assert.equal(online.updatedAt, 1013, "the ignored NaN reward did not even touch the timestamp");
 });
 test("exploration picks a neighbor tier only when enabled", () => {
@@ -597,7 +607,7 @@ test("corpus backtest builds a confusion matrix", async () => {
   assert.equal(r.labeled, 2);
   assert.equal(r.unknownLabels, 0);
   assert.equal(r.agree, 1);
-  assert.equal(r.confusion.complex.standard, 1);
+  assert.equal(r.confusion.get("complex")?.get("standard"), 1);
 });
 
 // ── provider-agnostic model pool ────────────────────────────────────────────
@@ -748,10 +758,17 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
       '{"v":1,"updatedAt":1,"tiers":{"constructor":{"bias":9,"gate":9,"n":9},"__proto__":{"bias":9},"complex":{"bias":0.2,"gate":0.1,"n":3,"rewardSum":0,"positive":0,"negative":0}}}',
     ),
   );
-  assert.deepEqual(Object.keys(s.tiers), ["complex"]);
+  // The names are kept, as keys of a Map and nothing more.
+  assert.deepEqual([...s.tiers.keys()], ["constructor", "__proto__", "complex"]);
   applyReward(s, hostile, "constructor", -1, "explicit", 0);
   applyReward(s, hostile, "complex", -1, "explicit", 0);
-  assert.deepEqual(Object.keys(s.tiers).sort(), ["complex", "simple", "standard"]);
+  assert.deepEqual([...s.tiers.keys()].sort(), ["__proto__", "complex", "constructor", "simple", "standard"]);
+  assert.equal(s.tiers.get("constructor")?.n, 10, "counted like any other name");
+  assert.deepEqual(
+    parseLearning(JSON.parse(JSON.stringify(serializeLearning(s)))),
+    s,
+    "and written and read back like any other",
+  );
   for (const v of Object.values(tierParams(s, hostile).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
   assert.equal(typeof Object, "function");
   assert.equal(Object.hasOwn(Object, "n"), false, "Object itself was not used as a stats record");
@@ -776,8 +793,8 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     judge,
   );
   assert.deepEqual([corpus.labeled, corpus.unknownLabels, corpus.agree, corpus.ok], [1, 3, 0, 5]);
-  assert.deepEqual(Object.keys(corpus.confusion), ["complex"]);
-  assert.equal(corpus.confusion.complex.simple, 1);
+  assert.deepEqual([...corpus.confusion.keys()], ["complex"]);
+  assert.equal(corpus.confusion.get("complex")?.get("simple"), 1);
   const decision = (classified: string) =>
     ({
       v: 1,
@@ -792,12 +809,8 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
       reason: "classified",
     }) as never;
   const live = await liveBacktest([decision("__proto__"), decision("constructor"), decision("complex")], cfg, judge);
-  assert.deepEqual(Object.keys(live.confusion).sort(), ["__proto__", "complex", "constructor"]);
-  assert.equal(
-    new Map(Object.entries(live.confusion)).get("constructor")?.simple,
-    1,
-    "an odd logged name is counted like any other",
-  );
+  assert.deepEqual([...live.confusion.keys()].sort(), ["__proto__", "complex", "constructor"]);
+  assert.equal(live.confusion.get("constructor")?.get("simple"), 1, "an odd logged name is counted like any other");
   assert.equal(Object.hasOwn(Object.prototype, "simple"), false, "Object.prototype is untouched");
   assert.equal(({} as Record<string, unknown>).simple, undefined);
   assert.equal(Object.hasOwn(Object, "simple"), false);
@@ -807,7 +820,13 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     cfg,
     tierParams(s, cfg),
   );
-  assert.deepEqual(offline.before, { constructor: 1, complex: 1 });
+  assert.deepEqual(
+    [...offline.before],
+    [
+      ["constructor", 1],
+      ["complex", 1],
+    ],
+  );
 });
 test("explicit candidate lists fall back past unresolvable or unauthenticated models", () => {
   const cfg = cfgWith({
@@ -1079,7 +1098,7 @@ test("per-session switches reset with the session; /router bad only rates this s
   // the log still holds session 1's decision, but it is not session 2's to rate
   const rated = plainRows(router.feedback(false));
   assert.match(rated, /no routing decision to rate yet/);
-  assert.equal(router.learning.tiers.complex?.n ?? 0, 0, "no penalty was recorded against session 1's decision");
+  assert.equal(router.learning.tiers.get("complex")?.n ?? 0, 0, "no penalty was recorded against session 1's decision");
   const d2 = await router.route("design the replication scheme for the orders table", s2, "input");
   assert.match(plainRows(router.feedback(false)), new RegExp(`decision ${d2?.id}`));
   // config-level dry run is not touched by a session change
@@ -2095,7 +2114,7 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   const names = () => router.cfg.tiers.map((x) => x.name);
   const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
   router.learning = emptyLearning();
-  router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
+  router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
   router.saveLearning();
 
   assert.deepEqual(router.applyChange({ kind: "addTier", name: "huge" }), SAVED);
@@ -2110,8 +2129,8 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   assert.deepEqual(names(), ["simple", "medium", "complex", "huge"]);
   assert.equal(router.cfg.routing.defaultTier, "medium");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "medium", plan: "x/y" });
-  assert.equal(router.learning.tiers.medium?.n, 4, "learned stats follow the rename");
-  assert.equal(router.learning.tiers.standard, undefined);
+  assert.equal(router.learning.tiers.get("medium")?.n, 4, "learned stats follow the rename");
+  assert.equal(router.learning.tiers.get("standard"), undefined);
 
   router.applyChange({ kind: "moveTier", index: 3, dir: -1 });
   assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
@@ -2126,7 +2145,7 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   assert.deepEqual(names(), ["simple", "huge", "complex"]);
   assert.equal(router.cfg.routing.defaultTier, "huge", "default tier moves to the neighbour that took its place");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "huge", plan: "x/y" });
-  assert.equal(router.learning.tiers.medium, undefined);
+  assert.equal(router.learning.tiers.get("medium"), undefined);
   router.applyChange({ kind: "deleteTier", index: 0 });
   assert.match(refusal(router.applyChange({ kind: "deleteTier", index: 0 })), /at least 2 tiers/);
   assert.equal(names().length, 2);
@@ -2207,7 +2226,7 @@ test("undo: restores the config file, tier names, default tier and learned stats
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
   router.learning = emptyLearning();
-  router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
+  router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
   router.saveLearning();
   assert.equal(router.undoChange(), undefined, "no history outside the editor");
   router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.9 });
@@ -2233,8 +2252,8 @@ test("undo: restores the config file, tier names, default tier and learned stats
     ["simple", "standard", "complex"],
   );
   assert.equal(router.cfg.routing.defaultTier, "standard");
-  assert.equal(router.learning.tiers.standard?.n, 4, "learned stats are back under the old name");
-  assert.equal(router.learning.tiers.medium, undefined);
+  assert.equal(router.learning.tiers.get("standard")?.n, 4, "learned stats are back under the old name");
+  assert.equal(router.learning.tiers.get("medium"), undefined);
   assert.equal(router.undoChange(), "routing.minConfidence = 0.7");
   assert.equal(file().routing.minConfidence, 0.9);
   assert.equal(router.undoChange(), undefined, "nothing left to undo");
@@ -2448,7 +2467,7 @@ test("learning state that is not valid JSON is kept aside and reported, never ov
   assert.equal(fs.existsSync(file), false);
   // The next update starts from a clean state and is saved.
   router.reward("d1", "simple", -1, "explicit");
-  assert.equal(parseLearning(JSON.parse(fs.readFileSync(file, "utf8"))).tiers.simple.n, 1);
+  assert.equal(parseLearning(JSON.parse(fs.readFileSync(file, "utf8"))).tiers.get("simple")!.n, 1);
   fs.rmSync(`${file}.corrupt`);
   if (before === undefined) fs.rmSync(file);
   else fs.writeFileSync(file, before);
@@ -3083,7 +3102,7 @@ test("circuit breaker: a turn that ends in an error is a failure, never a clean 
   router.saveLearning();
   const turn = async (prompt: string, stopReason: string | undefined, current = "local/qwen") => {
     await router.route(prompt, m.ctx, "input");
-    const before = router.learning.tiers.simple?.n ?? 0;
+    const before = router.learning.tiers.get("simple")?.n ?? 0;
     router.onAgentEnd(
       stopReason
         ? [
@@ -3094,7 +3113,7 @@ test("circuit breaker: a turn that ends in an error is a failure, never a clean 
       current,
       m.ctx,
     );
-    return (router.learning.tiers.simple?.n ?? 0) - before;
+    return (router.learning.tiers.get("simple")?.n ?? 0) - before;
   };
   assert.equal(await turn("rename the variable foo to bar in utils", "error"), 0, "no turn_ok for an errored turn");
   assert.deepEqual(
@@ -3189,7 +3208,7 @@ test("dry run: classifies and logs, never switches, learns nothing; the session 
     m.host.notifications.join("|"),
   );
   router.onAgentEnd();
-  assert.deepEqual(router.learning.tiers, {}, "no turn_ok outcome for a turn that was not routed");
+  assert.equal(router.learning.tiers.size, 0, "no turn_ok outcome for a turn that was not routed");
   assert.match(plainRows(router.feedback(true)), /was a dry run/);
   assert.match(renderStatusPlain(router.statusView(m.ctx)), /dry run/);
   assert.match(plainRows(router.logView(1)), /⊘ would → cloud\/top/);
@@ -3989,35 +4008,39 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
       ["judge_ok", 0.1],
     ],
   );
-  assert.equal(router.learning.tiers.complex.negative, 1, "negative verdict recorded");
-  assert.equal(router.learning.tiers.complex.bias, 0, "insufficient on the top tier has no tier above to shift to");
-  const before = structuredClone(router.learning.tiers.complex);
+  assert.equal(router.learning.tiers.get("complex")!.negative, 1, "negative verdict recorded");
+  assert.equal(
+    router.learning.tiers.get("complex")!.bias,
+    0,
+    "insufficient on the top tier has no tier above to shift to",
+  );
+  const before = structuredClone(router.learning.tiers.get("complex")!);
   verdicts.push("adequate");
   await router.judgeTurn(p2, answer);
-  assert.equal(router.learning.tiers.complex.bias, before.bias, "adequate never moves bias");
+  assert.equal(router.learning.tiers.get("complex")!.bias, before.bias, "adequate never moves bias");
   // The same verdicts on a middle tier, where bias can move: directional, and adequate only lowers a gate.
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.2, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
   applyReward(s, cfg, "standard", -1, "explicit", 0); // raises the standard gate
-  const gate = s.tiers.standard.gate;
-  const bias = s.tiers.standard.bias;
+  const gate = s.tiers.get("standard")!.gate;
+  const bias = s.tiers.get("standard")!.bias;
   assert.ok(gate > 0);
   applyReward(s, cfg, "standard", 0.1, "judge_ok", 0);
-  assert.equal(s.tiers.standard.bias, bias, "adequate leaves bias alone on a tier where it could move");
-  assert.ok(s.tiers.standard.gate < gate, "and lowers the gate");
+  assert.equal(s.tiers.get("standard")!.bias, bias, "adequate leaves bias alone on a tier where it could move");
+  assert.ok(s.tiers.get("standard")!.gate < gate, "and lowers the gate");
   assert.equal(
-    Math.round((gate - s.tiers.standard.gate) * 1e9) / 1e9,
+    Math.round((gate - s.tiers.get("standard")!.gate) * 1e9) / 1e9,
     Math.round(((cfg.learning.gateLr * 0.1) / 2) * 1e9) / 1e9,
   );
   applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
   assert.ok(
-    s.tiers.standard.bias < bias && s.tiers.complex.bias > 0,
+    s.tiers.get("standard")!.bias < bias && s.tiers.get("complex")!.bias > 0,
     "insufficient moves bias from standard up to complex",
   );
-  const gateAfter = s.tiers.standard.gate;
+  const gateAfter = s.tiers.get("standard")!.gate;
   applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
-  assert.ok(s.tiers.simple.bias > 0, "overkill moves bias down to simple");
-  assert.equal(s.tiers.standard.gate, gateAfter, "verdicts never raise a gate");
+  assert.ok(s.tiers.get("simple")!.bias > 0, "overkill moves bias down to simple");
+  assert.equal(s.tiers.get("standard")!.gate, gateAfter, "verdicts never raise a gate");
 });
 test("judge scoring is off by default: no judge call", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
@@ -4083,7 +4106,7 @@ test("clean turns never move bias, however many; they only let a raised gate dec
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.5 } });
   const s = emptyLearning();
   for (let i = 0; i < 500; i++) applyReward(s, cfg, "simple", 0.1, "turn_ok", 0);
-  assert.equal(s.tiers.simple.n, 500);
+  assert.equal(s.tiers.get("simple")!.n, 500);
   assert.deepEqual(tierParams(s, cfg), {
     bias: { simple: 0, standard: 0, complex: 0 },
     gates: { simple: 0, standard: 0, complex: 0 },
@@ -4092,17 +4115,17 @@ test("clean turns never move bias, however many; they only let a raised gate dec
   assert.equal(select(c, cfg, tierParams(s, cfg)).tier, "complex");
   // Overrides raise the complex gate and lower its bias; clean turns bring the gate back, never the bias.
   for (let i = 0; i < 10; i++) applyReward(s, cfg, "complex", -0.5, "override", 0);
-  const raised = s.tiers.complex.gate;
-  const bias = s.tiers.complex.bias;
+  const raised = s.tiers.get("complex")!.gate;
+  const bias = s.tiers.get("complex")!.bias;
   assert.ok(raised > 0.09 && bias < 0, `gate ${raised}, bias ${bias}`);
   applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
   assert.ok(
-    Math.abs(raised - s.tiers.complex.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12,
+    Math.abs(raised - s.tiers.get("complex")!.gate - (cfg.learning.gateLr * 0.1) / 2) < 1e-12,
     "one clean turn lowers the gate by gateLr·weight/2",
   );
   for (let i = 0; i < 5000; i++) applyReward(s, cfg, "complex", 0.1, "turn_ok", 0);
-  assert.equal(s.tiers.complex.gate, 0, "the gate decays to zero and stops there");
-  assert.equal(s.tiers.complex.bias, bias, "bias untouched by clean turns");
+  assert.equal(s.tiers.get("complex")!.gate, 0, "the gate decays to zero and stops there");
+  assert.equal(s.tiers.get("complex")!.bias, bias, "bias untouched by clean turns");
 });
 test("provider retries are statistics only: a busy complex tier is not starved by transient failures", () => {
   const cfg = cfgWith({});
@@ -4117,7 +4140,11 @@ test("provider retries are statistics only: a busy complex tier is not starved b
       i % 10 === 0 ? "auto_retry" : "turn_ok",
       0,
     );
-  assert.deepEqual([s.tiers.complex.n, s.tiers.complex.negative], [3000, 300], "the retries are still counted");
+  assert.deepEqual(
+    [s.tiers.get("complex")!.n, s.tiers.get("complex")!.negative],
+    [3000, 300],
+    "the retries are still counted",
+  );
   assert.deepEqual(tierParams(s, cfg), {
     bias: { simple: 0, standard: 0, complex: 0 },
     gates: { simple: 0, standard: 0, complex: 0 },
@@ -4141,7 +4168,7 @@ test("a reward that is not a finite number is ignored, so one bad log line canno
     ],
     cfg,
   );
-  assert.equal(replayed.tiers.complex.n, 1);
+  assert.equal(replayed.tiers.get("complex")!.n, 1);
   for (const v of Object.values(tierParams(replayed, cfg).bias)) assert.ok(Number.isFinite(v), `bias ${v}`);
   assert.equal(
     select({ choice: "complex", confidence: 0.9, probabilities: null }, cfg, tierParams(replayed, cfg)).tier,
@@ -4270,7 +4297,7 @@ test("a decision log with lines from elsewhere: the reports and the rebuild use 
   assert.match(log, /mabc-1/);
   assert.doesNotMatch(log, /v2-format|no-confidence/);
   assert.match(plainRows(router.learnCommand(["rebuild"])), /rebuilt from 1 outcomes/);
-  assert.deepEqual([router.learning.tiers.simple.n, router.learning.tiers.simple.negative], [1, 1]);
+  assert.deepEqual([router.learning.tiers.get("simple")!.n, router.learning.tiers.get("simple")!.negative], [1, 1]);
   assert.match(plainRows(router.explainView("mabc")), /mabc-1/);
 });
 test("learning file: two routers sharing a state directory do not erase each other's updates", () => {
@@ -4285,21 +4312,21 @@ test("learning file: two routers sharing a state directory do not erase each oth
     gateway: new FakeGateway(() => ({ status: 200, body: {} })),
   });
   for (let i = 0; i < 5; i++) a.reward(`a${i}`, "complex", -1, "explicit");
-  const afterA = structuredClone(a.learning.tiers.complex);
+  const afterA = structuredClone(a.learning.tiers.get("complex")!);
   assert.equal(afterA.n, 5);
   b.reward("b0", "simple", 0.1, "turn_ok"); // one clean turn in the other process
   const disk = parseLearning(
     JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")),
   );
-  assert.deepEqual(disk.tiers.complex, afterA, "A's five ratings survive B's write");
-  assert.equal(disk.tiers.simple.n, 1);
-  assert.deepEqual(b.learning.tiers.complex, afterA, "B picked up A's state when it wrote");
+  assert.deepEqual(disk.tiers.get("complex"), afterA, "A's five ratings survive B's write");
+  assert.equal(disk.tiers.get("simple")!.n, 1);
+  assert.deepEqual(b.learning.tiers.get("complex"), afterA, "B picked up A's state when it wrote");
   a.reward("a5", "standard", 1, "explicit");
-  assert.equal(a.learning.tiers.simple.n, 1, "and A picks up B's");
+  assert.equal(a.learning.tiers.get("simple")!.n, 1, "and A picks up B's");
   // reset and rebuild go through the same path
   b.learnCommand(["reset"]);
   a.reward("a6", "complex", -1, "explicit");
-  assert.equal(a.learning.tiers.complex.n, 1, "a reset in one process is not undone by the other's stale copy");
+  assert.equal(a.learning.tiers.get("complex")!.n, 1, "a reset in one process is not undone by the other's stale copy");
   assert.equal(
     fs.existsSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json.lock")),
     false,
@@ -4311,7 +4338,7 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   const script = path.join(dir, "bump.ts");
   fs.writeFileSync(
     script,
-    `import { Store } from ${JSON.stringify(new URL("../src/infra/store.ts", import.meta.url).pathname)};\nconst s = new Store(process.argv[2]);\nfor (let i = 0; i < 40; i++) s.update("counter.json", (c) => ({ n: ((c as { n?: number } | undefined)?.n ?? 0) + 1 }));\n`,
+    `import { Store } from ${JSON.stringify(new URL("../src/infra/store.ts", import.meta.url).pathname)};\nconst s = new Store(process.argv[2]);\nfor (let i = 0; i < 40; i++) s.update("counter.json", (c) => ({ n: ((c as { n?: number } | undefined)?.n ?? 0) + 1 }), (c) => c);\n`,
   );
   const exits = [0, 1, 2].map(() => {
     const { promise, resolve } = Promise.withResolvers<number | null>();
@@ -4330,7 +4357,11 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   fs.writeFileSync(lock, "");
   fs.utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
   assert.deepEqual(
-    store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })),
+    store.update(
+      "counter.json",
+      (c) => ({ n: (c as { n: number }).n + 1 }),
+      (c) => c,
+    ),
     { n: 121 },
   );
   assert.equal(fs.existsSync(lock), false);
@@ -4338,7 +4369,11 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   fs.writeFileSync(lock, "");
   const started = Date.now();
   assert.deepEqual(
-    store.update("counter.json", (c) => ({ n: (c as { n: number }).n + 1 })),
+    store.update(
+      "counter.json",
+      (c) => ({ n: (c as { n: number }).n + 1 }),
+      (c) => c,
+    ),
     { n: 122 },
   );
   const waited = Date.now() - started;
@@ -4348,9 +4383,13 @@ test("store.update: serialises writers across processes; a stale lock is taken o
   fs.unlinkSync(lock);
   assert.throws(
     () =>
-      store.update("counter.json", () => {
-        throw new Error("boom");
-      }),
+      store.update(
+        "counter.json",
+        () => {
+          throw new Error("boom");
+        },
+        () => null,
+      ),
     /boom/,
   );
   assert.deepEqual(store.readJson("counter.json"), { n: 122 });
@@ -4362,8 +4401,8 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
   router.learning = emptyLearning();
-  router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
-  router.learning.tiers.simple = { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 };
+  router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
+  router.learning.tiers.set("simple", { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 });
   router.saveLearning();
   router.beginHistory();
   assert.deepEqual(
@@ -4371,22 +4410,33 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
     { status: "unchanged" },
     "same name: nothing to do",
   );
-  assert.equal(router.learning.tiers.standard?.n, 4, "and the stats are still there");
+  assert.equal(router.learning.tiers.get("standard")?.n, 4, "and the stats are still there");
   assert.equal(router.undoDepth(), 0);
   router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
   router.reward("d1", "medium", 1, "explicit"); // learned after the rename
   router.reward("d2", "complex", -1, "explicit");
-  assert.equal(router.learning.tiers.medium.n, 5);
+  assert.equal(router.learning.tiers.get("medium")!.n, 5);
   assert.equal(router.undoChange(), "rename standard → medium");
-  assert.equal(router.learning.tiers.standard?.n, 5, "the rating given under the new name is kept under the old one");
-  assert.equal(router.learning.tiers.medium, undefined);
-  assert.equal(router.learning.tiers.complex.n, 1, "what other tiers learned meanwhile is not rolled back");
+  assert.equal(
+    router.learning.tiers.get("standard")?.n,
+    5,
+    "the rating given under the new name is kept under the old one",
+  );
+  assert.equal(router.learning.tiers.get("medium"), undefined);
+  assert.equal(router.learning.tiers.get("complex")!.n, 1, "what other tiers learned meanwhile is not rolled back");
   router.applyChange({ kind: "deleteTier", index: 0 });
-  assert.equal(router.learning.tiers.simple, undefined);
+  assert.equal(router.learning.tiers.get("simple"), undefined);
   router.reward("d3", "complex", -1, "explicit");
   assert.equal(router.undoChange(), "delete tier simple");
-  assert.deepEqual(router.learning.tiers.simple, { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 });
-  assert.equal(router.learning.tiers.complex.n, 2);
+  assert.deepEqual(router.learning.tiers.get("simple"), {
+    bias: -0.3,
+    gate: 0,
+    n: 2,
+    rewardSum: 2,
+    positive: 2,
+    negative: 0,
+  });
+  assert.equal(router.learning.tiers.get("complex")!.n, 2);
   assert.deepEqual(
     parseLearning(JSON.parse(fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "learning.json"), "utf8")))
       .tiers,
@@ -4399,10 +4449,10 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
   const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.1, gateLr: 0.1, judgeWeight: 0.5 } });
   const s = emptyLearning();
   applyReward(s, cfg, "standard", -0.5, "judge_insufficient", 0);
-  assert.ok(s.tiers.standard.bias < 0 && s.tiers.complex.bias > 0, "insufficient shifts up");
-  assert.equal(s.tiers.simple?.bias ?? 0, 0);
+  assert.ok(s.tiers.get("standard")!.bias < 0 && s.tiers.get("complex")!.bias > 0, "insufficient shifts up");
+  assert.equal(s.tiers.get("simple")?.bias ?? 0, 0);
   applyReward(s, cfg, "standard", -0.5, "judge_overkill", 0);
-  assert.ok(s.tiers.simple.bias > 0, "overkill shifts down");
+  assert.ok(s.tiers.get("simple")!.bias > 0, "overkill shifts down");
   // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
   const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"] as const;
   for (let i = 0; i < 2000; i++) {
@@ -4418,10 +4468,10 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
     );
   // An explicit negative still raises the gate; judge_ok then decays it.
   applyReward(s, cfg, "simple", -1, "explicit", 0);
-  const raised = s.tiers.simple.gate;
+  const raised = s.tiers.get("simple")!.gate;
   assert.ok(raised > 0);
   applyReward(s, cfg, "simple", 0.1, "judge_ok", 0);
-  assert.ok(s.tiers.simple.gate < raised);
+  assert.ok(s.tiers.get("simple")!.gate < raised);
 });
 test("steer typed while streaming is not routed when its batch is dequeued", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));

@@ -117,6 +117,12 @@ export interface OutcomeRecord {
   note?: string;
 }
 
+/**
+ * What JSON.stringify writes faithfully. A Map, a Set or a class instance is not one (it is written as
+ * `{}`): serialise it first.
+ */
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+
 export interface CorpusItem {
   prompt: string;
   expected?: string;

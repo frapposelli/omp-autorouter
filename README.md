@@ -451,7 +451,7 @@ The sources are in four directories under `src/`, and a directory's name says wh
 
 The static checks, all of which fail the build:
 
-- **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/host-contract.ts` holds the cases it must reject.
+- **Type check** (`bun run typecheck`) against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides is an error. `test/types/` holds the cases it must reject (`host-contract.ts`: mistakes against omp's API; `tables.ts`: indexing or serialising a table keyed by names from files).
 - **Lint** (`bun run lint`, ESLint with typescript-eslint's type-aware rules, configured in `eslint.config.js`). It enforces the table above (and no import cycles), and that only `src/infra` reads the environment, the clock and `Math.random`: everything else is handed them, so a test can fix all three and the repository's other rules. Each rule says in its message what to do instead, and `test/lint-rules.ts` proves each one fires on the form it bans and accepts the form it recommends.
 - **Unused code** (`bun run unused`, knip): an export nothing imports, a file nothing reaches, or a dependency nothing uses is an error. Delete it, or drop the `export` if only its own file uses it.
 - **Format** (`bun run format:check`, Prettier).

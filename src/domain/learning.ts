@@ -3,11 +3,10 @@
 
 import type { OutcomeSource } from "./codes.ts";
 import type { AutorouterConfig } from "./config.ts";
-import { isReservedName } from "./config.ts";
 import { clamp } from "./numbers.ts";
 import type { TierParams } from "./policy.ts";
 import { isRecord } from "./textutil.ts";
-import type { OutcomeRecord } from "./types.ts";
+import type { Json, OutcomeRecord } from "./types.ts";
 
 export interface TierStats {
   bias: number;
@@ -20,32 +19,41 @@ export interface TierStats {
 }
 
 export interface LearningState {
-  v: 1;
-  tiers: Record<string, TierStats>;
+  /** By tier name. A Map, because the names come from files: any name is only ever a key. */
+  tiers: Map<string, TierStats>;
   updatedAt: number;
 }
 
 export function emptyLearning(): LearningState {
-  return { v: 1, tiers: {}, updatedAt: 0 };
+  return { tiers: new Map(), updatedAt: 0 };
 }
 
-/** Accept only well-formed persisted state; anything else starts fresh. */
+/** Accept only well-formed persisted state (`serializeLearning` wrote it); anything else starts fresh. */
 export function parseLearning(raw: unknown): LearningState {
   const s = emptyLearning();
   if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.tiers)) return s;
   for (const [name, t] of Object.entries(raw.tiers)) {
-    if (!isRecord(t) || isReservedName(name)) continue;
-    s.tiers[name] = {
+    if (!isRecord(t)) continue;
+    s.tiers.set(name, {
       bias: finite(t.bias),
       gate: finite(t.gate),
       n: finite(t.n),
       rewardSum: finite(t.rewardSum),
       positive: finite(t.positive),
       negative: finite(t.negative),
-    };
+    });
   }
   s.updatedAt = finite(raw.updatedAt);
   return s;
+}
+
+/** The learned state as `learning.json` holds it. */
+export function serializeLearning(s: LearningState): Json {
+  return {
+    v: 1,
+    tiers: Object.fromEntries([...s.tiers].map(([name, t]) => [name, { ...t }])),
+    updatedAt: s.updatedAt,
+  };
 }
 
 function finite(v: unknown): number {
@@ -53,9 +61,12 @@ function finite(v: unknown): number {
 }
 
 function stats(s: LearningState, tier: string): TierStats {
-  // Own entries only: `s.tiers.constructor` would otherwise find Object's and "update" a built-in.
-  if (!Object.hasOwn(s.tiers, tier)) s.tiers[tier] = { bias: 0, gate: 0, n: 0, rewardSum: 0, positive: 0, negative: 0 };
-  return s.tiers[tier];
+  let t = s.tiers.get(tier);
+  if (!t) {
+    t = { bias: 0, gate: 0, n: 0, rewardSum: 0, positive: 0, negative: 0 };
+    s.tiers.set(tier, t);
+  }
+  return t;
 }
 
 /**
@@ -74,7 +85,7 @@ export function applyReward(
   source: OutcomeSource,
   ts: number,
 ): void {
-  const names = cfg.tiers.map((t) => t.name).filter((n) => !isReservedName(n));
+  const names = cfg.tiers.map((t) => t.name);
   if (!names.includes(tier) || !Number.isFinite(reward)) return;
   const r = clamp(reward, -1, 1);
   const t = stats(s, tier);
@@ -110,7 +121,7 @@ export function applyReward(
       t.bias = clamp(t.bias + L.lr * r, -L.maxBias, L.maxBias);
       t.gate = clamp(r < 0 ? t.gate + L.gateLr * -r : t.gate - (L.gateLr * r) / 2, 0, L.maxGate);
       const mean = names.reduce((a, n) => a + stats(s, n).bias, 0) / names.length;
-      for (const n of names) s.tiers[n].bias = clamp(s.tiers[n].bias - mean, -L.maxBias, L.maxBias);
+      for (const n of names) stats(s, n).bias = clamp(stats(s, n).bias - mean, -L.maxBias, L.maxBias);
     }
   }
 }
@@ -151,7 +162,7 @@ export function tierParams(s: LearningState, cfg: AutorouterConfig): TierParams 
   const bias: Record<string, number> = {};
   const gates: Record<string, number> = {};
   for (const { name } of cfg.tiers) {
-    const t = Object.hasOwn(s.tiers, name) ? s.tiers[name] : undefined;
+    const t = s.tiers.get(name);
     bias[name] = t?.bias ?? 0;
     gates[name] = t?.gate ?? 0;
   }

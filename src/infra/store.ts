@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
+import type { Json } from "../domain/types.ts";
 
 /** A JSON document that did not parse. It was moved aside, so it is neither lost nor read again. */
 export class CorruptFileError extends Error {
@@ -190,7 +191,8 @@ export class Store {
     }
   }
 
-  writeJson(name: string, data: unknown): void {
+  /** `data` is typed as JSON so that a Map, a Set or a class instance (which `JSON.stringify` writes as `{}`) does not compile. */
+  writeJson(name: string, data: Json): void {
     this.ensureDir();
     const file = this.file(name);
     const tmp = `${file}.${process.pid}.tmp`;
@@ -201,17 +203,17 @@ export class Store {
   /**
    * Read-modify-write of a JSON document under a lock file, so two omp processes sharing the state
    * directory cannot overwrite each other's update with a stale in-memory copy. `fn` gets the document
-   * as it is on disk now. The lock is advisory and short-lived: one older than STALE_LOCK_MS (its
+   * as it is on disk now (unchecked) and returns the new one; `toJson` says how it is written. The lock is advisory and short-lived: one older than STALE_LOCK_MS (its
    * holder died) is taken over, and after LOCK_WAIT_MS the update goes ahead unlocked rather than
    * stall the session.
    */
-  update<T>(name: string, fn: (current: unknown) => T): T {
+  update<T>(name: string, fn: (current: unknown) => T, toJson: (next: T) => Json): T {
     this.ensureDir();
     const lock = `${this.file(name)}.lock`;
     const held = acquireLock(lock);
     try {
       const next = fn(this.readJson(name));
-      this.writeJson(name, next);
+      this.writeJson(name, toJson(next));
       return next;
     } finally {
       if (held) {

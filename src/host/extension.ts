@@ -24,7 +24,14 @@ import {
 } from "../domain/config.ts";
 import { ClassifierError, SystemOneClient } from "../domain/evaluator.ts";
 import type { LearningState, TierStats } from "../domain/learning.ts";
-import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "../domain/learning.ts";
+import {
+  applyReward,
+  emptyLearning,
+  parseLearning,
+  replayOutcomes,
+  serializeLearning,
+  tierParams,
+} from "../domain/learning.ts";
 import type { SwitchNeeds } from "../domain/models.ts";
 import { buildPool, modelKey, price, resolveTier, tierThinking } from "../domain/models.ts";
 import { select } from "../domain/policy.ts";
@@ -113,9 +120,10 @@ interface HistoryEntry {
 
 /** Carry a tier's learned stats to another name (a rename, or its undo). */
 function moveStats(s: LearningState, from: string, to: string): void {
-  if (from === to || !Object.hasOwn(s.tiers, from)) return;
-  s.tiers[to] = s.tiers[from];
-  delete s.tiers[from];
+  const stats = s.tiers.get(from);
+  if (from === to || !stats) return;
+  s.tiers.set(to, stats);
+  s.tiers.delete(from);
 }
 
 const SKIP_TTL_MS = 10 * 60_000;
@@ -694,10 +702,14 @@ export class Autorouter {
    */
   private mutateLearning(fn: (s: LearningState) => LearningState | void): void {
     try {
-      this.learning = this.store.update(LEARNING_FILE, (raw) => {
-        const s = parseLearning(raw);
-        return fn(s) ?? s;
-      });
+      this.learning = this.store.update(
+        LEARNING_FILE,
+        (raw) => {
+          const s = parseLearning(raw);
+          return fn(s) ?? s;
+        },
+        serializeLearning,
+      );
     } catch (err) {
       // Not persisted (read-only or full disk): still learn for the rest of this process.
       this.learning = fn(this.learning) ?? this.learning;
@@ -849,7 +861,7 @@ export class Autorouter {
   /** Per-tier learning stats without model resolution. */
   private learnTiers(): TierView[] {
     return this.cfg.tiers.map((t, i) => {
-      const st = this.learning.tiers[t.name];
+      const st = this.learning.tiers.get(t.name);
       return {
         name: t.name,
         rank: i,
@@ -1032,7 +1044,7 @@ export class Autorouter {
     if (learn?.kind === "rename") this.mutateLearning((s) => moveStats(s, learn.to, learn.from));
     else if (learn?.kind === "delete") {
       this.mutateLearning((s) => {
-        if (!Object.hasOwn(s.tiers, learn.name)) s.tiers[learn.name] = learn.stats;
+        if (!s.tiers.has(learn.name)) s.tiers.set(learn.name, learn.stats);
       });
     }
     this.reload();
@@ -1097,9 +1109,10 @@ export class Autorouter {
         if (!gone) return refused("no such tier");
         retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
         this.mutateLearning((s) => {
-          if (!Object.hasOwn(s.tiers, gone.name)) return;
-          if (undo) undo.learn = { kind: "delete", name: gone.name, stats: s.tiers[gone.name] };
-          delete s.tiers[gone.name];
+          const stats = s.tiers.get(gone.name);
+          if (!stats) return;
+          if (undo) undo.learn = { kind: "delete", name: gone.name, stats };
+          s.tiers.delete(gone.name);
         });
         return undefined;
       }

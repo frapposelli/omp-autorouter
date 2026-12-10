@@ -469,8 +469,8 @@ export function backtestRows(v: {
   const nameW = Math.max(...names.map((n) => cells(n)));
   rows.push(BLANK, [seg(`  ${" ".repeat(nameW)}  before  after`, "dim")]);
   names.forEach((n, i) => {
-    const b = o.before[n] ?? 0;
-    const a = o.after[n] ?? 0;
+    const b = o.before.get(n) ?? 0;
+    const a = o.after.get(n) ?? 0;
     const tone = n === KEEP ? "muted" : tierToken(Math.min(i, v.tiers.length - 1), v.tiers.length);
     rows.push([
       seg("  "),
@@ -495,13 +495,12 @@ export function backtestRows(v: {
       ),
       kv("latency", seg(`p50 ${percentile(r.latencies, 50)}ms  ·  p95 ${percentile(r.latencies, 95)}ms`, "muted")),
     );
-    const exp = Object.keys(r.confusion);
-    if (exp.length) {
+    if (r.confusion.size) {
       out.push(BLANK, [seg(`  expected ↓ / classified →  ${v.tiers.join("  ")}`, "dim")]);
-      for (const e of exp) {
+      for (const [e, got] of r.confusion) {
         const row: Row = [seg(`  ${pad(e, 10)}`, "muted")];
         for (const t of v.tiers) {
-          const n = r.confusion[e][t] ?? 0;
+          const n = got.get(t) ?? 0;
           row.push(seg(`${padLeft(String(n), cells(t))}  `, n === 0 ? "dim" : e === t ? "success" : "error"));
         }
         out.push(row);

@@ -18,7 +18,7 @@ export function renderOffline(r: OfflineReport, cfg: AutorouterConfig): string {
     "",
     "| tier | before | after |",
     "|---|---|---|",
-    ...names.map((n) => `| ${n} | ${r.before[n] ?? 0} | ${r.after[n] ?? 0} |`),
+    ...names.map((n) => `| ${n} | ${r.before.get(n) ?? 0} | ${r.after.get(n) ?? 0} |`),
   ];
   if (r.changed.length) {
     lines.push(
@@ -44,8 +44,7 @@ export function renderLive(title: string, r: LiveReport, tiers: readonly string[
     `Agreement: ${r.agree}/${denominator} (${percent(r.agree, denominator)})`,
     `Latency p50 ${percentile(r.latencies, 50)}ms, p95 ${percentile(r.latencies, 95)}ms`,
   ];
-  const rows = Object.keys(r.confusion);
-  if (rows.length) {
+  if (r.confusion.size) {
     lines.push(
       "",
       "Confusion (rows = expected, cols = classified):",
@@ -53,7 +52,8 @@ export function renderLive(title: string, r: LiveReport, tiers: readonly string[
       `| expected \\ got | ${tiers.join(" | ")} |`,
       `|---|${tiers.map(() => "---").join("|")}|`,
     );
-    for (const e of rows) lines.push(`| ${e} | ${tiers.map((t) => r.confusion[e][t] ?? 0).join(" | ")} |`);
+    for (const [expected, got] of r.confusion)
+      lines.push(`| ${expected} | ${tiers.map((t) => got.get(t) ?? 0).join(" | ")} |`);
   }
   if (r.errorSamples.length) lines.push("", "Errors:", ...r.errorSamples.map((e) => `- ${e}`));
   return lines.join("\n");

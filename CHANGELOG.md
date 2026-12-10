@@ -74,6 +74,10 @@ All notable changes to this project are documented here. The format follows
 - The decision log and the corpus are read through parsers that check every field (`src/domain/records.ts`);
   `Store.readJsonl` takes the parser as an argument instead of a type parameter. A lint rule refuses `JSON.parse(…)
   as T`.
+- Tables keyed by names that come from files (learned stats per tier, the backtest counters and confusion matrix)
+  are `Map`s, so a name such as `constructor` is only ever a key. The `Object.hasOwn` guards around them are gone,
+  `learning.json` is written through `serializeLearning` (same format), and `Store.writeJson` only accepts JSON
+  values, so a `Map` cannot be written as `{}` by mistake. `test/types/tables.ts` holds the cases that must not compile.
 
 ## [0.3.0] - 2026-12-10
 
