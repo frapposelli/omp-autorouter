@@ -19,7 +19,7 @@
   ],
   "main": "index.ts",
   "scripts": {
-    "check": "tsc -p . && eslint . && knip && prettier --check . && bun test/lint-rules.ts && bun test",
+    "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun test",
     "typecheck": "tsc -p .",
     "lint": "eslint .",
     "unused": "knip",

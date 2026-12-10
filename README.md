@@ -460,6 +460,8 @@ The static checks, all of which fail the build:
 
 There is no list of allowed violations: every rule holds for every file.
 
+Three facts that live in two places are checked by tests: the question the judge is asked against the digest recorded for its `RUBRIC_VERSION` (`test/rubric.test.ts`); `version` in `package.json` against the newest release in `CHANGELOG.md`; and the workflow against `package.json` (the same Bun, every step of `bun run check`, actions pinned to commits) (`test/release.test.ts`).
+
 GitHub Actions runs all of it on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). Installing the extension still needs no install step: the dev dependencies are only for working on it.
 
 ## Changelog

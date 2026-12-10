@@ -100,6 +100,10 @@ All notable changes to this project are documented here. The format follows
   four named things it needs from the router.
 - `src/host/extension.ts` (1,716 lines) is now four files: `router.ts` (the router), `commands.ts` (the `/router`
   subcommands and reports), `configedit.ts` and `extension.ts` (the wiring into omp, 220 lines).
+- Three more things are checked: the question the judge is asked matches the digest recorded for `RUBRIC_VERSION`
+  (changing the wording without a new version fails), the newest release in `CHANGELOG.md` is `version` in
+  `package.json`, and the workflow pins its actions to commits, uses the Bun the types describe, and runs every step
+  of `bun run check`. A pushed `v*` tag must equal the package version.
 
 ## [0.3.0] - 2026-12-10
 
