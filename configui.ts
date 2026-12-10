@@ -548,7 +548,6 @@ export class ConfigUi {
     });
     lines.push([start, glyphs.length]);
     // The caret is a cell of its own; at the end of a full line it starts the next one.
-    const last = lines[lines.length - 1];
     if (cursor >= glyphs.length && used >= width) lines.push([glyphs.length, glyphs.length]);
     const caretLine = Math.max(0, lines.findIndex(([from, to], k) => cursor >= from && (cursor < to || k === lines.length - 1)));
 
@@ -556,8 +555,10 @@ export class ConfigUi {
     const avail = Math.max(1, h - rows.length - 1);
     const first = Math.max(0, Math.min(caretLine - Math.floor(avail / 2), lines.length - avail));
     lines.slice(first, first + avail).forEach(([from, to], k) => {
-      const lineNo = first + k;
-      if (lineNo !== caretLine) return rows.push([seg(` ${glyphs.slice(from, to).join("")}`)]);
+      if (first + k !== caretLine) {
+        rows.push([seg(` ${glyphs.slice(from, to).join("")}`)]);
+        return;
+      }
       const at = Math.max(from, Math.min(cursor, to));
       rows.push([seg(` ${glyphs.slice(from, at).join("")}`), seg("▏", "accent"), seg(glyphs.slice(at, to).join(""))]);
     });

@@ -2,7 +2,7 @@
 // and switch the session model + thinking level to the configured tier. Learns per-tier bias and
 // confidence gates from feedback, and backtests routing against logged decisions or a corpus.
 
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionRender } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayTransport } from "./gateway.ts";
 import { StdioGateway, defaultGatewayCommand } from "./gateway.ts";
 import type { CorpusReport, LiveReport } from "./backtest.ts";
@@ -28,7 +28,7 @@ import { CircuitBreaker } from "./breaker.ts";
 import { ClassifierError, SystemOneClient } from "./evaluator.ts";
 import type { LearningState, TierStats } from "./learning.ts";
 import { applyReward, emptyLearning, parseLearning, replayOutcomes, tierParams } from "./learning.ts";
-import type { CatalogModel, SwitchNeeds } from "./models.ts";
+import type { SwitchNeeds } from "./models.ts";
 import { buildPool, effectiveThinking, modelKey, price, resolveTier } from "./models.ts";
 import { select } from "./policy.ts";
 import type { BranchEntryLike } from "./state.ts";
@@ -67,8 +67,17 @@ interface Pending {
 
 /** What configview.tsx provides: the editor mounted as a node that also receives mouse reports and pastes. */
 interface ViewModule {
-  configNode(make: (requestRender: () => void) => GuardedView): unknown;
+  configNode(make: (requestRender: () => void) => GuardedView): ExtensionRender;
 }
+
+/** omp's own model object: what `ctx.models` returns and `pi.setModel` takes. */
+type HostModel = Parameters<ExtensionAPI["setModel"]>[0];
+
+/**
+ * The level `pi.setThinkingLevel` is declared to take. omp's session also accepts "auto" (its
+ * ConfiguredThinkingLevel), which the extension API's parameter type leaves out as of omp 19.4.10.
+ */
+type HostThinking = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 
 /** One undoable editor change: the config file before it, and the learned stats it moved or dropped. */
 interface HistoryEntry {
@@ -325,7 +334,7 @@ export class Autorouter {
 
     const tier = this.tier(selected);
     let action: "switch" | "keep" = "keep";
-    let target: CatalogModel | undefined;
+    let target: HostModel | undefined;
     let via: string | null = null;
     let tried: string[] | undefined;
     let thinking: string | undefined;
@@ -403,7 +412,7 @@ export class Autorouter {
   }
 
   /** Switch model and/or thinking (clamped to what the model supports). Returns true when anything changed. */
-  private async apply(target: CatalogModel, tier: TierConfig, ctx: ExtensionContext): Promise<boolean> {
+  private async apply(target: HostModel, tier: TierConfig, ctx: ExtensionContext): Promise<boolean> {
     let changed = false;
     if (modelKey(ctx.models.current()) !== modelKey(target)) {
       const ok = await this.pi.setModel(target);
@@ -413,7 +422,7 @@ export class Autorouter {
     // setModel resets thinking to the model default, so apply the tier level afterwards.
     const thinking = this.cfg.models.clampThinking ? effectiveThinking(tier.thinking, target) : tier.thinking;
     if (thinking !== "default" && this.pi.getThinkingLevel() !== thinking) {
-      this.pi.setThinkingLevel(thinking);
+      this.pi.setThinkingLevel(thinking as HostThinking);
       changed = true;
     }
     return changed;

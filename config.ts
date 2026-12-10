@@ -293,14 +293,14 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
  * A section that must be an object but is not (`"routing": null`, `"evaluator": 5`) goes back to its
  * defaults with a warning, so the checks below can read every setting.
  */
-function repairSections(target: Record<string, unknown>, schema: Record<string, unknown>, where: string, warnings: string[]): void {
+function repairSections(target: object, schema: object, where: string, warnings: string[]): void {
   for (const [key, def] of Object.entries(schema)) {
     if (!isRecord(def)) continue;
     const at = where ? `${where}.${key}` : key;
-    const value = target[key];
+    const value: unknown = Reflect.get(target, key);
     if (!isRecord(value)) {
       if (value !== undefined) warnings.push(`${at}: expected an object, using defaults`);
-      target[key] = structuredClone(def);
+      Reflect.set(target, key, structuredClone(def));
     } else repairSections(value, def, at, warnings);
   }
 }

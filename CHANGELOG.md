@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 - `routing.routeSubagents.byAgentName` never matched: omp's `before_subagent_spawn` event carries the agent name as a
   string, and the router read it as an object. Mappings by agent name now apply; `byRole` was unaffected.
 
+### CI and packaging
+- The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type
+  declarations, pinned as dev dependencies, and CI fails on any error. The router's view of a model
+  (`CatalogModel`) is checked against omp's `Model` instead of mirrored by hand, and model selection is generic over
+  it, so the model handed to `setModel` is omp's own object by type as well as in fact.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

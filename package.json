@@ -19,6 +19,7 @@
   ],
   "main": "index.ts",
   "scripts": {
+    "typecheck": "tsc -p .",
     "test": "bun test/run.ts"
   },
   "peerDependencies": {
@@ -32,5 +33,11 @@
     "@oh-my-pi/pi-tui": {
       "optional": true
     }
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.4.10",
+    "@oh-my-pi/pi-tui": "19.4.10",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
   }
 }

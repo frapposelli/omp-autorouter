@@ -77,18 +77,30 @@ export function renderChip(state: ChipState, theme: ChipTheme): string {
 
 /** A status-line preset as omp defines it (STATUS_LINE_PRESETS) or as `custom` settings hold it. */
 export interface PresetLayout {
+  leftSegments: readonly string[];
+  rightSegments: readonly string[];
+  /** Option objects keyed by segment id. */
+  segmentOptions?: object;
+}
+
+/** A layout as the `custom` settings take it. */
+export interface CustomLayout {
   leftSegments: string[];
   rightSegments: string[];
-  segmentOptions?: Record<string, Record<string, unknown>>;
+  segmentOptions: Record<string, Record<string, unknown>>;
 }
 
 export type Weave =
   /** Layout to apply (as `custom`). */
-  | { kind: "woven"; layout: Required<PresetLayout> }
+  | { kind: "woven"; layout: CustomLayout }
   /** `status` is already in the layout: nothing to rewrite. */
   | { kind: "present" }
   /** Preset layout unknown (preset table unavailable): leave the bar and its footer row alone. */
   | { kind: "unknown" };
+
+function segmentOptionsOf(layout: PresetLayout): Array<[string, Record<string, unknown>]> {
+  return Object.entries(layout.segmentOptions ?? {}).filter((e): e is [string, Record<string, unknown>] => e[1] !== null && typeof e[1] === "object");
+}
 
 /**
  * The active preset re-expressed as a `custom` layout with the `status` segment right after `model`
@@ -96,14 +108,14 @@ export type Weave =
  * user's own options layered on top. A non-`custom` preset missing from the table is never guessed:
  * the settings' lists are not the preset's lists, so rewriting from them would drop segments.
  */
-export function wovenLayout(presetName: string, presets: Readonly<Record<string, PresetLayout>>, user: Required<PresetLayout>): Weave {
+export function wovenLayout(presetName: string, presets: Readonly<Record<string, PresetLayout>>, user: PresetLayout): Weave {
   const base = presetName === "custom" ? user : presets[presetName];
   if (!base) return { kind: "unknown" };
   if (base.leftSegments.includes("status") || base.rightSegments.includes("status")) return { kind: "present" };
   const at = base.leftSegments.indexOf("model");
   const leftSegments =
     at >= 0 ? [...base.leftSegments.slice(0, at + 1), "status", ...base.leftSegments.slice(at + 1)] : [...base.leftSegments, "status"];
-  const segmentOptions: Record<string, Record<string, unknown>> = { ...(base.segmentOptions ?? {}) };
-  for (const [seg, opts] of Object.entries(user.segmentOptions)) segmentOptions[seg] = { ...segmentOptions[seg], ...opts };
+  const segmentOptions = Object.fromEntries(segmentOptionsOf(base));
+  for (const [seg, opts] of segmentOptionsOf(user)) segmentOptions[seg] = { ...segmentOptions[seg], ...opts };
   return { kind: "woven", layout: { leftSegments, rightSegments: [...base.rightSegments], segmentOptions } };
 }

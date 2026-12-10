@@ -6,13 +6,17 @@
 import type { AutorouterConfig, TierConfig, TierSelect } from "./config.ts";
 import type { ModelRef, ThinkingLevel } from "./types.ts";
 
-/** Catalog fields the selector reads (all optional: providers fill them unevenly). */
+/**
+ * Catalog fields the selector reads (all optional: providers fill them unevenly). omp's own `Model`
+ * is assignable to this, and the selection functions are generic over it, so what the host passes in
+ * is what it gets back.
+ */
 export interface CatalogModel extends ModelRef {
   name?: string;
   reasoning?: boolean;
-  contextWindow?: number;
+  contextWindow?: number | null;
   cost?: { input?: number; output?: number };
-  thinking?: { efforts?: string[]; requiresEffort?: boolean } | null;
+  thinking?: { efforts?: readonly string[]; requiresEffort?: boolean } | null;
   identity?: { class?: string; family?: string; revision?: string } | null;
   /** Input modalities, e.g. ["text", "image"]. */
   input?: readonly string[];
@@ -39,9 +43,9 @@ export function fits(m: CatalogModel, needs: SwitchNeeds | undefined): boolean {
   return true;
 }
 
-export interface ModelFacade {
-  list(): readonly CatalogModel[];
-  resolve(spec: string): CatalogModel | undefined;
+export interface ModelFacade<M extends CatalogModel = CatalogModel> {
+  list(): readonly M[];
+  resolve(spec: string): M | undefined;
 }
 
 export function modelKey(m: ModelRef | undefined): string {
@@ -79,8 +83,8 @@ const DATED = /-\d{8}$/;
  * Newest revision per (provider, identity class, family); models without a family collapse
  * dated snapshots onto their undated alias ("x-20251001" → "x").
  */
-function latestOnly(models: readonly CatalogModel[]): CatalogModel[] {
-  const best = new Map<string, CatalogModel>();
+function latestOnly<M extends CatalogModel>(models: readonly M[]): M[] {
+  const best = new Map<string, M>();
   for (const m of models) {
     const fam = m.identity?.family;
     const group = fam ? `${m.provider}|${m.identity?.class ?? ""}|${fam}` : `${m.provider}|${m.id.replace(DATED, "")}`;
@@ -132,7 +136,7 @@ function sameModel(a: CatalogModel, b: CatalogModel): boolean {
 }
 
 /** The global pool every `auto` tier draws from, ordered by ascending capability. */
-export function buildPool(models: readonly CatalogModel[], cfg: AutorouterConfig["models"]): CatalogModel[] {
+export function buildPool<M extends CatalogModel>(models: readonly M[], cfg: AutorouterConfig["models"]): M[] {
   let pool = models.filter((m) => {
     const key = modelKey(m);
     if (cfg.include.length && !matchesAny(key, cfg.include)) return false;
@@ -144,7 +148,7 @@ export function buildPool(models: readonly CatalogModel[], cfg: AutorouterConfig
   return pool.sort(capabilityOrder);
 }
 
-function applySelect(pool: readonly CatalogModel[], s: TierSelect): CatalogModel[] {
+function applySelect<M extends CatalogModel>(pool: readonly M[], s: TierSelect): M[] {
   return pool.filter((m) => {
     const key = modelKey(m);
     if (s.include.length && !matchesAny(key, s.include)) return false;
@@ -161,7 +165,7 @@ function applySelect(pool: readonly CatalogModel[], s: TierSelect): CatalogModel
  * (lowest tier → cheapest, highest → most capable) using the tier's place in the full pool, then
  * takes the nearest model that also passes the tier's own filters.
  */
-export function autoPick(pool: readonly CatalogModel[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds, blocked?: ReadonlySet<string>): CatalogModel | undefined {
+export function autoPick<M extends CatalogModel>(pool: readonly M[], index: number, count: number, s: TierSelect, needs?: SwitchNeeds, blocked?: ReadonlySet<string>): M | undefined {
   const eligible = applySelect(pool, s).filter((m) => fits(m, needs) && !blocked?.has(modelKey(m)));
   if (!eligible.length) return undefined;
   if (s.prefer === "cheapest") return eligible[0];
@@ -181,8 +185,8 @@ export function autoPick(pool: readonly CatalogModel[], index: number, count: nu
   return eligible.findLast((m) => sameModel(m, best)) ?? best;
 }
 
-export interface TierResolution {
-  model?: CatalogModel;
+export interface TierResolution<M extends CatalogModel = CatalogModel> {
+  model?: M;
   /** Candidate that produced the model ("auto", a spec, a role alias), or why none did. */
   via: string;
   /** Candidates in order, annotated when rejected (e.g. "@smol (context)"). */
@@ -190,16 +194,16 @@ export interface TierResolution {
 }
 
 /** First candidate that resolves to an authenticated model that can take this turn. */
-export function resolveTier(
+export function resolveTier<M extends CatalogModel>(
   tier: TierConfig,
   index: number,
   cfg: AutorouterConfig,
-  facade: ModelFacade,
-  pool: readonly CatalogModel[] = buildPool(facade.list(), cfg.models),
+  facade: ModelFacade<M>,
+  pool: readonly M[] = buildPool(facade.list(), cfg.models),
   needs?: SwitchNeeds,
   /** Models whose circuit is open: treated as unavailable, so the next candidate (or nearest pool model) wins. */
   blocked?: ReadonlySet<string>,
-): TierResolution {
+): TierResolution<M> {
   const available = new Set(facade.list().map(modelKey));
   const tried: string[] = [];
   for (const spec of tier.model) {

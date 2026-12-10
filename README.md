@@ -428,11 +428,16 @@ What leaves the machine, and where it is stored:
 ## Tests
 
 ```
-bun test/run.ts                 # with Bun
-BUN_BE_BUN=1 omp test/run.ts    # with the omp binary acting as Bun
+bun install                     # once: TypeScript and omp's type declarations (development only)
+bun run typecheck               # the sources and tests against omp's real types
+bun test/run.ts                 # the tests
 ```
 
-The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. GitHub Actions runs them on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). A test also fails if a source file imports `@oh-my-pi/*` at runtime at the top level, because only the omp host provides those packages.
+Without Bun on your `PATH`, the omp binary can act as Bun: prefix each command with `BUN_BE_BUN=1` and replace `bun` with `omp` (`BUN_BE_BUN=1 omp test/run.ts`).
+
+The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. A test also fails if a source file imports `@oh-my-pi/*` at runtime at the top level, because only the omp host provides those packages.
+
+The type check runs against the omp version pinned in `package.json` (`devDependencies`), so a mismatch between what the router expects from omp and what omp provides fails the build; `test/types/host-contract.ts` holds the cases it must reject. GitHub Actions runs the type check and the tests on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). Installing the extension still needs no install step: the dev dependencies are only for working on it.
 
 ## Changelog
 

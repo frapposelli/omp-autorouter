@@ -3,7 +3,7 @@
 import type { CorpusReport, LiveReport, OfflineReport } from "./backtest.ts";
 import { percentile } from "./backtest.ts";
 import type { Row, Seg } from "./report.ts";
-import { BLANK, biasSeg, cells, clip, kv, meter, outcome, pad, padLeft, seg, title, tierToken } from "./report.ts";
+import { BLANK, biasSeg, cells, clip, kv, meter, outcome, pad, seg, title, tierToken } from "./report.ts";
 
 export interface TierView {
   name: string;
@@ -49,13 +49,13 @@ export function tierRows(tiers: readonly TierView[], learning: boolean): Row[] {
 export interface PoolEntry {
   key: string;
   price: number;
-  contextWindow?: number;
+  contextWindow?: number | null;
   efforts: string;
   /** Names + ranks of the tiers that currently resolve to this model. */
   tiers: Array<{ name: string; rank: number }>;
 }
 
-export function fmtContext(n: number | undefined): string {
+export function fmtContext(n: number | null | undefined): string {
   if (!n) return "?";
   return n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : `${Math.round(n / 1000)}k`;
 }

@@ -10,7 +10,7 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../backtest.ts";
 import type { AutorouterConfig } from "../config.ts";
-import { DEFAULT_CONFIG, MAX_CRITERIA_CHARS, deepMerge, getPath, isReservedName, loadConfig, parseCliValue, readUserConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, unsetPath, validateConfig, writeUserConfig } from "../config.ts";
+import { DEFAULT_CONFIG, MAX_CRITERIA_CHARS, deepMerge, isReservedName, loadConfig, parseCliValue, readUserConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, unsetPath, validateConfig, writeUserConfig } from "../config.ts";
 import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
@@ -377,7 +377,7 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
   const decision = (classified: string) => ({ v: 1, kind: "decision", id: classified, ts: 1, excerpt: "some prompt", classified, selectedTier: classified, confidence: 0.9, probabilities: null, reason: "classified" }) as never;
   const live = await liveBacktest([decision("__proto__"), decision("constructor"), decision("complex")], cfg, judge);
   assert.deepEqual(Object.keys(live.confusion).sort(), ["__proto__", "complex", "constructor"]);
-  assert.equal(live.confusion.constructor.simple, 1, "an odd logged name is counted like any other");
+  assert.equal(new Map(Object.entries(live.confusion)).get("constructor")?.simple, 1, "an odd logged name is counted like any other");
   assert.equal(Object.hasOwn(Object.prototype, "simple"), false, "Object.prototype is untouched");
   assert.equal(({} as Record<string, unknown>).simple, undefined);
   assert.equal(Object.hasOwn(Object, "simple"), false);
@@ -627,7 +627,7 @@ const judgeReply = (choice: string, extra: Record<string, unknown> = {}): Gatewa
 });
 test("omp backend sends the System One body through omp's gateway with the configured selectors", async () => {
   const gw = new FakeGateway(() => judgeReply("complex", { probabilities: { simple: 0.1, standard: 0.2, complex: 0.7 } }));
-  const c = new SystemOneClient({ gateway: gw, env: {} });
+  const c = new SystemOneClient({ gateway: gw });
   const state = buildState({ prompt: "audit the auth boundary", historyMessages: 0, stateChars: 900 });
   const r = await c.classify(state, cfgWith({ evaluator: { omp: { model: ["@judge", "typesafe/jev-latest"] } } }));
   assert.equal(r.source, "omp");
@@ -638,7 +638,7 @@ test("omp backend sends the System One body through omp's gateway with the confi
   assert.deepEqual(Object.keys(body).sort(), ["model", "questions", "state"]);
   assert.equal(body.model, "@judge,typesafe/jev-latest", "omp --model selector syntax: comma fallbacks");
   // Jev-style choice+confidence without a distribution is accepted.
-  const bare = new SystemOneClient({ gateway: new FakeGateway(() => judgeReply("simple")), env: {} });
+  const bare = new SystemOneClient({ gateway: new FakeGateway(() => judgeReply("simple")) });
   assert.equal((await bare.classify(state, cfgWith({}))).probabilities, null);
 });
 test("omp judge failures: no credential/judge/gateway back off as config/unavailable; bad answers are http errors", async () => {
@@ -1755,7 +1755,9 @@ test("circuit breaker: opens after N failures in a row, half-opens after the coo
 test("circuit breaker: blocked models are skipped; auto takes the nearest model without shifting other tiers", () => {
   const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {}) as AutorouterConfig;
   const base = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade()).model));
-  const blocked = new Set([base[1]]);
+  const second = base[1];
+  assert.ok(second);
+  const blocked = new Set([second]);
   const after = cfg.tiers.map((t, i) => key(resolveTier(t, i, cfg, facade(), undefined, undefined, blocked).model));
   assert.equal(after[0], base[0]);
   assert.equal(after[2], base[2], "other tiers keep their models");
@@ -1918,7 +1920,6 @@ test("/router explain: one decision in full, in the style of the other reports",
   assert.match(dry, /nothing was routed, so there is no outcome/);
   // widths
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };
-  const strip = (x: string) => x.replace(/<\/?[a-zA-Z]*>/g, "");
   for (const w of [24, 60]) for (const r of renderRows(router.explainView(), tag, w)) assert.ok(cellW(r) <= w, `explain row too wide at ${w}`);
   assert.match(renderRows(router.explainView(), tag, 100).join("\n"), /<warning>  ·  dry run<\/>/);
 });
@@ -2235,7 +2236,7 @@ test("config UI against the real router: random key and mouse storms keep the co
     let closed = false;
     const rows = [14, 20, 30, 40][seed % 4];
     const ui = new ConfigUi(
-      { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => key(m.host.current), judges: async () => (seed % 5 === 0 ? Promise.reject(new Error("down")) : [{ id: "typesafe/jev-1" }]), judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+      { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => key(m.host.current) ?? "", judges: async () => (seed % 5 === 0 ? Promise.reject(new Error("down")) : [{ id: "typesafe/jev-1" }]), judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows }),
       () => {},
