@@ -24,6 +24,7 @@ The classifier contract matches [claude-autorouter](https://github.com/frapposel
 - [Privacy](#privacy)
 - [Commands](#commands)
 - [Tests](#tests)
+- [Changelog](#changelog)
 - [License](#license)
 
 ## Install
@@ -272,6 +273,10 @@ BUN_BE_BUN=1 omp test/run.ts    # with the omp binary acting as Bun
 ```
 
 The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. GitHub Actions runs them on every push and pull request (`.github/workflows/test.yml`).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

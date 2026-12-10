@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - 2026-12-10
+
+### Added
+- **Interactive `/router models` editor** with a two-pane layout like omp's `/model` selector. Per tier: model chain
+  (pin a model, `auto`, `@role`, ordered fallbacks) with a searchable picker, thinking level, `prefer`, max cost, min
+  context and required reasoning, and the criteria text the judge reads. Pool, judge, policy and learning settings are
+  editable too. Every change is written to the config file immediately.
+- **Tier management:** add, rename, reorder and delete tiers. Renames and deletes repoint `routing.defaultTier` and the
+  subagent mappings, and carry or drop the learned stats.
+- **Undo** (`u` / `Ctrl+Z` / the footer button) for changes made in the editor, restoring the config file and learned
+  stats.
+- **Mouse support** in the editor: click, right-click, wheel and title-bar back.
+- **Robust navigation:** a pure, seeded-tested state machine where `⎋` always goes back one level (three presses close
+  the editor from anywhere); kitty keyboard protocol and `modifyOtherKeys` input are understood.
+- **Dry run** (`routing.dryRun`, `/router dryrun on|off`): classify and log every prompt without switching models, and
+  show what would happen.
+- **Per-model circuit breaker** (`circuitBreaker.*`, `/router breaker [reset]`): a model that keeps failing right after
+  the router switched to it is skipped for a cooldown, then retried once as a trial.
+- **`/router explain [id]`:** one decision in full: judge probabilities, learned adjustments, policy outcome in words,
+  candidate models with accept/reject reasons, result and rewards. `/router log` now shows decision ids.
+- **Config validation for unknown settings,** with "did you mean" suggestions.
+- **Themed, sectioned reports** for every `/router` subcommand (`status`, `models list`, `judges`, `test`, `log`,
+  `learn`, `feedback`, `backtest`, `config`, `help`, `reload`), with width-safe rows and a plain-text fallback.
+- Decision records now include the candidates tried, the thinking level, dry-run and would-switch flags and the open
+  circuits.
+- README: contents, install and quickstart; MIT `LICENSE`; `package.json`; GitHub Actions workflow that runs the
+  tests on every push and pull request.
+
+### Changed
+- `/router models` opens the editor in the TUI; `/router models list` prints the pool ranking and tier assignments.
+- Self-hosted judge example in the README is generic.
+- The repository history was rewritten: the earliest commits were collapsed into a single root commit.
+
+### Fixed
+- Esc did nothing in terminals that report keys with the kitty keyboard protocol or `modifyOtherKeys`.
+- Pasting multi-line text into the criteria editor saved at the first newline.
+
+## [0.1.0] - 2026-12-09
+
+Initial version.
+
+- Classifies each user prompt with an omp **judge model** (System One) through `omp auth-gateway stdio` and switches
+  the session to the matching tier's model and thinking level, across every provider omp is authenticated with.
+- Three default tiers (`simple`, `standard`, `complex`) with `auto` model selection from the authenticated pool,
+  explicit candidate lists with fallbacks, and per-tier selection filters; a per-turn fit guard for context size and
+  image input.
+- Routing policy: confidence gates, `onUncertain` / `onUnavailable` behaviour, skipped prompts, subagent routing,
+  dedupe, steers typed while streaming are not routed.
+- Learning: per-tier bias and confidence gates from explicit feedback, manual overrides and retries; opt-in judge
+  scoring of routed answers.
+- Backtesting (offline replay, live re-classification, labeled corpus), decision log and `/router` commands for
+  status, judges, config, test, log, feedback and learning.
+- Status-line chip woven into omp's status bar, and a themed `/router status` report.
+
+[0.2.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.2.0
+[0.1.0]: https://github.com/frapposelli/omp-autorouter/commits/61cb93a
