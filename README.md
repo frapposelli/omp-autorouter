@@ -40,7 +40,7 @@ The classifier contract matches [claude-autorouter](https://github.com/frapposel
 git clone https://github.com/frapposelli/omp-autorouter.git ~/.omp/agent/extensions/autorouter
 ```
 
-The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. The repository is private, so clone it with an account that has access (for example after `gh auth login`). Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
+The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. If the repository is private to you, clone it with an account that has access (for example after `gh auth login`). Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
 
 **Uninstall or disable**
 - Remove the directory, or
@@ -130,7 +130,7 @@ If no candidate fits, the current model is kept.
 | Settings | `↑/↓` item, `←/→` adjust, `⏎` change, `⌫` reset to default, `⎋` back |
 | Model picker (tier → Model) | type to search, `⏎` pin the model, `Tab` add or remove a fallback, `⎋` back |
 
-`⎋` always goes back exactly one level (picker → settings → section list → closed), so three presses close the editor from anywhere; `←` also backs out of a setting that has nothing to adjust, `⌫` backs out of an empty search, and `Ctrl+C` closes at once. The title bar shows where you are, and clicking it goes back one level. Keys are read in every encoding terminals use (plain bytes, kitty keyboard protocol with release events, xterm modifyOtherKeys). Narrow terminals show one pane at a time. The navigation is a pure state machine (`configfsm.ts`) covered by seeded random key-sequence tests.
+`⎋` always goes back exactly one level (picker → settings → section list → closed), so three presses close the editor from anywhere; `←` also backs out of a setting that has nothing to adjust, `⌫` backs out of an empty search, and `Ctrl+C` closes at once. The title bar shows where you are, and clicking it goes back one level. Keys are read in the encodings terminals commonly use: plain bytes, the kitty keyboard protocol (with release events), xterm `modifyOtherKeys` and bracketed paste. Alt/Super chords are ignored. Narrow terminals show one pane at a time. The navigation is a pure state machine (`configfsm.ts`) covered by seeded random key-sequence tests.
 
 Mouse: click a tier or settings group to open it; click a setting to change it (toggles flip, lists cycle, numbers step up, `Model`/`Criteria` open their editor); right-click steps a number or list back; click a picker entry to pin it; the wheel moves the cursor. Clicking another section always leaves a picker or editor. Clicks need `tui.mouse`-style reporting, which the panel requests while it is open; terminals without it keep the keyboard.
 
@@ -241,7 +241,7 @@ Outcomes are logged next to decisions. `/router learn rebuild` replays them dete
 
 ## Backtesting
 
-- `/router backtest` replays the logged classifier outputs under the current config and learned parameters. It reports agreement, the tier distribution before and after, how many negative-outcome decisions would now route differently (likely fixes), and how many positive-outcome decisions would change (regression risk).
+- `/router backtest` (live and corpus modes call the judge once per item, up to `backtest.maxLive` items, so they can take a while) replays the logged classifier outputs under the current config and learned parameters. It reports agreement, the tier distribution before and after, how many negative-outcome decisions would now route differently (likely fixes), and how many positive-outcome decisions would change (regression risk).
 - `--live` re-classifies logged excerpts. This needs `logging.promptExcerpts: true`, which is off by default because it stores redacted prompt text.
 - `--corpus` scores `corpus.jsonl` in the state dir. Each line is `{"prompt": "...", "expected": "complex"}`. The report includes accuracy and a confusion matrix.
 
@@ -283,7 +283,7 @@ bun test/run.ts                 # with Bun
 BUN_BE_BUN=1 omp test/run.ts    # with the omp binary acting as Bun
 ```
 
-The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. GitHub Actions runs them on every push and pull request (`.github/workflows/test.yml`).
+The tests need no network, judge or omp session. They cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, the `/router models` editor (navigation state machine, keyboard and mouse input, undo, tier editing) and the extension wiring against a mock host. GitHub Actions runs them on every push to `master`, every `v*` tag and every pull request (`.github/workflows/test.yml`; actions are pinned to commits and Bun to 1.4.5). A test also fails if a source file imports `@oh-my-pi/*` at runtime at the top level, because only the omp host provides those packages.
 
 ## Changelog
 

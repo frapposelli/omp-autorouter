@@ -14,6 +14,14 @@ All notable changes to this project are documented here. The format follows
 - Example output and test fixtures no longer carry a machine-specific provider name, and commits are attributed to a
   GitHub noreply address. The history was rewritten for this, so commit ids changed again.
 
+### CI and packaging
+- The workflow pins its actions to commits and Bun to 1.4.5 (the version the tests run with), runs on pushes to
+  `master`, `v*` tags and pull requests instead of both push and pull request for every branch, and cancels superseded
+  runs. A test now enforces the host constraint that omp's own packages are only imported as types (or dynamically).
+- `package.json` no longer carries `engines.omp` (not an npm engine) or an inert `files` list.
+- README: install text no longer asserts the repository is private; key-encoding claim narrowed to what is handled;
+  `backtest` notes that live and corpus modes call the judge once per item.
+
 ### Tests
 - Tests that could not fail were replaced: replay is now compared with online learning (not with itself), widths are
   checked against the runtime's own cell width with CJK and emoji fixtures, the gateway test no longer re-injects

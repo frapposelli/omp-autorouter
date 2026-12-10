@@ -10,12 +10,14 @@
     "type": "git",
     "url": "git+https://github.com/frapposelli/omp-autorouter.git"
   },
-  "keywords": ["omp", "oh-my-pi", "extension", "model-router", "system-one"],
+  "keywords": [
+    "omp",
+    "oh-my-pi",
+    "extension",
+    "model-router",
+    "system-one"
+  ],
   "main": "index.ts",
-  "files": ["*.ts", "*.tsx", "config.example.json", "README.md", "LICENSE"],
-  "engines": {
-    "omp": ">=19.4.0"
-  },
   "scripts": {
     "test": "bun test/run.ts"
   },
@@ -24,7 +26,11 @@
     "@oh-my-pi/pi-tui": "*"
   },
   "peerDependenciesMeta": {
-    "@oh-my-pi/pi-coding-agent": { "optional": true },
-    "@oh-my-pi/pi-tui": { "optional": true }
+    "@oh-my-pi/pi-coding-agent": {
+      "optional": true
+    },
+    "@oh-my-pi/pi-tui": {
+      "optional": true
+    }
   }
 }

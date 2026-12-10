@@ -2332,6 +2332,23 @@ test("circuit breaker at the router level: after the cooldown the next switch is
   assert.equal(router.breaker.snapshot().length, 0, "a clean trial turn closes the circuit and forgets the failures");
   assert.equal((await route("rename the variable foo to bar in docs"))?.targetModelId, "local/qwen");
 });
+test("host constraint: the only top-level imports of omp's own packages are type-only; runtime ones are dynamic", () => {
+  const dir = path.dirname(new URL("../index.ts", import.meta.url).pathname);
+  const sources = fs.readdirSync(dir).filter((f) => /\.tsx?$/.test(f));
+  assert.ok(sources.length > 10);
+  const offenders: string[] = [];
+  for (const file of sources) {
+    fs.readFileSync(path.join(dir, file), "utf8").split("\n").forEach((line, i) => {
+      if (/^\s*(?:import|export)\b[^"']*from\s+["']@oh-my-pi\//.test(line) && !/^\s*import\s+type\b/.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+      if (/^\s*import\s+["']@oh-my-pi\//.test(line)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  // configview.tsx is the one runtime user, and index.ts only ever loads it through import()
+  assert.deepEqual(offenders.filter((o) => !o.startsWith("configview.tsx:")), []);
+  assert.equal(offenders.filter((o) => o.startsWith("configview.tsx:")).length, 1, "configview.tsx imports only the JSX runtime's signal");
+  const index = fs.readFileSync(path.join(dir, "index.ts"), "utf8");
+  assert.ok(!/^import[^\n]*configview/m.test(index), "index.ts must not import configview.tsx statically");
+});
 test("parseCliValue: JSON when it parses, the raw text otherwise", () => {
   assert.deepEqual(["0.6", "true", "null", '["a","b"]', '{"x":1}', '"quoted"', "auto", "@slow", "provider/model", "  7  ", "", "1e3", "nan"].map(parseCliValue), [0.6, true, null, ["a", "b"], { x: 1 }, "quoted", "auto", "@slow", "provider/model", 7, "", 1000, "nan"]);
 });
