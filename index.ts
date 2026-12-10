@@ -85,6 +85,8 @@ function moveStats(s: LearningState, from: string, to: string): void {
 }
 
 const SKIP_TTL_MS = 10 * 60_000;
+const SKIP_MATCH_CHARS = 4000;
+const FATAL_CONFIG_WARNING = /need at least 2 valid tiers|expected an object, using defaults|reserved name, skipped|duplicate name/;
 
 /** Non-empty trimmed lowercase lines: what a submission looks like once it is queued and joined with others. */
 function textLines(text: string): string[] {
@@ -189,6 +191,14 @@ export class Autorouter {
 
   // ── routing ──────────────────────────────────────────────────────────────
 
+  private skipCache: { source: readonly string[]; compiled: RegExp[] } | undefined;
+
+  private skipRegexes(): RegExp[] {
+    const source = this.cfg.routing.skipPatterns;
+    if (this.skipCache?.source !== source) this.skipCache = { source, compiled: source.map((p) => new RegExp(p)) };
+    return this.skipCache.compiled;
+  }
+
   /** Reasons a prompt is never classified. Returns undefined when routable. */
   skipReason(text: string): string | undefined {
     const t = text.trim();
@@ -196,7 +206,10 @@ export class Autorouter {
     if (t.startsWith("/")) return "command";
     if (t.startsWith("!") || t.startsWith("$")) return "shell";
     if (t.length < this.cfg.routing.minPromptChars) return "short";
-    for (const p of this.cfg.routing.skipPatterns) if (new RegExp(p).test(t)) return "skipPattern";
+    // Patterns are compiled once per config and run on the start of the prompt only: a user regex
+    // runs synchronously on the input path, so what it can be fed is bounded.
+    const head = t.length > SKIP_MATCH_CHARS ? t.slice(0, SKIP_MATCH_CHARS) : t;
+    for (const re of this.skipRegexes()) if (re.test(head)) return "skipPattern";
     return undefined;
   }
 
@@ -353,7 +366,7 @@ export class Autorouter {
       ts: now,
       sessionId: safeSessionId(ctx),
       trigger,
-      promptHash: hash64(normalizeForHash(text)),
+      promptHash: this.store.keyedHash(normalizeForHash(text)),
       excerpt: this.cfg.logging.promptExcerpts ? excerpt(redact(text), this.cfg.logging.excerptChars) : undefined,
       evaluator: classification ? classification.source : "none",
       evaluatorModel: classification?.model ?? null,
@@ -409,7 +422,7 @@ export class Autorouter {
   private persist(d: DecisionRecord): void {
     if (!this.cfg.logging.decisions) return;
     try {
-      this.store.appendJsonl(DECISIONS_FILE, d);
+      this.store.appendJsonl(DECISIONS_FILE, d, this.cfg.logging.maxBytes);
     } catch (err) {
       this.warnOnce(undefined, "store", `cannot write ${this.store.file(DECISIONS_FILE)}: ${(err as Error).message}`);
     }
@@ -517,7 +530,7 @@ export class Autorouter {
   reward(decisionId: string, tier: string, reward: number, source: string, note?: string): OutcomeRecord {
     const o: OutcomeRecord = { v: 1, kind: "outcome", id: decisionId, ts: Date.now(), tier, reward, source, note };
     try {
-      this.store.appendJsonl(DECISIONS_FILE, o);
+      this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
     } catch (err) {
       this.warnOnce(undefined, "store", `cannot write outcomes: ${(err as Error).message}`);
     }
@@ -729,6 +742,9 @@ export class Autorouter {
     const user = readUserConfig(file);
     const snapshot: HistoryEntry | undefined = this.history && { label: describeChange(change, this.cfg.tiers.map((t) => t.name)), user: structuredClone(user) };
     let scope: string;
+    const baseline = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).warnings;
+    // `tiers.0.thinking` with no tiers in the file edits the effective tiers, not a list made of that one field.
+    if ((change.kind === "set" || change.kind === "unset") && /^tiers(\.|$)/.test(change.path) && user.tiers === undefined) user.tiers = structuredClone(this.cfg.tiers);
     if (change.kind === "set") {
       setPath(user, change.path, change.value);
       scope = change.path;
@@ -753,6 +769,10 @@ export class Autorouter {
       scope = "tiers";
     }
     const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
+    // A change that makes the router discard a whole section (fewer than two valid tiers, a section of the
+    // wrong type) is refused rather than written: the file would silently stop meaning what it says.
+    const fatal = warnings.filter((x) => FATAL_CONFIG_WARNING.test(x) && !baseline.includes(x));
+    if (fatal.length) return [`not saved: ${fatal[0]}`];
     writeUserConfig(file, user);
     if (snapshot) this.history?.push(snapshot);
     this.reload();

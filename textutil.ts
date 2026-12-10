@@ -52,6 +52,9 @@ function redactAssignment(match: string, keyword: string, rest: string, separato
   return `${keyword}${rest}${separator}${quote}[redacted]${quote}`;
 }
 
+/** Longest text `redact` scans; longer text is cut to its two ends first. */
+export const REDACT_MAX_CHARS = 200_000;
+
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
 
 /** Private key blocks (PEM, OpenSSH, PGP). One pass; a block with no END line is cut to the end of the text. */
@@ -77,7 +80,11 @@ function redactPrivateKeys(text: string): string {
  * It cannot recognise a secret that has no telltale shape or name.
  */
 export function redact(text: string): string {
-  let out = redactPrivateKeys(String(text ?? ""));
+  let out = String(text ?? "");
+  // Pasted logs can be megabytes, and everything that leaves the machine is cut to an excerpt anyway:
+  // scrub the two ends rather than scan all of it.
+  if (out.length > REDACT_MAX_CHARS) out = `${out.slice(0, REDACT_MAX_CHARS / 2)}\n…\n${out.slice(-REDACT_MAX_CHARS / 2)}`;
+  out = redactPrivateKeys(out);
   for (const [re, rep] of TOKEN_PATTERNS) out = out.replace(re, rep);
   return out.replace(ASSIGNMENT, redactAssignment);
 }

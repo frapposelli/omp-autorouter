@@ -117,7 +117,7 @@ export interface AutorouterConfig {
    * After the cooldown one trial switch is allowed: success closes the circuit, failure reopens it.
    */
   circuitBreaker: { enabled: boolean; failureThreshold: number; cooldownMs: number };
-  logging: { decisions: boolean; promptExcerpts: boolean; excerptChars: number };
+  logging: { decisions: boolean; promptExcerpts: boolean; excerptChars: number; /** The decision log moves to decisions.jsonl.1 once it passes this size (one older file is kept). */ maxBytes: number };
   backtest: { maxLive: number; concurrency: number };
 }
 
@@ -191,7 +191,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     exploreRate: 0,
   },
   circuitBreaker: { enabled: true, failureThreshold: 3, cooldownMs: 120_000 },
-  logging: { decisions: true, promptExcerpts: false, excerptChars: 400 },
+  logging: { decisions: true, promptExcerpts: false, excerptChars: 400, maxBytes: 20_000_000 },
   backtest: { maxLive: 200, concurrency: 2 },
 };
 
@@ -257,6 +257,19 @@ function stringList(warnings: string[], where: string, v: unknown): string[] {
     return [];
   }
   return v;
+}
+
+/** Longest criteria text kept: it is sent to the judge with every classification. */
+export const MAX_CRITERIA_CHARS = 2000;
+
+/** `(a+)+`, `(.*)*`, `(x|y+){2,}`: a group that contains a repetition and is itself repeated. */
+const NESTED_REPEAT = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]|\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\{\d+,\d*\}/;
+
+function boundedCriteria(warnings: string[], index: number, raw: unknown, name: string): string {
+  const text = typeof raw === "string" && raw.trim() ? raw.trim() : `Tier ${name}.`;
+  if (text.length <= MAX_CRITERIA_CHARS) return text;
+  warnings.push(`tiers[${index}] (${name}): criteria is ${text.length} characters, cut to ${MAX_CRITERIA_CHARS}`);
+  return text.slice(0, MAX_CRITERIA_CHARS);
 }
 
 function validateSelect(warnings: string[], where: string, v: unknown): TierSelect {
@@ -351,7 +364,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         model: candidates,
         select: validateSelect(w, `tiers[${i}].select`, t.select),
         thinking: thinking as ThinkingLevel,
-        criteria: typeof t.criteria === "string" && t.criteria.trim() ? t.criteria.trim() : `Tier ${t.name}.`,
+        criteria: boundedCriteria(w, i, t.criteria, t.name),
       });
     }
   }
@@ -391,6 +404,10 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   r.skipPatterns = (Array.isArray(r.skipPatterns) ? r.skipPatterns : []).filter((p, i) => {
     try {
       new RegExp(String(p));
+      if (NESTED_REPEAT.test(String(p))) {
+        w.push(`routing.skipPatterns[${i}]: "${String(p)}" repeats a repeated group (can take exponential time), dropped`);
+        return false;
+      }
       return true;
     } catch {
       w.push(`routing.skipPatterns[${i}]: invalid regex, dropped`);
@@ -425,6 +442,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   c.logging.decisions = c.logging.decisions !== false;
   c.logging.promptExcerpts = c.logging.promptExcerpts === true;
   c.logging.excerptChars = Math.floor(clampNum(w, "logging.excerptChars", c.logging.excerptChars, 40, 20_000, 400));
+  c.logging.maxBytes = Math.floor(clampNum(w, "logging.maxBytes", c.logging.maxBytes, 100_000, 2_000_000_000, 20_000_000));
   c.backtest.maxLive = Math.floor(clampNum(w, "backtest.maxLive", c.backtest.maxLive, 1, 10_000, 200));
   c.backtest.concurrency = Math.floor(clampNum(w, "backtest.concurrency", c.backtest.concurrency, 1, 16, 2));
 
@@ -446,10 +464,19 @@ export function readUserConfig(file: string): Record<string, unknown> {
 }
 
 export function writeUserConfig(file: string, data: Record<string, unknown>): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
-  fs.renameSync(tmp, file);
+  // A config that is a symlink (dotfile managers) is updated in place: renaming over the link would replace it.
+  let target = file;
+  let mode = 0o600;
+  try {
+    target = fs.realpathSync(file);
+    mode = fs.statSync(target).mode & 0o777;
+  } catch {
+    // New file.
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  const tmp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode });
+  fs.renameSync(tmp, target);
 }
 
 export function loadConfig(file: string = configPath()): {
@@ -511,9 +538,10 @@ export function getPath(obj: unknown, dotted: string): unknown {
 export function setPath(obj: Record<string, unknown>, dotted: string, value: unknown): void {
   const parts = splitPath(dotted);
   let cur: Record<string, unknown> = obj;
-  for (const p of parts.slice(0, -1)) {
+  for (const [i, p] of parts.slice(0, -1).entries()) {
     const next = cur[p];
-    if (next === null || typeof next !== "object") cur[p] = /^\d+$/.test(p) ? [] : {};
+    // A missing container is an array when the segment after it is an index (tiers.0.name), else an object.
+    if (next === null || typeof next !== "object") cur[p] = /^\d+$/.test(parts[i + 1]) ? [] : {};
     cur = cur[p] as Record<string, unknown>;
   }
   cur[parts[parts.length - 1]] = value;
@@ -523,13 +551,15 @@ export function unsetPath(obj: Record<string, unknown>, dotted: string): boolean
   const parts = splitPath(dotted);
   let cur: unknown = obj;
   for (const p of parts.slice(0, -1)) {
-    if (cur === null || typeof cur !== "object") return false;
+    if (cur === null || typeof cur !== "object" || !Object.hasOwn(cur, p)) return false;
     cur = (cur as Record<string, unknown>)[p];
   }
   if (cur === null || typeof cur !== "object") return false;
   const last = parts[parts.length - 1];
-  if (!(last in (cur as object))) return false;
-  delete (cur as Record<string, unknown>)[last];
+  if (!Object.hasOwn(cur, last)) return false;
+  // Removing a list item closes the gap instead of leaving a null that JSON would keep.
+  if (Array.isArray(cur)) cur.splice(Number(last), 1);
+  else delete (cur as Record<string, unknown>)[last];
   return true;
 }
 

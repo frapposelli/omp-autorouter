@@ -10,7 +10,7 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../backtest.ts";
 import type { AutorouterConfig } from "../config.ts";
-import { DEFAULT_CONFIG, deepMerge, isReservedName, loadConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, validateConfig } from "../config.ts";
+import { DEFAULT_CONFIG, MAX_CRITERIA_CHARS, deepMerge, getPath, isReservedName, loadConfig, readUserConfig, setPath, suggestKey, tierNameError, unknownKeyWarnings, unsetPath, validateConfig, writeUserConfig } from "../config.ts";
 import { CircuitBreaker } from "../breaker.ts";
 import { ClassifierError, OMP_BACKOFF_MS, SystemOneClient, buildQuestions, validateJudgeAnswer } from "../evaluator.ts";
 import { Autorouter, registerAutorouter } from "../index.ts";
@@ -32,7 +32,7 @@ import { escapesToClose, initialNav, parseKey, reduce, reduceMouse, tokenize } f
 import type { ConfigUiHost, GuardedView, UiChange } from "../configui.ts";
 import { helpRows, logRows, modelsRows } from "../reports.ts";
 import { renderChip, wovenLayout } from "../statusbar.ts";
-import { cleanText, fitText, redact, textCost } from "../textutil.ts";
+import { REDACT_MAX_CHARS, cleanText, fitText, hash64, normalizeForHash, redact, textCost } from "../textutil.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-test-"));
 process.env.OMP_AUTOROUTER_STATE = path.join(tmp, "state");
@@ -1401,6 +1401,146 @@ test("handlers never throw: a broken config still registers /router, and a hosti
   for (const [name, event] of events) await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
   await assert.doesNotReject(async () => m.commands.router.handler("status", hostile));
 });
+test("config paths: list containers are made from the next segment; unset closes gaps and ignores inherited keys", () => {
+  const o: Record<string, unknown> = {};
+  setPath(o, "tiers.0.thinking", "high");
+  assert.equal(Array.isArray(o.tiers), true, "tiers is a list");
+  assert.deepEqual(JSON.parse(JSON.stringify(o)), { tiers: [{ thinking: "high" }] }, "the value survives JSON");
+  setPath(o, "routing.routeSubagents.byRole.task", "x/y");
+  assert.deepEqual(o.routing, { routeSubagents: { byRole: { task: "x/y" } } });
+  setPath(o, "a.1", "x");
+  assert.equal(Array.isArray(o.a) && (o.a as unknown[])[1], "x", "a numeric last segment under a missing parent makes a list");
+  const list = { tiers: [{ n: "a" }, { n: "b" }, { n: "c" }] };
+  assert.equal(unsetPath(list, "tiers.1"), true);
+  assert.deepEqual(list.tiers, [{ n: "a" }, { n: "c" }], "no null hole");
+  assert.equal(unsetPath({ a: 1 }, "toString"), false, "inherited keys are not removed");
+  assert.equal(unsetPath({ a: { b: 1 } }, "a.b.c"), false);
+  assert.equal(unsetPath({}, "constructor.name".replace("constructor", "x")), false);
+  assert.throws(() => setPath({}, "a.__proto__.x", 1), /invalid path segment/);
+});
+test("/router config set: seeds tiers from the effective ones, refuses changes that would discard a section", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const file = () => JSON.parse(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"));
+  const out = plainRows(router.configCommand(["set", "tiers.0.thinking", "high"]));
+  assert.match(out, /tiers\.0\.thinking = "high"/);
+  assert.equal(file().tiers.length, 3, "all three tiers were written, not a list holding one field");
+  assert.equal(file().tiers[0].thinking, "high");
+  assert.equal(router.cfg.tiers[0].thinking, "high");
+  assert.equal(router.cfg.tiers[1].name, "standard", "the other tiers are untouched");
+  const before = fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8");
+  for (const bad of [["set", "tiers", "5"], ["set", "tiers", '["x"]'], ["set", "routing", "null"], ["set", "tiers.1.name", "constructor"]]) {
+    const refused = plainRows(router.configCommand(bad));
+    assert.match(refused, /not saved: /, `${bad.join(" ")} → ${refused}`);
+    assert.equal(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"), before, `${bad.join(" ")} must not touch the file`);
+  }
+  // removing a tier by path is fine down to two tiers; below that the file would stop meaning what it says
+  assert.match(plainRows(router.configCommand(["unset", "tiers.2"])), /tiers\.2 reset to default/);
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard"]);
+  const two = fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8");
+  assert.match(plainRows(router.configCommand(["unset", "tiers.1"])), /not saved: tiers: need at least 2 valid tiers/);
+  assert.equal(fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"), two);
+});
+test("config file writes keep a symlink, the file's mode, and are private when new", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-cfg-"));
+  const real = path.join(dir, "dotfiles", "router.json");
+  fs.mkdirSync(path.dirname(real));
+  fs.writeFileSync(real, "{}\n", { mode: 0o644 });
+  const link = path.join(dir, "config.json");
+  fs.symlinkSync(real, link);
+  writeUserConfig(link, { enabled: false });
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true, "the link is still a link");
+  assert.deepEqual(JSON.parse(fs.readFileSync(real, "utf8")), { enabled: false }, "the file it points to was updated");
+  assert.equal(fs.statSync(real).mode & 0o777, 0o644, "an existing file keeps its mode");
+  const fresh = path.join(dir, "new", "config.json");
+  writeUserConfig(fresh, { a: 1 });
+  assert.equal(fs.statSync(fresh).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(fresh)).mode & 0o777, 0o700);
+  assert.deepEqual(readUserConfig(fresh), { a: 1 });
+  assert.equal(fs.readdirSync(path.dirname(fresh)).some((f) => f.endsWith(".tmp")), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+test("store: log lines that are not objects are skipped, the log rotates, tail reads stay correct, prompt hashes are keyed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ar-store-"));
+  fs.chmodSync(dir, 0o755);
+  const store = new Store(dir);
+  fs.writeFileSync(path.join(dir, "x.jsonl"), 'null\n7\n"s"\n[1]\n{"a":1}\nnot json\n{"a":2}\n');
+  assert.deepEqual(store.readJsonl("x.jsonl"), [{ a: 1 }, { a: 2 }]);
+  assert.deepEqual(store.readJsonl("x.jsonl", 1), [{ a: 2 }]);
+  store.appendJsonl("x.jsonl", { a: 3 });
+  assert.equal(fs.statSync(dir).mode & 0o077, 0, "a state directory that was group/world readable is closed");
+  // rotation: past maxBytes the file moves to .1; reading sees both, oldest first
+  const log = new Store(path.join(dir, "log"));
+  for (let i = 0; i < 40; i++) log.appendJsonl("d.jsonl", { i, pad: "x".repeat(100) }, 1500);
+  assert.ok(fs.existsSync(path.join(dir, "log", "d.jsonl.1")), "rotated");
+  assert.ok(fs.statSync(path.join(dir, "log", "d.jsonl")).size < 3000 && fs.statSync(path.join(dir, "log", "d.jsonl.1")).size < 3000, "both files stay bounded");
+  const all = log.readJsonl<{ i: number }>("d.jsonl").map((r) => r.i);
+  assert.deepEqual(all, [...all].sort((a, b) => a - b), "oldest first across the two files");
+  assert.equal(all.at(-1), 39);
+  assert.ok(all.length > 10 && all.length < 40, `older records beyond two files are gone (${all.length} kept)`);
+  assert.deepEqual(log.readJsonl<{ i: number }>("d.jsonl", 3).map((r) => r.i), [37, 38, 39]);
+  // a tail read of a big file returns the same newest records as a full read, in order
+  const big = new Store(path.join(dir, "big"));
+  for (let i = 0; i < 3000; i++) big.appendJsonl("b.jsonl", { i, pad: "y".repeat(300 + (i % 7)) });
+  assert.deepEqual(big.readJsonl<{ i: number }>("b.jsonl", 7).map((r) => r.i), [2993, 2994, 2995, 2996, 2997, 2998, 2999]);
+  assert.equal(big.readJsonl("b.jsonl", 100_000).length, 3000, "a limit larger than the file reads it all");
+  // keyed hashes: stable here, different elsewhere, not the plain digest
+  const other = new Store(path.join(dir, "other"));
+  const h = store.keyedHash("rename foo to bar");
+  assert.equal(store.keyedHash("rename foo to bar"), h);
+  assert.equal(new Store(dir).keyedHash("rename foo to bar"), h, "persisted salt");
+  assert.notEqual(other.keyedHash("rename foo to bar"), h);
+  assert.notEqual(h, hash64(normalizeForHash("rename foo to bar")), "not the unsalted digest a dictionary could match");
+  assert.equal(fs.statSync(path.join(dir, "salt")).mode & 0o777, 0o600);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+test("decisions carry a keyed prompt hash and the log is rotated by logging.maxBytes", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ logging: { maxBytes: 100_000 } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  assert.equal(router.cfg.logging.maxBytes, 100_000);
+  const text = "rename the variable foo to bar in the config loader";
+  const d = await router.route(text, m.ctx, "input");
+  assert.equal(d?.promptHash, router.store.keyedHash(normalizeForHash(text)));
+  assert.notEqual(d?.promptHash, hash64(normalizeForHash(text)));
+  const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { logging: { maxBytes: 5 } }) as AutorouterConfig);
+  assert.ok(warnings.some((w) => /logging\.maxBytes: 5 out of range/.test(w)));
+});
+test("skip patterns: compiled once, matched against the start of the prompt, exponential shapes refused", () => {
+  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { routing: { skipPatterns: ["^wip:", "(a+)+$", "(.*)*x", "(\\d+){2,}", "(ab)+c", "[unclosed"] } }) as AutorouterConfig);
+  assert.deepEqual(config.routing.skipPatterns, ["^wip:", "(ab)+c"]);
+  assert.equal(warnings.filter((w) => /can take exponential time/.test(w)).length, 3);
+  assert.equal(warnings.filter((w) => /invalid regex/.test(w)).length, 1);
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { skipPatterns: ["^wip:", "needle"] } }));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  assert.equal(router.skipReason("wip: half done thought about the parser"), "skipPattern");
+  assert.equal(router.skipReason("a normal prompt about the parser"), undefined);
+  assert.equal(router.skipReason(`${"x".repeat(50_000)} needle`), undefined, "only the start of a very long prompt is matched");
+  assert.equal(router.skipReason(`needle ${"x".repeat(50_000)}`), "skipPattern");
+  const started = performance.now();
+  for (let i = 0; i < 200; i++) router.skipReason("another ordinary prompt about the scheduler");
+  assert.ok(performance.now() - started < 500, "no per-prompt recompilation cost");
+});
+test("very long text is scrubbed at its two ends; tier criteria are length-capped", () => {
+  const key = "sk-abcdefghijklmnopqrstuvwxyz";
+  const text = `${key} start ${"filler ".repeat(700_000)} end ${key}`;
+  assert.ok(text.length > 4_000_000);
+  const started = performance.now();
+  const out = redact(text);
+  assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)}ms`);
+  assert.ok(out.length <= REDACT_MAX_CHARS + 10);
+  assert.ok(!out.includes(key), "secrets at either end are gone");
+  assert.ok(out.startsWith("[redacted:key] start") && out.endsWith("end [redacted:key]"));
+  assert.equal(redact("short text with sk-abcdefghijklmnopqrstuvwxyz"), "short text with [redacted:key]");
+  const long = "x".repeat(5000);
+  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: [{ name: "a", model: "auto", criteria: long }, { name: "b", model: "auto", criteria: "short" }] }) as AutorouterConfig);
+  assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
+  assert.ok(warnings.some((w) => /criteria is 5000 characters, cut to 2000/.test(w)));
+  assert.equal(config.tiers[1].criteria, "short");
+});
+
 test("unknown settings warn with a did-you-mean hint; the defaults and the example config are clean", () => {
   assert.deepEqual(unknownKeyWarnings(DEFAULT_CONFIG), []);
   assert.deepEqual(unknownKeyWarnings(JSON.parse(fs.readFileSync(new URL("../config.example.json", import.meta.url), "utf8"))), []);

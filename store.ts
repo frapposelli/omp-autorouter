@@ -1,8 +1,45 @@
 // Persistent state: append-only JSONL logs + atomic JSON documents under the state dir.
 // Pure module (node:fs / node:path only).
 
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+
+/** Records of one JSONL file, oldest first; with a limit only the tail of the file is read. */
+function readRecords<T>(file: string, limit?: number): T[] {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  try {
+    const size = fs.fstatSync(fd).size;
+    let want = limit === undefined ? size : Math.min(size, Math.max(64 * 1024, limit * 4096));
+    for (;;) {
+      const buf = Buffer.alloc(want);
+      fs.readSync(fd, buf, 0, want, size - want);
+      let text = buf.toString("utf8");
+      if (want < size) text = text.slice(text.indexOf("\n") + 1); // the first line of a tail read may be cut
+      const out: T[] = [];
+      for (const line of text.split("\n")) {
+        const l = line.trim();
+        if (!l) continue;
+        try {
+          const rec: unknown = JSON.parse(l);
+          if (rec !== null && typeof rec === "object" && !Array.isArray(rec)) out.push(rec as T);
+        } catch {
+          // A damaged line: skipped.
+        }
+      }
+      if (limit === undefined || out.length >= limit || want >= size) return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
+      want = Math.min(size, want * 4);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 const LOCK_WAIT_MS = 400;
 const STALE_LOCK_MS = 5000;
@@ -38,37 +75,72 @@ export class Store {
     return path.join(this.dir, name);
   }
 
+  private dirChecked = false;
+
   private ensureDir(): void {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-  }
-
-  appendJsonl(name: string, record: unknown): void {
-    this.ensureDir();
-    fs.appendFileSync(this.file(name), `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  }
-
-  /** All parseable records (malformed lines skipped). `limit` keeps the newest N. */
-  readJsonl<T>(name: string, limit?: number): T[] {
-    let text: string;
+    if (this.dirChecked) return;
+    this.dirChecked = true;
+    // A directory made earlier (or by another tool) with looser permissions holds prompt hashes and logs.
     try {
-      text = fs.readFileSync(this.file(name), "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw err;
+      if (fs.statSync(this.dir).mode & 0o077) fs.chmodSync(this.dir, 0o700);
+    } catch {
+      // Not ours to change; the files themselves are 0600.
     }
-    const lines = text.split("\n");
+  }
+
+  /**
+   * Append one record. Once the file passes `maxBytes` it moves to `<name>.1` (replacing the older
+   * one), so the log is bounded at about twice that size; `readJsonl` reads both.
+   */
+  appendJsonl(name: string, record: unknown, maxBytes = Number.POSITIVE_INFINITY): void {
+    this.ensureDir();
+    const file = this.file(name);
+    try {
+      if (fs.statSync(file).size >= maxBytes) fs.renameSync(file, `${file}.1`);
+    } catch {
+      // No file yet.
+    }
+    fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  }
+
+  /** A secret that never leaves this directory, so hashes written to logs cannot be matched across machines or guessed from a dictionary. */
+  private salt(): string {
+    this.ensureDir();
+    const file = this.file("salt");
+    try {
+      const s = fs.readFileSync(file, "utf8").trim();
+      if (s.length >= 16) return s;
+    } catch {
+      // Created below.
+    }
+    const s = randomBytes(24).toString("hex");
+    try {
+      fs.writeFileSync(file, `${s}\n`, { mode: 0o600, flag: "wx" });
+      return s;
+    } catch {
+      // Another process won the race: use its salt.
+      return fs.readFileSync(file, "utf8").trim() || s;
+    }
+  }
+
+  private saltCache: string | undefined;
+
+  /** Stable per-install keyed digest of `text` (16 hex chars). */
+  keyedHash(text: string): string {
+    this.saltCache ??= this.salt();
+    return createHash("sha256").update(this.saltCache).update("\0").update(text).digest("hex").slice(0, 16);
+  }
+
+  /**
+   * Parseable records, oldest first (malformed lines and lines that are not JSON objects are skipped),
+   * including the rotated `<name>.1`. `limit` keeps the newest N and reads only the end of the file.
+   */
+  readJsonl<T>(name: string, limit?: number): T[] {
+    const files = [`${this.file(name)}.1`, this.file(name)];
     const out: T[] = [];
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      try {
-        out.push(JSON.parse(line) as T);
-      } catch {
-        continue;
-      }
-      if (limit !== undefined && out.length >= limit) break;
-    }
-    return out.reverse();
+    for (const file of files) out.push(...readRecords<T>(file, limit));
+    return limit !== undefined && out.length > limit ? out.slice(-limit) : out;
   }
 
   readJson<T>(name: string): T | undefined {

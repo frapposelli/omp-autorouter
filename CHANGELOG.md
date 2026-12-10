@@ -28,6 +28,20 @@ All notable changes to this project are documented here. The format follows
   handler budget; the minimum is now 250 ms.
 - `/router judges` and the editor started the ~300 MB gateway child and left it running until the session ended on a
   router that had never classified anything; listing now releases it again.
+- `/router config set tiers.0.thinking high` with no `tiers` in the file wrote `{"tiers":{"0":…}}` that JSON then
+  lost, and the router silently fell back to its default tiers. Such paths now edit the effective tiers; a change that
+  would make the router discard a section (fewer than two valid tiers, a section of the wrong type) is refused with
+  `not saved: …` instead of written. `unset` on a list item no longer leaves a `null`.
+- A `null` (or any non-object) line in `decisions.jsonl` broke `log`, `explain`, `good`, `learn rebuild` and
+  `backtest`; such lines are skipped. The log is now rotated at `logging.maxBytes` (default 20 MB, one older file is
+  kept and read too), and `log`, `explain` and `good` read only the end of it.
+- Config file writes follow a symlinked config instead of replacing the link, keep the file's mode (new files are
+  0600), and an existing state directory with loose permissions is tightened to 0700.
+- The prompt hash in the decision log was an unsalted 64-bit digest, matchable across machines and guessable for short
+  prompts; it is now keyed with a per-install secret kept in the state directory.
+- `routing.skipPatterns` are compiled once, matched against the first 4000 characters of a prompt, and patterns that
+  repeat a repeated group (`(a+)+`) are refused, so a user regex can no longer freeze the input path. Very long text
+  is scrubbed at its two ends only, and tier criteria are capped at 2000 characters.
 - Circuit breaker blame: a turn that ended in an error counted as clean (it cleared the failure streak and earned a
   positive reward), so a model that fails without retrying never opened its circuit. A fallback after a manual
   `/model` switch was charged to the router's pick, and a retry after a manual switch was still logged against the
