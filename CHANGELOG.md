@@ -96,4 +96,4 @@ Initial version.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
 [0.2.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.2.0
-[0.1.0]: https://github.com/frapposelli/omp-autorouter/commits/61cb93a
+[0.1.0]: https://github.com/frapposelli/omp-autorouter/commits/645976d
