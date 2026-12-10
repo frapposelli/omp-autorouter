@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AutorouterConfig } from "../domain/config.ts";
+import type { AutorouterConfig, ConfigWarning } from "../domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../domain/config.ts";
 import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
 
@@ -51,23 +51,23 @@ export function writeUserConfig(file: string, data: Record<string, unknown>): vo
 
 export function loadConfig(file: string = configPath()): {
   config: AutorouterConfig;
-  warnings: string[];
+  warnings: ConfigWarning[];
   file: string;
 } {
   let user: Record<string, unknown> = {};
-  const pre: string[] = [];
+  const pre: ConfigWarning[] = [];
   try {
     user = readUserConfig(file);
   } catch (err) {
-    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
+    pre.push({ path: "", message: `config ${file}: ${errorMessage(err)}; using defaults`, fatal: true });
   }
   let config: AutorouterConfig;
-  let warnings: string[];
+  let warnings: ConfigWarning[];
   try {
     ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
   } catch (err) {
     // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
-    pre.push(`config ${file}: ${errorMessage(err)}; using defaults`);
+    pre.push({ path: "", message: `config ${file}: ${errorMessage(err)}; using defaults`, fatal: true });
     ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
   }
   if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;

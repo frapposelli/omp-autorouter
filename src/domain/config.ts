@@ -231,23 +231,60 @@ export function deepMerge<T>(base: T, over: unknown): T {
   return out as T;
 }
 
-function clampNum(warnings: string[], where: string, v: unknown, min: number, max: number, fallback: number): number {
+/** One thing validation found in a config, and what it did about it. */
+export interface ConfigWarning {
+  /** The setting, as it would be written for `/router config set` ("routing.minConfidence", "tiers[2].select"); "" for the file as a whole. */
+  path: string;
+  /** What is wrong and what was done, without the path. */
+  message: string;
+  /**
+   * What the file says was thrown away as a whole (a section, a tier, the tier list) rather than one
+   * value adjusted. An edit that would cause one is refused, because the file would stop meaning what it says.
+   */
+  fatal: boolean;
+}
+
+/** A warning as one line. */
+export function warningText(w: ConfigWarning): string {
+  return w.path ? `${w.path}: ${w.message}` : w.message;
+}
+
+/** What became of a `ConfigChange`. */
+export type ChangeResult =
+  /** Written and loaded; `warnings` are those about the edited section. */
+  | { status: "saved"; warnings: ConfigWarning[] }
+  /** Nothing was written; `why` is for the user. */
+  | { status: "refused"; why: string }
+  /** There was nothing to do (a tier renamed to its own name, the top tier moved up). */
+  | { status: "unchanged" };
+
+const adjusted = (path: string, message: string): ConfigWarning => ({ path, message, fatal: false });
+const discarded = (path: string, message: string): ConfigWarning => ({ path, message, fatal: true });
+
+function clampNum(
+  warnings: ConfigWarning[],
+  where: string,
+  v: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
   if (typeof v !== "number" || !Number.isFinite(v)) {
-    warnings.push(`${where}: expected number, using ${fallback}`);
+    warnings.push(adjusted(where, `expected number, using ${fallback}`));
     return fallback;
   }
   if (v < min || v > max) {
     const c = clamp(v, min, max);
-    warnings.push(`${where}: ${v} out of range [${min}, ${max}], clamped to ${c}`);
+    warnings.push(adjusted(where, `${v} out of range [${min}, ${max}], clamped to ${c}`));
     return c;
   }
   return v;
 }
 
-function stringList(warnings: string[], where: string, v: unknown): string[] {
+function stringList(warnings: ConfigWarning[], where: string, v: unknown): string[] {
   if (v === undefined) return [];
   if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) {
-    warnings.push(`${where}: expected an array of strings, ignored`);
+    warnings.push(adjusted(where, "expected an array of strings, ignored"));
     return [];
   }
   return v;
@@ -260,20 +297,22 @@ export const MAX_CRITERIA_CHARS = 2000;
 const NESTED_REPEAT =
   /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]|\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\{\d+,\d*\}/;
 
-function boundedCriteria(warnings: string[], index: number, raw: unknown, name: string): string {
+function boundedCriteria(warnings: ConfigWarning[], index: number, raw: unknown, name: string): string {
   const text = typeof raw === "string" && raw.trim() ? raw.trim() : `Tier ${name}.`;
   if (text.length <= MAX_CRITERIA_CHARS) return text;
-  warnings.push(`tiers[${index}] (${name}): criteria is ${text.length} characters, cut to ${MAX_CRITERIA_CHARS}`);
+  warnings.push(
+    adjusted(`tiers[${index}].criteria`, `${text.length} characters, cut to ${MAX_CRITERIA_CHARS} ("${name}")`),
+  );
   return text.slice(0, MAX_CRITERIA_CHARS);
 }
 
-function validateSelect(warnings: string[], where: string, v: unknown): TierSelect {
+function validateSelect(warnings: ConfigWarning[], where: string, v: unknown): TierSelect {
   const s = isRecord(v) ? v : {};
-  if (v !== undefined && !isRecord(v)) warnings.push(`${where}: expected an object, ignored`);
+  if (v !== undefined && !isRecord(v)) warnings.push(adjusted(where, "expected an object, ignored"));
   const d = defaultSelect();
   const prefer = s.prefer === undefined ? d.prefer : s.prefer;
   if (prefer !== "position" && prefer !== "cheapest" && prefer !== "best")
-    warnings.push(`${where}.prefer: unknown ${JSON.stringify(prefer)}, using "${d.prefer}"`);
+    warnings.push(adjusted(`${where}.prefer`, `unknown ${JSON.stringify(prefer)}, using "${d.prefer}"`));
   return {
     include: stringList(warnings, `${where}.include`, s.include),
     exclude: stringList(warnings, `${where}.exclude`, s.exclude),
@@ -292,21 +331,21 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
  * A section that must be an object but is not (`"routing": null`, `"evaluator": 5`) goes back to its
  * defaults with a warning, so the checks below can read every setting.
  */
-function repairSections(target: object, schema: object, where: string, warnings: string[]): void {
+function repairSections(target: object, schema: object, where: string, warnings: ConfigWarning[]): void {
   for (const [key, def] of Object.entries(schema)) {
     if (!isRecord(def)) continue;
     const at = where ? `${where}.${key}` : key;
     const value: unknown = Reflect.get(target, key);
     if (!isRecord(value)) {
-      if (value !== undefined) warnings.push(`${at}: expected an object, using defaults`);
+      if (value !== undefined) warnings.push(discarded(at, "expected an object, using defaults"));
       Reflect.set(target, key, structuredClone(def));
     } else repairSections(value, def, at, warnings);
   }
 }
 
 /** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
-export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: string[] } {
-  const w: string[] = unknownKeyWarnings(raw);
+export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: ConfigWarning[] } {
+  const w = unknownKeyWarnings(raw);
   const d = DEFAULT_CONFIG;
   const c = structuredClone(raw);
   repairSections(c, d, "", w);
@@ -321,7 +360,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     .filter((s): s is string => typeof s === "string" && s.trim() !== "")
     .map((s) => s.trim());
   if (!om.model.length) {
-    w.push('evaluator.omp.model: empty, using ["@judge"]');
+    w.push(adjusted("evaluator.omp.model", 'empty, using ["@judge"]'));
     om.model = ["@judge"];
   }
   // 0 would mean "no deadline": a hung gateway would then hold every prompt up to the host's handler budget.
@@ -350,15 +389,15 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         tiers.map((x) => x.name),
       );
       if (!isRecord(t) || typeof t.name !== "string" || problem?.kind === "invalid") {
-        w.push(`tiers[${i}]: missing/invalid name, skipped`);
+        w.push(discarded(`tiers[${i}]`, "missing/invalid name, skipped"));
         continue;
       }
       if (problem?.kind === "reserved") {
-        w.push(`tiers[${i}]: "${t.name}" is a reserved name, skipped`);
+        w.push(discarded(`tiers[${i}]`, `"${t.name}" is a reserved name, skipped`));
         continue;
       }
       if (problem?.kind === "duplicate") {
-        w.push(`tiers[${i}]: duplicate name "${t.name}", skipped`);
+        w.push(discarded(`tiers[${i}]`, `duplicate name "${t.name}", skipped`));
         continue;
       }
       const rawModel: unknown = t.model;
@@ -366,12 +405,12 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
         .filter((m): m is string => typeof m === "string" && m.trim() !== "")
         .map((m) => m.trim());
       if (!candidates.length) {
-        w.push(`tiers[${i}] (${t.name}): missing model (use "auto", a spec, or a list), skipped`);
+        w.push(discarded(`tiers[${i}]`, `"${t.name}" has no model (use "auto", a spec, or a list), skipped`));
         continue;
       }
       const thinking = isThinkingLevel(t.thinking) ? t.thinking : "default";
       if (t.thinking !== undefined && thinking !== t.thinking)
-        w.push(`tiers[${i}] (${t.name}): unknown thinking "${String(t.thinking)}", using "default"`);
+        w.push(adjusted(`tiers[${i}].thinking`, `unknown "${String(t.thinking)}", using "default" ("${t.name}")`));
       tiers.push({
         name: t.name,
         model: candidates,
@@ -382,7 +421,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     }
   }
   if (tiers.length < 2) {
-    w.push("tiers: need at least 2 valid tiers, using defaults");
+    w.push(discarded("tiers", "need at least 2 valid tiers, using defaults"));
     c.tiers = structuredClone(d.tiers);
   } else {
     c.tiers = tiers;
@@ -397,16 +436,16 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   const r = c.routing;
   r.minConfidence = clampNum(w, "routing.minConfidence", r.minConfidence, 0, 1, d.routing.minConfidence);
   if (!["keep", "default", "escalate"].includes(r.onUncertain)) {
-    w.push(`routing.onUncertain: unknown "${r.onUncertain}", using "default"`);
+    w.push(adjusted("routing.onUncertain", `unknown "${r.onUncertain}", using "default"`));
     r.onUncertain = "default";
   }
   if (!["keep", "default"].includes(r.onUnavailable)) {
-    w.push(`routing.onUnavailable: unknown "${r.onUnavailable}", using "keep"`);
+    w.push(adjusted("routing.onUnavailable", `unknown "${r.onUnavailable}", using "keep"`));
     r.onUnavailable = "keep";
   }
   if (!c.tiers.some((t) => t.name === r.defaultTier)) {
     const fb = c.tiers[Math.floor((c.tiers.length - 1) / 2)].name;
-    w.push(`routing.defaultTier: "${r.defaultTier}" is not a tier, using "${fb}"`);
+    w.push(adjusted("routing.defaultTier", `"${r.defaultTier}" is not a tier, using "${fb}"`));
     r.defaultTier = fb;
   }
   r.dedupeMs = clampNum(w, "routing.dedupeMs", r.dedupeMs, 0, 600_000, d.routing.dedupeMs);
@@ -421,13 +460,16 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
       new RegExp(String(p));
       if (NESTED_REPEAT.test(String(p))) {
         w.push(
-          `routing.skipPatterns[${i}]: "${String(p)}" repeats a repeated group (can take exponential time), dropped`,
+          adjusted(
+            `routing.skipPatterns[${i}]`,
+            `"${String(p)}" repeats a repeated group (can take exponential time), dropped`,
+          ),
         );
         return false;
       }
       return true;
     } catch {
-      w.push(`routing.skipPatterns[${i}]: invalid regex, dropped`);
+      w.push(adjusted(`routing.skipPatterns[${i}]`, "invalid regex, dropped"));
       return false;
     }
   });
@@ -641,7 +683,7 @@ export function suggestKey(key: string, known: readonly string[]): string | unde
  * keep their default), with a "did you mean" hint. `schema` is the defaults; an empty default object
  * (`routeSubagents.byRole`) is a free-form map; list items follow the shape of the default's first item.
  */
-export function unknownKeyWarnings(raw: unknown, schema: unknown = DEFAULT_CONFIG, where = ""): string[] {
+export function unknownKeyWarnings(raw: unknown, schema: unknown = DEFAULT_CONFIG, where = ""): ConfigWarning[] {
   if (Array.isArray(raw) && Array.isArray(schema)) {
     const shape: unknown = schema[0];
     return isRecord(shape) ? raw.flatMap((item, i) => unknownKeyWarnings(item, shape, `${where}[${i}]`)) : [];
@@ -649,12 +691,12 @@ export function unknownKeyWarnings(raw: unknown, schema: unknown = DEFAULT_CONFI
   if (!isRecord(raw) || !isRecord(schema)) return [];
   const known = Object.keys(schema);
   if (!known.length) return [];
-  const out: string[] = [];
+  const out: ConfigWarning[] = [];
   for (const [key, value] of Object.entries(raw)) {
     const at = where ? `${where}.${key}` : key;
     if (!Object.hasOwn(schema, key)) {
       const hint = suggestKey(key, known);
-      out.push(`${at}: unknown setting, ignored${hint ? ` (did you mean "${hint}"?)` : ""}`);
+      out.push(adjusted(at, `unknown setting, ignored${hint ? ` (did you mean "${hint}"?)` : ""}`));
     } else {
       out.push(...unknownKeyWarnings(value, schema[key], at));
     }

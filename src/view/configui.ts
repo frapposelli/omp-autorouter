@@ -3,8 +3,8 @@
 // model picker. Every change is written to the user config immediately, through the host passed in.
 
 import { formatCandidate } from "../domain/codes.ts";
-import type { AutorouterConfig, ConfigChange, TierConfig } from "../domain/config.ts";
-import { DEFAULT_CONFIG, tierNameError } from "../domain/config.ts";
+import type { AutorouterConfig, ChangeResult, ConfigChange, TierConfig } from "../domain/config.ts";
+import { DEFAULT_CONFIG, tierNameError, warningText } from "../domain/config.ts";
 import type { CatalogModel, ModelFacade } from "../domain/models.ts";
 import { buildPool, modelKey, price, resolveTier, tierThinking } from "../domain/models.ts";
 import { clamp, clampIndex } from "../domain/numbers.ts";
@@ -24,8 +24,8 @@ export interface ConfigUiHost {
   currentKey(): string;
   judges(): Promise<Array<{ id: string; api?: string }>>;
   judgeStatus(): { answeredBy?: string; error?: string };
-  /** Persist + reload. Returns a message to show (validation warning) or undefined. */
-  apply(change: ConfigChange): string | undefined;
+  /** Persist + reload. */
+  apply(change: ConfigChange): ChangeResult;
   /** Revert the latest change made in this editor; returns what was undone, or undefined when nothing was. */
   undo(): string | undefined;
   /** How many changes can still be undone. */
@@ -145,19 +145,21 @@ export class ConfigUi {
 
   private commit(c: ConfigChange): void {
     const before = this.host.cfg().tiers.length;
-    let warn: string | undefined;
-    const depth = this.host.undoDepth();
+    let result: ChangeResult;
     try {
-      warn = this.host.apply(c);
+      result = this.host.apply(c);
     } catch (err) {
       // The config file could not be read or written (hand-edited into invalid JSON, read-only, disk full).
       this.message = { text: `not saved: ${errorMessage(err)}`, tone: "error" };
       return;
     }
-    if (!warn) this.followTierChange(c, before);
-    // Counted from the host's own history: a refused or no-op change (moving the top tier up) saved nothing.
-    if (this.host.undoDepth() > depth) this.changes++;
-    this.message = warn ? { text: warn, tone: "warning" } : undefined;
+    this.message = undefined;
+    if (result.status === "refused") this.message = { text: result.why, tone: "warning" };
+    if (result.status !== "saved") return;
+    this.changes++;
+    this.followTierChange(c, before);
+    const [first] = result.warnings;
+    if (first) this.message = { text: warningText(first), tone: "warning" };
   }
 
   private undo(): void {

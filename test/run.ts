@@ -9,7 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../src/domain/backtest.ts";
-import type { AutorouterConfig, ConfigChange } from "../src/domain/config.ts";
+import type { AutorouterConfig, ChangeResult, ConfigChange } from "../src/domain/config.ts";
 import {
   DEFAULT_CONFIG,
   MAX_CRITERIA_CHARS,
@@ -23,6 +23,7 @@ import {
   unknownKeyWarnings,
   unsetPath,
   validateConfig,
+  warningText,
 } from "../src/domain/config.ts";
 import { loadConfig, readUserConfig, writeUserConfig } from "../src/infra/configfile.ts";
 import { CircuitBreaker } from "../src/domain/breaker.ts";
@@ -117,7 +118,18 @@ test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
   assert.equal(config.routing.defaultTier, "standard");
   assert.equal(config.routing.onUncertain, "default");
   assert.deepEqual(config.routing.skipPatterns, ["^ok$"]);
-  assert.ok(warnings.length >= 4);
+  // Each warning names its setting; only the one that threw the tier list away is fatal.
+  assert.deepEqual(
+    warnings.map((w) => [w.path, w.fatal]),
+    [
+      ["tiers", true],
+      ["routing.minConfidence", false],
+      ["routing.onUncertain", false],
+      ["routing.defaultTier", false],
+      ["routing.skipPatterns[0]", false],
+    ],
+  );
+  assert.equal(warningText(warnings[1]), "routing.minConfidence: 3 out of range [0, 1], clamped to 1");
 });
 test("custom tiers replace defaults; thinking validated", () => {
   const c = cfgWith({
@@ -157,8 +169,8 @@ test("tier names: one rule for the config file and the editor (24 characters, ca
       ["fast", "deep"],
     );
     assert.ok(
-      warnings.some((w) => warning.test(w)),
-      warnings.join(" | "),
+      warnings.some((w) => warning.test(warningText(w))),
+      warnings.map(warningText).join(" | "),
     );
     assert.notEqual(tierNameError(list[2], ["fast", "deep"]), undefined, `the editor refuses ${list[2]} as well`);
   }
@@ -206,8 +218,8 @@ test("config defaults have one source: every numeric setting falls back to its D
     const { config, warnings } = validateConfig(raw as unknown as AutorouterConfig);
     assert.equal(getPath(config, p), getPath(DEFAULT_CONFIG, p), `${p} falls back to its default`);
     assert.ok(
-      warnings.some((w) => w.startsWith(`${p}: expected number`)),
-      `${p}: ${warnings.join(" | ")}`,
+      warnings.some((w) => w.path === p && w.message.startsWith("expected number")),
+      `${p}: ${warnings.map(warningText).join(" | ")}`,
     );
   }
 });
@@ -256,7 +268,7 @@ test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () =
   fs.writeFileSync(f, "{nope");
   const r = loadConfig(f);
   assert.equal(r.config.enabled, true);
-  assert.match(r.warnings[0], /using defaults/);
+  assert.match(r.warnings[0].message, /using defaults/);
   process.env.OMP_AUTOROUTER_DISABLED = "1";
   assert.equal(loadConfig(f).config.enabled, false);
   delete process.env.OMP_AUTOROUTER_DISABLED;
@@ -428,6 +440,9 @@ test("judge answers need a known choice and a confidence in [0,1]; distributions
 
 // ── policy / learning ───────────────────────────────────────────────────────
 const noLearning = { bias: {}, gates: {} };
+const SAVED: ChangeResult = { status: "saved", warnings: [] };
+/** Why a change was refused; "" when it was not. */
+const refusal = (r: ChangeResult): string => (r.status === "refused" ? r.why : "");
 test("zero bias reproduces the classifier choice", () => {
   const cfg = cfgWith({});
   for (const choice of TIERS) {
@@ -718,7 +733,7 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     config.tiers.map((t) => t.name),
     ["simple", "complex"],
   );
-  assert.ok(warnings.some((w) => /"constructor" is a reserved name/.test(w)));
+  assert.ok(warnings.some((w) => /"constructor" is a reserved name/.test(warningText(w))));
 
   // Learning: a hostile state file and a tier list that somehow holds a reserved name do no harm.
   const cfg = cfgWith({ learning: { minSamples: 0 } });
@@ -1381,8 +1396,8 @@ test("evaluator.omp.timeoutMs has a floor: 0 does not mean no deadline", () => {
   );
   assert.equal(config.evaluator.omp.timeoutMs, 250);
   assert.ok(
-    warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(w)),
-    warnings.join("|"),
+    warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(warningText(w))),
+    warnings.map(warningText).join("|"),
   );
 });
 
@@ -1601,7 +1616,7 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
       undoDepth: () => 0,
       apply: (c) => {
         changes.push(c);
-        return undefined;
+        return SAVED;
       },
     },
     { fg: (_t: string, s: string) => s },
@@ -1646,7 +1661,7 @@ test("config UI: a tier that resolves to nothing says what became of each candid
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
-      apply: () => undefined,
+      apply: () => SAVED,
     },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
@@ -1764,7 +1779,7 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
         judgeStatus: () => ({}),
         undo: () => undefined,
         undoDepth: () => 0,
-        apply: () => undefined,
+        apply: () => SAVED,
       },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
@@ -1931,7 +1946,7 @@ function mouseUi() {
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
-      apply: (c) => (changes.push(c), undefined),
+      apply: (c) => (changes.push(c), SAVED),
     },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: state.width, rows: 40 }),
@@ -2078,15 +2093,15 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   router.learning.tiers.standard = { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 };
   router.saveLearning();
 
-  assert.deepEqual(router.applyChange({ kind: "addTier", name: "huge" }), []);
+  assert.deepEqual(router.applyChange({ kind: "addTier", name: "huge" }), SAVED);
   assert.deepEqual(names(), ["simple", "standard", "complex", "huge"]);
   assert.equal(file().tiers.at(-1).name, "huge");
-  assert.match(router.applyChange({ kind: "addTier", name: "HUGE" })[0], /already exists/);
-  assert.match(router.applyChange({ kind: "addTier", name: "bad name" })[0], /start with a letter/);
-  assert.match(router.applyChange({ kind: "renameTier", index: 0, name: "standard" })[0], /already exists/);
+  assert.match(refusal(router.applyChange({ kind: "addTier", name: "HUGE" })), /already exists/);
+  assert.match(refusal(router.applyChange({ kind: "addTier", name: "bad name" })), /start with a letter/);
+  assert.match(refusal(router.applyChange({ kind: "renameTier", index: 0, name: "standard" })), /already exists/);
   assert.deepEqual(names(), ["simple", "standard", "complex", "huge"], "refusals change nothing");
 
-  assert.deepEqual(router.applyChange({ kind: "renameTier", index: 1, name: "medium" }), []);
+  assert.deepEqual(router.applyChange({ kind: "renameTier", index: 1, name: "medium" }), SAVED);
   assert.deepEqual(names(), ["simple", "medium", "complex", "huge"]);
   assert.equal(router.cfg.routing.defaultTier, "medium");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "medium", plan: "x/y" });
@@ -2095,16 +2110,20 @@ test("tier operations: add, rename, move and delete rewrite the config and every
 
   router.applyChange({ kind: "moveTier", index: 3, dir: -1 });
   assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
-  assert.deepEqual(router.applyChange({ kind: "moveTier", index: 3, dir: 1 }), [], "moving past the end is a no-op");
+  assert.deepEqual(
+    router.applyChange({ kind: "moveTier", index: 3, dir: 1 }),
+    { status: "unchanged" },
+    "moving past the end is a no-op",
+  );
   assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
 
-  assert.deepEqual(router.applyChange({ kind: "deleteTier", index: 1 }), []);
+  assert.deepEqual(router.applyChange({ kind: "deleteTier", index: 1 }), SAVED);
   assert.deepEqual(names(), ["simple", "huge", "complex"]);
   assert.equal(router.cfg.routing.defaultTier, "huge", "default tier moves to the neighbour that took its place");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "huge", plan: "x/y" });
   assert.equal(router.learning.tiers.medium, undefined);
   router.applyChange({ kind: "deleteTier", index: 0 });
-  assert.match(router.applyChange({ kind: "deleteTier", index: 0 })[0], /at least 2 tiers/);
+  assert.match(refusal(router.applyChange({ kind: "deleteTier", index: 0 })), /at least 2 tiers/);
   assert.equal(names().length, 2);
 });
 test("config UI: create, rename, reorder and delete a tier with keys and the mouse", () => {
@@ -2122,7 +2141,7 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
-      apply: (c) => router.applyChange(c)[0],
+      apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
@@ -2192,7 +2211,7 @@ test("undo: restores the config file, tier names, default tier and learned stats
   router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
   router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
   router.applyChange({ kind: "deleteTier", index: 0 });
-  assert.match(router.applyChange({ kind: "deleteTier", index: 0 })[0] ?? "", /at least 2/);
+  assert.match(refusal(router.applyChange({ kind: "deleteTier", index: 0 })), /at least 2/);
   assert.equal(router.undoDepth(), 3, "refused changes are not recorded");
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
@@ -2248,7 +2267,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
       judgeStatus: () => ({}),
       undo: () => router.undoChange(),
       undoDepth: () => router.undoDepth(),
-      apply: (c) => router.applyChange(c)[0],
+      apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
@@ -2299,8 +2318,8 @@ test("config: a section of the wrong type falls back to its defaults with a warn
     fs.writeFileSync(file, JSON.stringify(body));
     const { config, warnings } = loadConfig(file);
     assert.ok(
-      warnings.includes(`${section}: expected an object, using defaults`),
-      `${JSON.stringify(body)} → ${warnings.join(" | ")}`,
+      warnings.some((w) => w.fatal && w.path === section && w.message === "expected an object, using defaults"),
+      `${JSON.stringify(body)} → ${warnings.map(warningText).join(" | ")}`,
     );
     assert.deepEqual(
       config,
@@ -2320,7 +2339,7 @@ test("config: a section of the wrong type falls back to its defaults with a warn
     const r = loadConfig(file);
     assert.equal(r.config.routing.defaultTier, "standard", text);
     assert.ok(
-      r.warnings.some((x) => x.includes("using defaults")),
+      r.warnings.some((x) => x.message.includes("using defaults")),
       text,
     );
   }
@@ -2467,15 +2486,24 @@ test("/router config set: seeds tiers from the effective ones, refuses changes t
     ["set", "tiers", '["x"]'],
     ["set", "routing", "null"],
     ["set", "tiers.1.name", "constructor"],
+    ["set", "tiers.1.name", "simple"],
+    ["set", "tiers.1.name", "9 lives"],
+    ["set", "tiers.1.model", "[]"],
   ]) {
     const refused = plainRows(router.configCommand(bad));
     assert.match(refused, /not saved: /, `${bad.join(" ")} → ${refused}`);
+    assert.doesNotMatch(refused, / = /, "a refused change is not reported as made");
     assert.equal(
       fs.readFileSync(process.env.OMP_AUTOROUTER_CONFIG!, "utf8"),
       before,
       `${bad.join(" ")} must not touch the file`,
     );
   }
+  // A value that is only adjusted is saved, and the adjustment is reported.
+  const clamped = plainRows(router.configCommand(["set", "routing.minConfidence", "7"]));
+  assert.match(clamped, /routing\.minConfidence = 1\n/);
+  assert.match(clamped, /! routing\.minConfidence: 7 out of range \[0, 1\], clamped to 1/);
+  router.configCommand(["unset", "routing.minConfidence"]);
   // removing a tier by path is fine down to two tiers; below that the file would stop meaning what it says
   assert.match(plainRows(router.configCommand(["unset", "tiers.2"])), /tiers\.2 reset to default/);
   assert.deepEqual(
@@ -2568,7 +2596,7 @@ test("decisions carry a keyed prompt hash and the log is rotated by logging.maxB
   const { warnings } = validateConfig(
     deepMerge(structuredClone(DEFAULT_CONFIG), { logging: { maxBytes: 5 } }) as AutorouterConfig,
   );
-  assert.ok(warnings.some((w) => /logging\.maxBytes: 5 out of range/.test(w)));
+  assert.ok(warnings.some((w) => /logging\.maxBytes: 5 out of range/.test(warningText(w))));
 });
 test("skip patterns: compiled once, matched against the start of the prompt, exponential shapes refused", () => {
   const { config, warnings } = validateConfig(
@@ -2577,8 +2605,8 @@ test("skip patterns: compiled once, matched against the start of the prompt, exp
     }) as AutorouterConfig,
   );
   assert.deepEqual(config.routing.skipPatterns, ["^wip:", "(ab)+c"]);
-  assert.equal(warnings.filter((w) => /can take exponential time/.test(w)).length, 3);
-  assert.equal(warnings.filter((w) => /invalid regex/.test(w)).length, 1);
+  assert.equal(warnings.filter((w) => /can take exponential time/.test(warningText(w))).length, 3);
+  assert.equal(warnings.filter((w) => /invalid regex/.test(warningText(w))).length, 1);
   fs.writeFileSync(
     process.env.OMP_AUTOROUTER_CONFIG!,
     JSON.stringify({ routing: { skipPatterns: ["^wip:", "needle"] } }),
@@ -2618,7 +2646,7 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
     }) as AutorouterConfig,
   );
   assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
-  assert.ok(warnings.some((w) => /criteria is 5000 characters, cut to 2000/.test(w)));
+  assert.ok(warnings.some((w) => /criteria: 5000 characters, cut to 2000/.test(warningText(w))));
   assert.equal(config.tiers[1].criteria, "short");
 });
 
@@ -2773,7 +2801,7 @@ test("config UI: a short terminal still reaches every section, keeps the help an
       currentKey: () => "",
       judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
-      apply: () => undefined,
+      apply: () => SAVED,
       undo: () => undefined,
       undoDepth: () => 0,
       ...over,
@@ -2811,7 +2839,9 @@ test("config UI: a short terminal still reaches every section, keeps the help an
   void row;
   void changes;
   // tier page in a short terminal: help line and a warning message stay inside the panel
-  const warn = mk(14, { apply: () => "tiers[2]: something to say" });
+  const warn = mk(14, {
+    apply: () => ({ status: "saved", warnings: [{ path: "tiers[2]", message: "something to say", fatal: false }] }),
+  });
   warn.ui.handleInput("\r\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[C");
   const tierPage = warn.screen();
   assert.ok(
@@ -2887,7 +2917,7 @@ test("unknown settings warn with a did-you-mean hint; the defaults and the examp
     tiers: [{ name: "a", model: "auto", critera: "x", select: { prefr: "best" } }],
     zzzzzzzz: 1,
   });
-  assert.deepEqual(w, [
+  assert.deepEqual(w.map(warningText), [
     'enabeld: unknown setting, ignored (did you mean "enabled"?)',
     'routing.minConfidance: unknown setting, ignored (did you mean "minConfidence"?)',
     'routing.routeSubagents.enabld: unknown setting, ignored (did you mean "enabled"?)',
@@ -2902,7 +2932,7 @@ test("unknown settings warn with a did-you-mean hint; the defaults and the examp
   // through the loader, and through validateConfig for the editor's per-section filter
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { minConfidance: 0.9 } }));
   const loaded = loadConfig(process.env.OMP_AUTOROUTER_CONFIG);
-  assert.ok(loaded.warnings.some((x) => x.startsWith("routing.minConfidance: unknown setting")));
+  assert.ok(loaded.warnings.some((x) => x.path === "routing.minConfidance" && x.message.startsWith("unknown setting")));
   assert.equal(loaded.config.routing.minConfidence, 0.5, "the typo did not change the setting");
   assert.deepEqual(validateConfig(DEFAULT_CONFIG).warnings, []);
 });
@@ -3226,7 +3256,7 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
     currentKey: () => "local/qwen",
     judges: async () => [],
     judgeStatus: () => ({}),
-    apply: () => undefined,
+    apply: () => SAVED,
     undo: () => undefined,
     undoDepth: () => 0,
     ...over,
@@ -3310,7 +3340,7 @@ test("editor: a change or undo that cannot be saved is reported in the panel, no
     apply: (c) => {
       if (broken) throw new SyntaxError("JSON Parse error: Property name must be a string literal");
       applied.push(c);
-      return undefined;
+      return SAVED;
     },
     undo: () => {
       throw new Error("EROFS: read-only file system");
@@ -3549,7 +3579,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
       judgeStatus: () => ({}),
       undo: () => router.undoChange(),
       undoDepth: () => router.undoDepth(),
-      apply: (c) => router.applyChange(c)[0],
+      apply: (c) => router.applyChange(c),
     },
     { fg: (_t: string, s: string) => s },
     () => ({ columns: 100, rows: 40 }),
@@ -3645,7 +3675,7 @@ test("config UI against the real router: random key and mouse storms keep the co
         judgeStatus: () => ({}),
         undo: () => router.undoChange(),
         undoDepth: () => router.undoDepth(),
-        apply: (c) => router.applyChange(c)[0],
+        apply: (c) => router.applyChange(c),
       },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows }),
@@ -3684,10 +3714,7 @@ test("config UI against the real router: random key and mouse storms keep the co
         loaded.config.tiers.some((t) => t.name === loaded.config.routing.defaultTier),
         `defaultTier names no tier (seed ${seed})`,
       );
-      assert.ok(
-        !loaded.warnings.some((w) => /need at least 2|reserved name|duplicate name|expected an object/.test(w)),
-        `${loaded.warnings.join("|")} (seed ${seed})`,
-      );
+      assert.ok(!loaded.warnings.some((w) => w.fatal), `${loaded.warnings.map(warningText).join("|")} (seed ${seed})`);
       assert.deepEqual(
         router.cfg.tiers.map((t) => t.name),
         loaded.config.tiers.map((t) => t.name),
@@ -3832,7 +3859,7 @@ test("config UI: random key storms never throw, never overflow the width, and Es
         judgeStatus: () => ({}),
         undo: () => undefined,
         undoDepth: () => 0,
-        apply: () => undefined,
+        apply: (): ChangeResult => SAVED,
       },
       { fg: (_t: string, s: string) => s },
       () => ({ columns: 100, rows: 30 }),
@@ -4211,7 +4238,7 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   router.beginHistory();
   assert.deepEqual(
     router.applyChange({ kind: "renameTier", index: 1, name: "standard" }),
-    [],
+    { status: "unchanged" },
     "same name: nothing to do",
   );
   assert.equal(router.learning.tiers.standard?.n, 4, "and the stats are still there");

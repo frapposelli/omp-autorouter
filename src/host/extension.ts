@@ -8,7 +8,7 @@ import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../d
 import { CircuitBreaker } from "../domain/breaker.ts";
 import type { DecisionReason, OutcomeSource } from "../domain/codes.ts";
 import { formatCandidate, parseReason } from "../domain/codes.ts";
-import type { AutorouterConfig, ConfigChange, TierConfig } from "../domain/config.ts";
+import type { AutorouterConfig, ChangeResult, ConfigChange, TierConfig } from "../domain/config.ts";
 import {
   DEFAULT_CONFIG,
   RUBRIC_VERSION,
@@ -20,6 +20,7 @@ import {
   tierNameError,
   unsetPath,
   validateConfig,
+  warningText,
 } from "../domain/config.ts";
 import { ClassifierError, SystemOneClient } from "../domain/evaluator.ts";
 import type { LearningState, TierStats } from "../domain/learning.ts";
@@ -118,8 +119,6 @@ function moveStats(s: LearningState, from: string, to: string): void {
 
 const SKIP_TTL_MS = 10 * 60_000;
 const SKIP_MATCH_CHARS = 4000;
-const FATAL_CONFIG_WARNING =
-  /need at least 2 valid tiers|expected an object, using defaults|reserved name, skipped|duplicate name/;
 
 /** Non-empty trimmed lowercase lines: what a submission looks like once it is queued and joined with others. */
 function textLines(text: string): string[] {
@@ -213,7 +212,7 @@ export class Autorouter {
   reload(): void {
     const { config, warnings } = loadConfig(this.configFile);
     this.cfg = config;
-    this.warnings = warnings;
+    this.warnings = warnings.map(warningText);
     try {
       this.learning = parseLearning(this.store.readJson(LEARNING_FILE));
     } catch (err) {
@@ -951,8 +950,8 @@ export class Autorouter {
     });
   }
 
-  /** Persist one edit to the user config file and reload. Returns validation warnings for the edited section. */
-  applyChange(change: ConfigChange): string[] {
+  /** Persist one edit to the user config file and reload. A saved change carries the warnings about the edited section. */
+  applyChange(change: ConfigChange): ChangeResult {
     const file = this.configFile;
     const user = readUserConfig(file);
     const snapshot: HistoryEntry | undefined = this.history && {
@@ -979,8 +978,8 @@ export class Autorouter {
       scope = change.path;
     } else if (change.kind !== "tier") {
       const tiers = structuredClone(this.cfg.tiers);
-      const failure = this.tierStructure(change, tiers, user, snapshot);
-      if (failure !== undefined) return failure ? [failure] : [];
+      const stopped = this.tierStructure(change, tiers, user, snapshot);
+      if (stopped) return stopped;
       user.tiers = tiers;
       scope = "tiers";
     } else {
@@ -995,14 +994,16 @@ export class Autorouter {
       scope = "tiers";
     }
     const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
-    // A change that makes the router discard a whole section (fewer than two valid tiers, a section of the
-    // wrong type) is refused rather than written: the file would silently stop meaning what it says.
-    const fatal = warnings.filter((x) => FATAL_CONFIG_WARNING.test(x) && !baseline.includes(x));
-    if (fatal.length) return [`not saved: ${fatal[0]}`];
+    // A change that would make the router throw away a section, a tier or the tier list is refused rather
+    // than written: the file would silently stop meaning what it says. What the file already had is not held against it.
+    const before = new Set(baseline.map(warningText));
+    const fatal = warnings.find((w) => w.fatal && !before.has(warningText(w)));
+    if (fatal) return { status: "refused", why: `not saved: ${warningText(fatal)}` };
     writeUserConfig(file, user);
     if (snapshot) this.history?.push(snapshot);
     this.reload();
-    return warnings.filter((w) => w.startsWith(scope.split(".")[0]));
+    const section = scope.split(".")[0];
+    return { status: "saved", warnings: warnings.filter((w) => w.path.split(/[.[]/)[0] === section) };
   }
 
   /** Changes made while the editor is open, newest last; undefined outside the editor. */
@@ -1039,15 +1040,16 @@ export class Autorouter {
 
   /**
    * Add, rename, delete or reorder tiers in `tiers` (a copy of the effective list), repointing what
-   * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns a
-   * refusal message, "" for a no-op, or undefined when `tiers`/`user` were edited.
+   * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns why
+   * nothing is to be saved, or undefined when `tiers`/`user` were edited.
    */
   private tierStructure(
     change: Exclude<ConfigChange, { kind: "set" | "unset" | "tier" }>,
     tiers: TierConfig[],
     user: Record<string, unknown>,
     undo?: HistoryEntry,
-  ): string | undefined {
+  ): Exclude<ChangeResult, { status: "saved" }> | undefined {
+    const refused = (why: string): ChangeResult & { status: "refused" } => ({ status: "refused", why });
     const names = tiers.map((t) => t.name);
     const retarget = (from: string, to: string): void => {
       if (this.cfg.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
@@ -1065,7 +1067,7 @@ export class Autorouter {
     switch (change.kind) {
       case "addTier": {
         const bad = tierNameError(change.name, names);
-        if (bad) return bad;
+        if (bad) return refused(bad);
         tiers.push({
           name: change.name,
           model: ["auto"],
@@ -1077,10 +1079,10 @@ export class Autorouter {
       }
       case "renameTier": {
         const old = tiers[change.index]?.name;
-        if (old === undefined) return "no such tier";
-        if (old === change.name) return "";
+        if (old === undefined) return refused("no such tier");
+        if (old === change.name) return { status: "unchanged" };
         const bad = tierNameError(change.name, names, change.index);
-        if (bad) return bad;
+        if (bad) return refused(bad);
         const to = change.name;
         tiers[change.index].name = to;
         retarget(old, to);
@@ -1089,9 +1091,9 @@ export class Autorouter {
         return undefined;
       }
       case "deleteTier": {
-        if (tiers.length <= 2) return "the router needs at least 2 tiers";
+        if (tiers.length <= 2) return refused("the router needs at least 2 tiers");
         const [gone] = tiers.splice(change.index, 1);
-        if (!gone) return "no such tier";
+        if (!gone) return refused("no such tier");
         retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
         this.mutateLearning((s) => {
           if (!Object.hasOwn(s.tiers, gone.name)) return;
@@ -1102,7 +1104,7 @@ export class Autorouter {
       }
       case "moveTier": {
         const j = change.index + change.dir;
-        if (!tiers[change.index] || !tiers[j]) return "";
+        if (!tiers[change.index] || !tiers[j]) return { status: "unchanged" };
         [tiers[change.index], tiers[j]] = [tiers[j], tiers[change.index]];
         return undefined;
       }
@@ -1124,7 +1126,7 @@ export class Autorouter {
         answeredBy: this.lastDecision?.evaluatorModel ?? undefined,
         error: this.lastClassifierError,
       }),
-      apply: (c) => this.applyChange(c)[0],
+      apply: (c) => this.applyChange(c),
       undo: () => this.undoChange(),
       undoDepth: () => this.undoDepth(),
     };
@@ -1296,11 +1298,11 @@ export class Autorouter {
     if (!p) return usage(op === "set" ? "set <dotted.path> <json|value>" : "unset <dotted.path>");
     if (op === "set") {
       if (!v.length) return usage("set <dotted.path> <json|value>");
-      const warnings = this.applyChange({ kind: "set", path: p, value: parseCliValue(v.join(" ")) });
-      return configChangeRows({ op, path: p, value: getPath(this.cfg, p), file, warnings });
+      const result = this.applyChange({ kind: "set", path: p, value: parseCliValue(v.join(" ")) });
+      return configChangeRows({ op, path: p, value: getPath(this.cfg, p), file, result });
     }
     if (getPath(readUserConfig(file), p) === undefined) return [outcome("warn", `${p} is not set in ${file}`)];
-    return configChangeRows({ op, path: p, file, warnings: this.applyChange({ kind: "unset", path: p }) });
+    return configChangeRows({ op, path: p, file, result: this.applyChange({ kind: "unset", path: p }) });
   }
 
   async testCommand(prompt: string, ctx: ExtensionContext): Promise<Row[]> {

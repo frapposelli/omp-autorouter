@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 - Tier names follow one rule everywhere: at most 24 characters, and two names that differ only in case are the same
   name. The config file used to accept 32 characters and case-only differences that the `/router models` editor
   refused; a tier that no longer qualifies is skipped with a warning, as other invalid tiers are.
+- `/router config set` refuses an edit that would make the router skip a tier (a name that is not valid, or no
+  model), as it already refused a reserved or duplicate name. It used to be saved, and the tier disappeared with a
+  warning.
+- Three config warnings are worded with the setting first, like the others: `tiers[1].thinking: unknown "…"`,
+  `tiers[1].criteria: 5000 characters, cut to 2000`, `tiers[1]: "name" has no model …`.
 - A model that advertises only thinking efforts the router does not know keeps the tier's configured level instead of
   being sent the unknown effort.
 
@@ -30,6 +35,10 @@ All notable changes to this project are documented here. The format follows
 - `/router status` and `/router log` colour a decision's reason as `/router explain` does: red when no judge
   answered, no model could be resolved or the switch failed or was refused, amber when the classifier was unsure.
   Status showed a failed switch and an unsure answer in grey, and the log showed an exploration in red.
+- A refused `/router config set` no longer prints `✓ path = <the old value>` above the `not saved` line: it prints
+  only the refusal.
+- In the `/router models` editor the cursor follows a tier that was added, moved or deleted also when the save came
+  with a warning.
 
 ### CI and packaging
 - The sources and tests are now type-checked (`bun run typecheck`, TypeScript `strict`) against omp's own type
@@ -57,6 +66,9 @@ All notable changes to this project are documented here. The format follows
   source) are typed, and written and read in one module (`src/domain/codes.ts`); the log format is unchanged. A lint
   rule refuses taking a reason or a source apart with string methods. An outcome whose source this version does not
   know now only counts in the statistics; it used to move the bias as `/router bad` does.
+- Config warnings are records (`path`, `message`, `fatal`) instead of sentences, and a config edit returns
+  `saved` / `refused` / `unchanged` instead of a list of strings. Whether an edit is refused is decided by `fatal`,
+  set where the warning is produced, not by matching the warning's wording.
 
 ## [0.3.0] - 2026-12-10
 

@@ -4,6 +4,8 @@ import type { CorpusReport, LiveReport, OfflineReport } from "../domain/backtest
 import { KEEP, percentile } from "../domain/backtest.ts";
 import type { CircuitStatus } from "../domain/breaker.ts";
 import { parseCandidate, parseReason } from "../domain/codes.ts";
+import type { ChangeResult } from "../domain/config.ts";
+import { warningText } from "../domain/config.ts";
 import { clamp, percent } from "../domain/numbers.ts";
 import type { Row, Seg } from "./report.ts";
 import {
@@ -533,15 +535,19 @@ export function backtestRows(v: {
 export function configChangeRows(v: {
   op: "set" | "unset";
   path: string;
+  /** The setting's value after the change. */
   value?: unknown;
   file: string;
-  warnings: string[];
+  result: ChangeResult;
 }): Row[] {
+  const file = kv("file", seg(v.file, "dim"));
+  if (v.result.status === "refused") return [outcome("fail", v.result.why), file];
   const rows: Row[] = [
     outcome("ok", v.op === "set" ? `${v.path} = ${JSON.stringify(v.value)}` : `${v.path} reset to default`),
-    kv("file", seg(v.file, "dim")),
+    file,
   ];
-  for (const w of v.warnings) rows.push([seg("  ! ", "warning"), seg(w, "muted")]);
+  if (v.result.status === "saved")
+    for (const w of v.result.warnings) rows.push([seg("  ! ", "warning"), seg(warningText(w), "muted")]);
   return rows;
 }
 
