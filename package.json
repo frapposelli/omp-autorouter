@@ -1,0 +1,30 @@
+{
+  "name": "omp-autorouter",
+  "version": "0.1.0",
+  "description": "omp extension that routes each prompt to a model tier chosen by a judge model, with learning, backtesting and an interactive /router models editor",
+  "license": "MIT",
+  "author": "Fabio Rapposelli",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/frapposelli/omp-autorouter.git"
+  },
+  "keywords": ["omp", "oh-my-pi", "extension", "model-router", "system-one"],
+  "main": "index.ts",
+  "files": ["*.ts", "*.tsx", "config.example.json", "README.md", "LICENSE"],
+  "engines": {
+    "omp": ">=19.4.0"
+  },
+  "scripts": {
+    "test": "BUN_BE_BUN=1 omp test/run.ts"
+  },
+  "peerDependencies": {
+    "@oh-my-pi/pi-coding-agent": "*",
+    "@oh-my-pi/pi-tui": "*"
+  },
+  "peerDependenciesMeta": {
+    "@oh-my-pi/pi-coding-agent": { "optional": true },
+    "@oh-my-pi/pi-tui": { "optional": true }
+  }
+}

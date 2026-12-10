@@ -4,7 +4,67 @@ An omp extension that classifies each user prompt with a System One (`/v1/system
 
 The classifier contract matches [claude-autorouter](https://github.com/frapposelli/claude-autorouter). The only evaluator is a model omp lists as a `judge`; the router has no direct backend configuration of its own.
 
-### Classifier from omp's judge models
+## Contents
+
+- [Install](#install)
+- [Quickstart](#quickstart)
+- [Files and settings](#files-and-settings)
+- [Classifier from omp's judge models](#classifier-from-omps-judge-models)
+- [Model selection (any provider)](#model-selection-any-provider)
+- [Routing flow](#routing-flow)
+  - [/router status](#router-status)
+  - [Status line chip](#status-line-chip)
+- [Learning](#learning)
+  - [Judge scoring (opt-in)](#judge-scoring-opt-in)
+- [Backtesting](#backtesting)
+- [Privacy](#privacy)
+- [Commands](#commands)
+- [Tests](#tests)
+- [License](#license)
+
+## Install
+
+**Requirements**
+- omp 19.4 or newer (developed against 19.4.10). Extensions are loaded from `~/.omp/agent/extensions/`.
+- At least one **judge** model omp can use, i.e. a provider you are logged in to that serves System One classifiers (for example TypeSafe Jev), or a self-hosted server declared in `models.yml` (see [Classifier from omp's judge models](#classifier-from-omps-judge-models)). Check with `omp models --kind judge`. Without a judge the router stays out of the way and keeps your current model.
+- At least two models you can switch between (any providers omp is authenticated with).
+
+**Install**
+
+```sh
+git clone https://github.com/frapposelli/omp-autorouter.git ~/.omp/agent/extensions/autorouter
+```
+
+The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. The repository is private, so clone it with an account that has access (for example after `gh auth login`). Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
+
+**Uninstall or disable**
+- Remove the directory, or
+- add `extension-module:autorouter` to `disabledExtensions` in omp's config, or
+- set `OMP_AUTOROUTER_DISABLED=1` for a single run.
+
+## Quickstart
+
+1. **Check for a judge.** Run `omp models --kind judge`. If the list is empty, `/login` to a judge provider first.
+2. **Start omp** in any project. The status line shows a `◈ router` chip next to the model. Routing is on with defaults: three tiers (`simple`, `standard`, `complex`) that pick models from your authenticated providers.
+3. **Look at the setup** with `/router`. It shows the judge, the model each tier resolves to right now, the routing policy and the last decision. `/router judges` lists the judges omp can use.
+4. **Try a classification without switching:** `/router test refactor the auth module across three files`. It prints the judge's tier probabilities and the model that would be picked.
+5. **Pick your models** with `/router models`. It opens an editor (mouse and keyboard; `⎋` always goes back one level, `u` undoes the last change). For each tier you can pin a model, set fallbacks, thinking level and cost caps, rename or add tiers, and edit the criteria text the judge reads. Changes apply immediately and are saved to your config file.
+6. **Just work.** Each prompt you type is classified and the session switches to that tier's model and thinking level before the turn runs. The `◈ router` chip shows the active tier; set `routing.notify` to `true` for a notification on every switch.
+7. **Teach it.** Rate a routing decision with `/router good` or `/router bad`; switching models by hand right after a routed turn counts as a mild "bad". Over time the router adjusts per-tier bias and confidence gates (`/router learn` shows them).
+8. **Review.** `/router log 20` lists recent decisions with rewards, and `/router backtest` replays them under your current settings.
+
+Turn routing off for the current session with `/router off` (and back on with `/router on`). The persistent switch is `enabled: false` in the config file.
+
+## Files and settings
+
+| What | Default | Override |
+|---|---|---|
+| Config (JSON) | `~/.config/omp-autorouter/config.json` | `OMP_AUTOROUTER_CONFIG` |
+| State (decisions, learning, reports, corpus) | `~/.local/state/omp-autorouter/` | `OMP_AUTOROUTER_STATE` |
+
+The config file holds only your overrides; they are deep-merged over the defaults. If `tiers` is present, it replaces the default tier list entirely. `config.example.json` shows every key.
+
+## Classifier from omp's judge models
 
 omp lists System One classifiers as `judge` models, e.g. `omp models --kind judge` or the Roles view in `/model`. The router sends its request through `omp auth-gateway stdio`, a child process using the same binary. omp then does the rest the same way it does for its own judgments:
 - resolves the selector,
@@ -35,48 +95,6 @@ providers:
 Then set `modelRoles.judge: my-judge/my-model` in config.yml, or `evaluator.omp.model: ["my-judge/my-model"]` in the router config.
 
 `/router judges` lists the judge models omp holds credentials for and shows the current evaluator. Each decision logs the judge that answered as `evaluatorModel`. Whichever judge you choose receives the redacted task excerpt, and the router does not check whether a judge is local or a cloud proxy.
-
-## Install
-
-**Requirements**
-- omp 19.4 or newer (developed against 19.4.10). Extensions are loaded from `~/.omp/agent/extensions/`.
-- At least one **judge** model omp can use, i.e. a provider you are logged in to that serves System One classifiers (for example TypeSafe Jev), or a self-hosted server declared in `models.yml` (see above). Check with `omp models --kind judge`. Without a judge the router stays out of the way and keeps your current model.
-- At least two models you can switch between (any providers omp is authenticated with).
-
-**Install**
-
-```sh
-git clone https://github.com/frapposelli/omp-autorouter.git ~/.omp/agent/extensions/autorouter
-```
-
-The directory name must be `autorouter`: omp discovers `~/.omp/agent/extensions/autorouter/index.ts` on its own, and there is nothing to build or enable. The repository is private, so clone it with an account that has access (for example after `gh auth login`). Start omp (restart a running session) and the extension loads. To update, run `git pull` in that directory and restart omp.
-
-**Uninstall or disable**
-- Remove the directory, or
-- add `extension-module:autorouter` to `disabledExtensions` in omp's config, or
-- set `OMP_AUTOROUTER_DISABLED=1` for a single run.
-
-## Quickstart
-
-1. **Check for a judge.** Run `omp models --kind judge`. If the list is empty, `/login` to a judge provider first.
-2. **Start omp** in any project. The status line shows a `◈ router` chip next to the model. Routing is on with defaults: three tiers (`simple`, `standard`, `complex`) that pick models from your authenticated providers.
-3. **Look at the setup** with `/router`. It shows the judge, the model each tier resolves to right now, the routing policy and the last decision. `/router judges` lists the judges omp can use.
-4. **Try a classification without switching:** `/router test refactor the auth module across three files`. It prints the judge's tier probabilities and the model that would be picked.
-5. **Pick your models** with `/router models`. It opens an editor (mouse and keyboard; `⎋` always goes back one level, `u` undoes the last change). For each tier you can pin a model, set fallbacks, thinking level and cost caps, rename or add tiers, and edit the criteria text the judge reads. Changes apply immediately and are saved to your config file.
-6. **Just work.** Each prompt you type is classified and the session switches to that tier's model and thinking level before the turn runs. The `◈ router` chip shows the active tier; set `routing.notify` to `true` for a notification on every switch.
-7. **Teach it.** Rate a routing decision with `/router good` or `/router bad`; switching models by hand right after a routed turn counts as a mild "bad". Over time the router adjusts per-tier bias and confidence gates (`/router learn` shows them).
-8. **Review.** `/router log 20` lists recent decisions with rewards, and `/router backtest` replays them under your current settings.
-
-Turn routing off for the current session with `/router off` (and back on with `/router on`). The persistent switch is `enabled: false` in the config file.
-
-### Files and settings
-
-| What | Default | Override |
-|---|---|---|
-| Config (JSON) | `~/.config/omp-autorouter/config.json` | `OMP_AUTOROUTER_CONFIG` |
-| State (decisions, learning, reports, corpus) | `~/.local/state/omp-autorouter/` | `OMP_AUTOROUTER_STATE` |
-
-The config file holds only your overrides; they are deep-merged over the defaults. If `tiers` is present, it replaces the default tier list entirely. `config.example.json` shows every key.
 
 ## Model selection (any provider)
 
@@ -230,3 +248,7 @@ BUN_BE_BUN=1 omp test/run.ts
 ```
 
 The omp binary runs as Bun here. The tests cover the config, redaction, state budgeting, the omp judge evaluator and gateway transport (fake gateway, and a real child process speaking the stdio protocol), the policy and learning logic, model-pool selection, backtests, and the extension wiring against a mock host.
+
+## License
+
+[MIT](LICENSE)
