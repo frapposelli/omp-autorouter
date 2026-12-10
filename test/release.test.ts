@@ -55,4 +55,10 @@ test("CI: actions are pinned to commits, Bun is the version the types are for, a
       ran.includes(step),
       `"${step}" is part of \`bun run check\` (package.json) but no step of .github/workflows/test.yml runs it`,
     );
+  // Twice now a test that takes 2 s here took over 5 s on a runner and failed there by timing out.
+  const limit = Number(/^bun test --timeout (\d+)$/.exec(fromManifest("scripts", "test"))?.[1]);
+  assert.ok(
+    limit >= 20_000 && steps.includes("bun run test"),
+    'A CI runner is two to three times slower than a workstation, and `bun test` gives a test 5 s. The "test" script in package.json must be `bun test --timeout <ms>` with at least 20000, and `bun run check` must run the tests through it (`bun run test`), so a test that is merely slow there is not reported as broken.',
+  );
 });

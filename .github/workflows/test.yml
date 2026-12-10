@@ -36,7 +36,7 @@ jobs:
       - name: Lint rule tests
         run: bun run test:lint
       - name: Run tests
-        run: bun test
+        run: bun run test
       - name: End to end, in the pinned omp
         run: bun run e2e
       - name: The tag is the package version

@@ -118,6 +118,8 @@ All notable changes to this project are documented here. The format follows
   any point, rows and text that fit their width, and lines that read back as written.
 - The circuit breaker is checked against its state diagram for every sequence of failures, successes, resets and
   waits up to six events on two models (299,008 sequences), as the pending turn already was.
+- `bun run test` gives each test 30 s instead of Bun's 5: a runner is two to three times slower than a workstation,
+  and twice a test that was only slow there failed by timing out. `bun run check` and CI run the tests through it.
 
 ## [0.3.0] - 2026-12-10
 

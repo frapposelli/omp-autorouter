@@ -429,6 +429,7 @@ What leaves the machine, and where it is stored:
 
 ```
 bun install                     # once: the development tools and omp's type declarations
+bun run test                    # every test, with the time limit CI needs (30 s a test)
 bun run check                   # everything CI runs: type check, lint, format check, lint-rule tests, tests, end to end
 bun test                        # the tests alone (need no install)
 bun test test/editor.test.ts    # one file

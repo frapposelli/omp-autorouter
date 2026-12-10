@@ -77,8 +77,17 @@ function replay(path: Event[], threshold: number): void {
     () => now,
   );
   const model: Record<Model, Circuit> = { a: CLOSED, b: CLOSED };
-  const say = () =>
-    path.map((e) => `${e.type}${"model" in e && e.model ? `(${e.model})` : ""}${"ms" in e ? `(${e.ms})` : ""}`);
+  /**
+   * Fails naming the sequence that led here. The sequence is only written out for a failure: this
+   * runs two million times, and writing it every time was most of the test's run time.
+   */
+  const agree = (what: string, actual: string | number | boolean | undefined, expected: typeof actual) => {
+    if (actual === expected) return;
+    const sequence = path.map(
+      (e) => `${e.type}${"model" in e && e.model ? `(${e.model})` : ""}${"ms" in e ? `(${e.ms})` : ""}`,
+    );
+    assert.equal(actual, expected, `${what} after ${sequence.join(" ")}`);
+  };
 
   for (const event of path) {
     let reported: boolean | undefined;
@@ -94,19 +103,13 @@ function replay(path: Event[], threshold: number): void {
       if (!mine) continue;
       const { next, opened } = step(model[m], event, threshold, now);
       model[m] = next;
-      if (event.type === "failure") assert.equal(reported, opened, `"opened" after ${say().join(" ")}`);
+      if (event.type === "failure") agree('"opened"', reported, opened);
     }
     // Time moves every open circuit, whatever the event was.
     for (const m of MODELS) model[m] = step(model[m], { type: "wait", ms: 0 }, threshold, now).next;
 
-    const expected: Record<Model, CircuitState> = { a: model.a.state, b: model.b.state };
-    const actual: Record<Model, CircuitState> = { a: breaker.state("a"), b: breaker.state("b") };
-    assert.deepEqual(actual, expected, `states after ${say().join(" ")}`);
-    assert.deepEqual(
-      [...breaker.blocked()].sort(),
-      MODELS.filter((m) => model[m].state === "open"),
-      `blocked after ${say().join(" ")}`,
-    );
+    agree("states", MODELS.map((m) => breaker.state(m)).join(), MODELS.map((m) => model[m].state).join());
+    agree("blocked", [...breaker.blocked()].sort().join(), MODELS.filter((m) => model[m].state === "open").join());
     // What `/router breaker` lists: the models with failures on record, open circuits first.
     const listed = breaker.snapshot();
     const rank: Record<CircuitState, number> = { open: 0, "half-open": 1, closed: 2 };
@@ -114,19 +117,15 @@ function replay(path: Event[], threshold: number): void {
       const c = model[m];
       return c.state !== "closed" || c.failures > 0;
     });
-    assert.deepEqual(
-      listed.map((s) => s.key),
-      onRecord.sort((x, y) => rank[model[x].state] - rank[model[y].state] || x.localeCompare(y)),
-      `listed after ${say().join(" ")}`,
+    agree(
+      "listed",
+      listed.map((s) => s.key).join(),
+      onRecord.sort((x, y) => rank[model[x].state] - rank[model[y].state] || x.localeCompare(y)).join(),
     );
     for (const status of listed) {
       const c = model[status.key === "a" ? "a" : "b"];
-      assert.equal(
-        status.retryInMs,
-        c.state === "open" ? COOLDOWN - (now - c.since) : 0,
-        `retry in, after ${say().join(" ")}`,
-      );
-      assert.equal(status.retryInMs > 0, status.state === "open", "a countdown is shown for open circuits only");
+      agree("retry in,", status.retryInMs, c.state === "open" ? COOLDOWN - (now - c.since) : 0);
+      agree("a countdown only for an open circuit,", status.retryInMs > 0, status.state === "open");
     }
   }
 }
