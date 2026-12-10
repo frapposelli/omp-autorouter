@@ -535,7 +535,7 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
       judgeStatus: () => ({}),
       undo: () => undefined,
       undoDepth: () => 0,
-      apply: (c) => router.applyChange(c),
+      apply: (c) => router.config.apply(c),
     },
     { fg: (_t: string, s: string) => s },
     { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
@@ -605,7 +605,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   fs.writeFileSync(box.configFile, JSON.stringify({}));
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  router.beginHistory();
+  router.config.beginHistory();
   const ui = new ConfigUi(
     {
       cfg: () => router.cfg,
@@ -614,9 +614,9 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
       currentKey: () => "",
       judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
-      undo: () => router.undoChange(),
-      undoDepth: () => router.undoDepth(),
-      apply: (c) => router.applyChange(c),
+      undo: () => router.config.undo(),
+      undoDepth: () => router.config.undoDepth(),
+      apply: (c) => router.config.apply(c),
     },
     { fg: (_t: string, s: string) => s },
     { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
@@ -644,7 +644,7 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   assert.equal(router.cfg.tiers.length, 3);
   assert.match(screen()[0], /Router models/, "back on the section list: the new tier's page no longer exists");
   assert.ok(screen().every((r) => cellW(r) <= 100));
-  router.endHistory();
+  router.config.endHistory();
 });
 test("config UI: a short terminal still reaches every section, keeps the help and message rows, and scrolls the editor to the caret", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
@@ -903,8 +903,8 @@ test("editor: configure() always ends the undo history, falls back when the node
     ),
     /dialog aborted/,
   );
-  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
-  assert.equal(router.undoDepth(), 0, "history ended although the dialog failed");
+  router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.7 });
+  assert.equal(router.config.undoDepth(), 0, "history ended although the dialog failed");
 
   // 2. the node view throws while mounting: the plain keys-only view is used instead
   let frames = 0;
@@ -930,7 +930,7 @@ test("editor: configure() always ends the undo history, falls back when the node
   );
   assert.equal(saved, 1);
   assert.equal(router.cfg.tiers[2].thinking, "xhigh");
-  assert.equal(router.undoDepth(), 0);
+  assert.equal(router.config.undoDepth(), 0);
 
   // 3. the editor itself throws (model catalog unavailable mid-session): it closes, says why, and cleans up
   let afterError: string[] = ["not rendered"];
@@ -955,8 +955,8 @@ test("editor: configure() always ends the undo history, falls back when the node
     /the editor closed after an error: catalog unavailable/,
   );
   assert.deepEqual(afterError, [], "the failed view draws nothing and takes no more input");
-  router.applyChange({ kind: "unset", path: "routing.minConfidence" });
-  assert.equal(router.undoDepth(), 0);
+  router.config.apply({ kind: "unset", path: "routing.minConfidence" });
+  assert.equal(router.config.undoDepth(), 0);
 });
 test("editor input: bracketed paste is one insert, line breaks become spaces, text is capped, Alt chords are ignored", () => {
   const env = stubEnv(4, [4], () => 3);
@@ -1045,7 +1045,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
   fs.writeFileSync(box.configFile, JSON.stringify({}));
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  router.beginHistory();
+  router.config.beginHistory();
   const ui = new ConfigUi(
     {
       cfg: () => router.cfg,
@@ -1054,9 +1054,9 @@ test("editor: undo by footer click while the criteria editor is open cannot save
       currentKey: () => "",
       judges: () => Promise.resolve([]),
       judgeStatus: () => ({}),
-      undo: () => router.undoChange(),
-      undoDepth: () => router.undoDepth(),
-      apply: (c) => router.applyChange(c),
+      undo: () => router.config.undo(),
+      undoDepth: () => router.config.undoDepth(),
+      apply: (c) => router.config.apply(c),
     },
     { fg: (_t: string, s: string) => s },
     { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
@@ -1079,7 +1079,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
     ["simple", "standard", "complex"],
   );
   ui.handleInput("\x1b[D\x1b[D\x1b[D");
-  assert.equal(router.undoDepth(), 2, "two real changes in the history");
+  assert.equal(router.config.undoDepth(), 2, "two real changes in the history");
   assert.ok(
     screen().some((r) => r.includes("2 saved")),
     `refused edits are not counted:\n${screen().join("\n")}`,
@@ -1108,7 +1108,7 @@ test("editor: undo by footer click while the criteria editor is open cannot save
     router.cfg.tiers.every((x) => !x.criteria.includes("XYZ")),
     "no tier received the half-typed text",
   );
-  router.endHistory();
+  router.config.endHistory();
 });
 // The two storms below run thousands of random edits, the first through the real config file and state
 // store. That takes 4 to 6 s on a GitHub runner, over the 5 s a test gets by default: hence their 30 s.
@@ -1137,7 +1137,7 @@ test("config UI against the real router: random key and mouse storms keep the co
     fs.writeFileSync(file, JSON.stringify({}));
     const m = mockHost(() => "simple");
     const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
-    router.beginHistory();
+    router.config.beginHistory();
     const rnd = lcg(seed * 104729);
     let closed = false;
     const rows = [14, 20, 30, 40][seed % 4];
@@ -1149,9 +1149,9 @@ test("config UI against the real router: random key and mouse storms keep the co
         currentKey: () => key(m.host.current) ?? "",
         judges: async () => (seed % 5 === 0 ? Promise.reject(new Error("down")) : [{ id: "typesafe/jev-1" }]),
         judgeStatus: () => ({}),
-        undo: () => router.undoChange(),
-        undoDepth: () => router.undoDepth(),
-        apply: (c) => router.applyChange(c),
+        undo: () => router.config.undo(),
+        undoDepth: () => router.config.undoDepth(),
+        apply: (c) => router.config.apply(c),
       },
       { fg: (_t: string, s: string) => s },
       {
@@ -1201,7 +1201,7 @@ test("config UI against the real router: random key and mouse storms keep the co
     }
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");
     assert.ok(closed, `Esc did not close the editor (seed ${seed}): ${trace.slice(-8).join(" ")}`);
-    router.endHistory();
+    router.config.endHistory();
   }
 }, 30_000);
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {

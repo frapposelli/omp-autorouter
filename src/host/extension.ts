@@ -8,22 +8,10 @@ import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../d
 import { CircuitBreaker } from "../domain/breaker.ts";
 import type { DecisionReason } from "../domain/codes.ts";
 import { formatCandidate, parseReason } from "../domain/codes.ts";
-import type { AutorouterConfig, ChangeResult, ConfigChange, TierConfig } from "../domain/config.ts";
-import {
-  DEFAULT_CONFIG,
-  RUBRIC_VERSION,
-  defaultSelect,
-  deepMerge,
-  getPath,
-  parseCliValue,
-  setPath,
-  tierNameError,
-  unsetPath,
-  validateConfig,
-  warningText,
-} from "../domain/config.ts";
+import type { AutorouterConfig, TierConfig } from "../domain/config.ts";
+import { DEFAULT_CONFIG, RUBRIC_VERSION, getPath, parseCliValue, warningText } from "../domain/config.ts";
 import { ClassifierError, SystemOneClient } from "../domain/evaluator.ts";
-import type { LearningState, TierStats } from "../domain/learning.ts";
+import type { LearningState } from "../domain/learning.ts";
 import {
   applyReward,
   emptyLearning,
@@ -50,7 +38,7 @@ import type {
   SystemOneState,
   ThinkingLevel,
 } from "../domain/types.ts";
-import { configPath, loadConfig, readUserConfig, stateDir, writeUserConfig } from "../infra/configfile.ts";
+import { configPath, loadConfig, readUserConfig, stateDir } from "../infra/configfile.ts";
 import { StdioGateway, defaultGatewayCommand } from "../infra/gateway.ts";
 import { CORPUS_FILE, DECISIONS_FILE, LEARNING_FILE, Store } from "../infra/store.ts";
 import { system } from "../infra/system.ts";
@@ -79,6 +67,7 @@ import type { ChipState, PresetLayout } from "../view/statusbar.ts";
 import { renderChip, wovenLayout } from "../view/statusbar.ts";
 import type { StatusView } from "../view/statusview.ts";
 import { statusRows } from "../view/statusview.ts";
+import { ConfigEditor } from "./configedit.ts";
 import type { HostModel, HostThinking, RouterContext, RouterHost, RouterRegistrar } from "./port.ts";
 
 const STATUS_KEY = "autorouter";
@@ -88,21 +77,6 @@ const REPORT_TYPE = "omp-autorouter.report";
 /** What configview.tsx provides: the editor mounted as a node that also receives mouse reports and pastes. */
 interface ViewModule {
   configNode(make: (requestRender: () => void) => GuardedView): ExtensionRender;
-}
-
-/** One undoable editor change: the config file before it, and the learned stats it moved or dropped. */
-interface HistoryEntry {
-  label: string;
-  user: Record<string, unknown>;
-  learn?: { kind: "rename"; from: string; to: string } | { kind: "delete"; name: string; stats: TierStats };
-}
-
-/** Carry a tier's learned stats to another name (a rename, or its undo). */
-function moveStats(s: LearningState, from: string, to: string): void {
-  const stats = s.tiers.get(from);
-  if (from === to || !stats) return;
-  s.tiers.set(to, stats);
-  s.tiers.delete(from);
 }
 
 const SKIP_TTL_MS = 10 * 60_000;
@@ -154,6 +128,8 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   /** Session override of routing.dryRun (/router dryrun on|off); undefined follows the config. */
   sessionDry: boolean | undefined;
   readonly breaker: CircuitBreaker;
+  /** Edits to the user's config file (`/router config set`, the `/router models` editor) and their undo. */
+  readonly config: ConfigEditor;
   private readonly recent = new Map<string, number>();
   private readonly warnedOnce = new Set<string>();
   private pending: Turn | undefined;
@@ -179,6 +155,12 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     this.gateway = deps.gateway ?? new StdioGateway(defaultGatewayCommand());
     this.client = new SystemOneClient({ gateway: this.gateway, now: this.now });
     this.breaker = new CircuitBreaker(() => this.cfg.circuitBreaker, this.now);
+    this.config = new ConfigEditor({
+      configFile: this.configFile,
+      cfg: () => this.cfg,
+      reload: () => this.reload(),
+      mutateLearning: (fn) => this.mutateLearning(fn),
+    });
     this.reload();
   }
 
@@ -915,168 +897,6 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     });
   }
 
-  /** Persist one edit to the user config file and reload. A saved change carries the warnings about the edited section. */
-  applyChange(change: ConfigChange): ChangeResult {
-    const file = this.configFile;
-    const user = readUserConfig(file);
-    const snapshot: HistoryEntry | undefined = this.history && {
-      label: describeChange(
-        change,
-        this.cfg.tiers.map((t) => t.name),
-      ),
-      user: structuredClone(user),
-    };
-    let scope: string;
-    const baseline = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).warnings;
-    // `tiers.0.thinking` with no tiers in the file edits the effective tiers, not a list made of that one field.
-    if (
-      (change.kind === "set" || change.kind === "unset") &&
-      /^tiers(\.|$)/.test(change.path) &&
-      user.tiers === undefined
-    )
-      user.tiers = structuredClone(this.cfg.tiers);
-    if (change.kind === "set") {
-      setPath(user, change.path, change.value);
-      scope = change.path;
-    } else if (change.kind === "unset") {
-      unsetPath(user, change.path);
-      scope = change.path;
-    } else if (change.kind !== "tier") {
-      const tiers = structuredClone(this.cfg.tiers);
-      const stopped = this.tierStructure(change, tiers, user, snapshot);
-      if (stopped) return stopped;
-      user.tiers = tiers;
-      scope = "tiers";
-    } else {
-      const tiers = structuredClone(this.cfg.tiers);
-      const t = tiers[change.index];
-      const p = change.patch;
-      if (p.model) t.model = p.model;
-      if (p.thinking) t.thinking = p.thinking;
-      if (p.criteria) t.criteria = p.criteria;
-      if (p.select) t.select = { ...t.select, ...p.select };
-      user.tiers = tiers;
-      scope = "tiers";
-    }
-    const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
-    // A change that would make the router throw away a section, a tier or the tier list is refused rather
-    // than written: the file would silently stop meaning what it says. What the file already had is not held against it.
-    const before = new Set(baseline.map(warningText));
-    const fatal = warnings.find((w) => w.fatal && !before.has(warningText(w)));
-    if (fatal) return { status: "refused", why: `not saved: ${warningText(fatal)}` };
-    writeUserConfig(file, user);
-    if (snapshot) this.history?.push(snapshot);
-    this.reload();
-    const section = scope.split(".")[0];
-    return { status: "saved", warnings: warnings.filter((w) => w.path.split(/[.[]/)[0] === section) };
-  }
-
-  /** Changes made while the editor is open, newest last; undefined outside the editor. */
-  private history: HistoryEntry[] | undefined;
-
-  beginHistory(): void {
-    this.history = [];
-  }
-
-  endHistory(): void {
-    this.history = undefined;
-  }
-
-  undoDepth(): number {
-    return this.history?.length ?? 0;
-  }
-
-  /** Put back the config file and learned stats as they were before the latest editor change. */
-  undoChange(): string | undefined {
-    const snap = this.history?.pop();
-    if (!snap) return undefined;
-    writeUserConfig(this.configFile, snap.user);
-    // Only the stats the change itself moved are put back; everything learned since stays.
-    const learn = snap.learn;
-    if (learn?.kind === "rename") this.mutateLearning((s) => moveStats(s, learn.to, learn.from));
-    else if (learn?.kind === "delete") {
-      this.mutateLearning((s) => {
-        if (!s.tiers.has(learn.name)) s.tiers.set(learn.name, learn.stats);
-      });
-    }
-    this.reload();
-    return snap.label;
-  }
-
-  /**
-   * Add, rename, delete or reorder tiers in `tiers` (a copy of the effective list), repointing what
-   * refers to a tier by name: routing.defaultTier, subagent mappings and learned stats. Returns why
-   * nothing is to be saved, or undefined when `tiers`/`user` were edited.
-   */
-  private tierStructure(
-    change: Exclude<ConfigChange, { kind: "set" | "unset" | "tier" }>,
-    tiers: TierConfig[],
-    user: Record<string, unknown>,
-    undo?: HistoryEntry,
-  ): Exclude<ChangeResult, { status: "saved" }> | undefined {
-    const refused = (why: string): ChangeResult & { status: "refused" } => ({ status: "refused", why });
-    const names = tiers.map((t) => t.name);
-    const retarget = (from: string, to: string): void => {
-      if (this.cfg.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
-      const rs = this.cfg.routing.routeSubagents;
-      for (const key of ["byRole", "byAgentName"] as const) {
-        const map = rs[key];
-        if (Object.values(map).includes(from))
-          setPath(
-            user,
-            `routing.routeSubagents.${key}`,
-            Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === from ? to : v])),
-          );
-      }
-    };
-    switch (change.kind) {
-      case "addTier": {
-        const bad = tierNameError(change.name, names);
-        if (bad) return refused(bad);
-        tiers.push({
-          name: change.name,
-          model: ["auto"],
-          select: defaultSelect(),
-          thinking: "medium",
-          criteria: `Tier ${change.name}.`,
-        });
-        return undefined;
-      }
-      case "renameTier": {
-        const old = tiers[change.index]?.name;
-        if (old === undefined) return refused("no such tier");
-        if (old === change.name) return { status: "unchanged" };
-        const bad = tierNameError(change.name, names, change.index);
-        if (bad) return refused(bad);
-        const to = change.name;
-        tiers[change.index].name = to;
-        retarget(old, to);
-        this.mutateLearning((s) => moveStats(s, old, to));
-        if (undo) undo.learn = { kind: "rename", from: old, to };
-        return undefined;
-      }
-      case "deleteTier": {
-        if (tiers.length <= 2) return refused("the router needs at least 2 tiers");
-        const [gone] = tiers.splice(change.index, 1);
-        if (!gone) return refused("no such tier");
-        retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
-        this.mutateLearning((s) => {
-          const stats = s.tiers.get(gone.name);
-          if (!stats) return;
-          if (undo) undo.learn = { kind: "delete", name: gone.name, stats };
-          s.tiers.delete(gone.name);
-        });
-        return undefined;
-      }
-      case "moveTier": {
-        const j = change.index + change.dir;
-        if (!tiers[change.index] || !tiers[j]) return { status: "unchanged" };
-        [tiers[change.index], tiers[j]] = [tiers[j], tiers[change.index]];
-        return undefined;
-      }
-    }
-  }
-
   /** The interactive model/settings editor (TUI only). Returns the number of saved edits. */
   async configure(
     ctx: RouterContext<M>,
@@ -1092,13 +912,13 @@ export class Autorouter<M extends CatalogModel = HostModel> {
         answeredBy: this.lastDecision?.evaluatorModel ?? undefined,
         error: this.lastClassifierError,
       }),
-      apply: (c) => this.applyChange(c),
-      undo: () => this.undoChange(),
-      undoDepth: () => this.undoDepth(),
+      apply: (c) => this.config.apply(c),
+      undo: () => this.config.undo(),
+      undoDepth: () => this.config.undoDepth(),
     };
     let changes = 0;
     let failure: unknown;
-    this.beginHistory();
+    this.config.beginHistory();
     try {
       // The JSX runtime only exists inside the omp host; without it the panel still works, keys only.
       const fallback = (what: string, err: unknown): undefined => {
@@ -1143,7 +963,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
         );
     } finally {
       // Whatever happened to the overlay, the undo history must not outlive it.
-      this.endHistory();
+      this.config.endHistory();
       this.updateStatus(ctx);
     }
     return changes;
@@ -1262,11 +1082,11 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     if (!p) return usage(op === "set" ? "set <dotted.path> <json|value>" : "unset <dotted.path>");
     if (op === "set") {
       if (!v.length) return usage("set <dotted.path> <json|value>");
-      const result = this.applyChange({ kind: "set", path: p, value: parseCliValue(v.join(" ")) });
+      const result = this.config.apply({ kind: "set", path: p, value: parseCliValue(v.join(" ")) });
       return configChangeRows({ op, path: p, value: getPath(this.cfg, p), file, result });
     }
     if (getPath(readUserConfig(file), p) === undefined) return [outcome("warn", `${p} is not set in ${file}`)];
-    return configChangeRows({ op, path: p, file, result: this.applyChange({ kind: "unset", path: p }) });
+    return configChangeRows({ op, path: p, file, result: this.config.apply({ kind: "unset", path: p }) });
   }
 
   async testCommand(prompt: string, ctx: RouterContext<M>): Promise<Row[]> {
@@ -1417,28 +1237,6 @@ function safeSessionId(ctx: Pick<RouterContext<CatalogModel>, "sessionManager">)
     return ctx.sessionManager.getSessionId() ?? "";
   } catch {
     return "";
-  }
-}
-
-/** Short human label of a config edit, for \"undid: …\" messages. */
-function describeChange(c: ConfigChange, tierNames: readonly string[]): string {
-  switch (c.kind) {
-    case "set":
-      return `${c.path} = ${JSON.stringify(c.value)}`;
-    case "unset":
-      return `reset ${c.path}`;
-    case "tier":
-      return `${tierNames[c.index] ?? "tier"}: ${Object.entries(c.patch)
-        .flatMap(([k, v]) => (k === "select" && v && typeof v === "object" ? Object.keys(v) : [k]))
-        .join(", ")}`;
-    case "addTier":
-      return `new tier ${c.name}`;
-    case "renameTier":
-      return `rename ${tierNames[c.index] ?? "tier"} → ${c.name}`;
-    case "deleteTier":
-      return `delete tier ${tierNames[c.index] ?? ""}`;
-    case "moveTier":
-      return `move ${tierNames[c.index] ?? "tier"} ${c.dir > 0 ? "up" : "down"}`;
   }
 }
 

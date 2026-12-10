@@ -240,37 +240,37 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
   router.saveLearning();
 
-  assert.deepEqual(router.applyChange({ kind: "addTier", name: "huge" }), SAVED);
+  assert.deepEqual(router.config.apply({ kind: "addTier", name: "huge" }), SAVED);
   assert.deepEqual(names(), ["simple", "standard", "complex", "huge"]);
   assert.equal(getPath(file(), "tiers.3.name"), "huge");
-  assert.match(refusal(router.applyChange({ kind: "addTier", name: "HUGE" })), /already exists/);
-  assert.match(refusal(router.applyChange({ kind: "addTier", name: "bad name" })), /start with a letter/);
-  assert.match(refusal(router.applyChange({ kind: "renameTier", index: 0, name: "standard" })), /already exists/);
+  assert.match(refusal(router.config.apply({ kind: "addTier", name: "HUGE" })), /already exists/);
+  assert.match(refusal(router.config.apply({ kind: "addTier", name: "bad name" })), /start with a letter/);
+  assert.match(refusal(router.config.apply({ kind: "renameTier", index: 0, name: "standard" })), /already exists/);
   assert.deepEqual(names(), ["simple", "standard", "complex", "huge"], "refusals change nothing");
 
-  assert.deepEqual(router.applyChange({ kind: "renameTier", index: 1, name: "medium" }), SAVED);
+  assert.deepEqual(router.config.apply({ kind: "renameTier", index: 1, name: "medium" }), SAVED);
   assert.deepEqual(names(), ["simple", "medium", "complex", "huge"]);
   assert.equal(router.cfg.routing.defaultTier, "medium");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "medium", plan: "x/y" });
   assert.equal(router.learning.tiers.get("medium")?.n, 4, "learned stats follow the rename");
   assert.equal(router.learning.tiers.get("standard"), undefined);
 
-  router.applyChange({ kind: "moveTier", index: 3, dir: -1 });
+  router.config.apply({ kind: "moveTier", index: 3, dir: -1 });
   assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
   assert.deepEqual(
-    router.applyChange({ kind: "moveTier", index: 3, dir: 1 }),
+    router.config.apply({ kind: "moveTier", index: 3, dir: 1 }),
     { status: "unchanged" },
     "moving past the end is a no-op",
   );
   assert.deepEqual(names(), ["simple", "medium", "huge", "complex"]);
 
-  assert.deepEqual(router.applyChange({ kind: "deleteTier", index: 1 }), SAVED);
+  assert.deepEqual(router.config.apply({ kind: "deleteTier", index: 1 }), SAVED);
   assert.deepEqual(names(), ["simple", "huge", "complex"]);
   assert.equal(router.cfg.routing.defaultTier, "huge", "default tier moves to the neighbour that took its place");
   assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "huge", plan: "x/y" });
   assert.equal(router.learning.tiers.get("medium"), undefined);
-  router.applyChange({ kind: "deleteTier", index: 0 });
-  assert.match(refusal(router.applyChange({ kind: "deleteTier", index: 0 })), /at least 2 tiers/);
+  router.config.apply({ kind: "deleteTier", index: 0 });
+  assert.match(refusal(router.config.apply({ kind: "deleteTier", index: 0 })), /at least 2 tiers/);
   assert.equal(names().length, 2);
 });
 test("undo: restores the config file, tier names, default tier and learned stats, newest change first", () => {
@@ -280,25 +280,25 @@ test("undo: restores the config file, tier names, default tier and learned stats
   const file = () => readUserConfig(box.configFile);
   router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
   router.saveLearning();
-  assert.equal(router.undoChange(), undefined, "no history outside the editor");
-  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.9 });
-  assert.equal(router.undoDepth(), 0, "changes outside the editor are not recorded");
-  router.beginHistory();
-  router.applyChange({ kind: "set", path: "routing.minConfidence", value: 0.7 });
-  router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
-  router.applyChange({ kind: "deleteTier", index: 0 });
-  assert.match(refusal(router.applyChange({ kind: "deleteTier", index: 0 })), /at least 2/);
-  assert.equal(router.undoDepth(), 3, "refused changes are not recorded");
+  assert.equal(router.config.undo(), undefined, "no history outside the editor");
+  router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.9 });
+  assert.equal(router.config.undoDepth(), 0, "changes outside the editor are not recorded");
+  router.config.beginHistory();
+  router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.7 });
+  router.config.apply({ kind: "renameTier", index: 1, name: "medium" });
+  router.config.apply({ kind: "deleteTier", index: 0 });
+  assert.match(refusal(router.config.apply({ kind: "deleteTier", index: 0 })), /at least 2/);
+  assert.equal(router.config.undoDepth(), 3, "refused changes are not recorded");
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
     ["medium", "complex"],
   );
-  assert.equal(router.undoChange(), "delete tier simple");
+  assert.equal(router.config.undo(), "delete tier simple");
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
     ["simple", "medium", "complex"],
   );
-  assert.equal(router.undoChange(), "rename standard → medium");
+  assert.equal(router.config.undo(), "rename standard → medium");
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
     ["simple", "standard", "complex"],
@@ -306,10 +306,10 @@ test("undo: restores the config file, tier names, default tier and learned stats
   assert.equal(router.cfg.routing.defaultTier, "standard");
   assert.equal(router.learning.tiers.get("standard")?.n, 4, "learned stats are back under the old name");
   assert.equal(router.learning.tiers.get("medium"), undefined);
-  assert.equal(router.undoChange(), "routing.minConfidence = 0.7");
+  assert.equal(router.config.undo(), "routing.minConfidence = 0.7");
   assert.equal(getPath(file(), "routing.minConfidence"), 0.9);
-  assert.equal(router.undoChange(), undefined, "nothing left to undo");
-  router.endHistory();
+  assert.equal(router.config.undo(), undefined, "nothing left to undo");
+  router.config.endHistory();
 });
 test("handlers never throw: a broken config still registers /router, and a hostile context is contained", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ routing: null, circuitBreaker: { failureThreshold: 1 } }));
@@ -945,19 +945,19 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   router.learning.tiers.set("standard", { bias: 0.3, gate: 0.1, n: 4, rewardSum: 1, positive: 3, negative: 1 });
   router.learning.tiers.set("simple", { bias: -0.3, gate: 0, n: 2, rewardSum: 2, positive: 2, negative: 0 });
   router.saveLearning();
-  router.beginHistory();
+  router.config.beginHistory();
   assert.deepEqual(
-    router.applyChange({ kind: "renameTier", index: 1, name: "standard" }),
+    router.config.apply({ kind: "renameTier", index: 1, name: "standard" }),
     { status: "unchanged" },
     "same name: nothing to do",
   );
   assert.equal(router.learning.tiers.get("standard")?.n, 4, "and the stats are still there");
-  assert.equal(router.undoDepth(), 0);
-  router.applyChange({ kind: "renameTier", index: 1, name: "medium" });
+  assert.equal(router.config.undoDepth(), 0);
+  router.config.apply({ kind: "renameTier", index: 1, name: "medium" });
   router.reward({ id: "d1", tier: "medium", reward: 1, source: "explicit" }); // learned after the rename
   router.reward({ id: "d2", tier: "complex", reward: -1, source: "explicit" });
   assert.equal(router.learning.tiers.get("medium")!.n, 5);
-  assert.equal(router.undoChange(), "rename standard → medium");
+  assert.equal(router.config.undo(), "rename standard → medium");
   assert.equal(
     router.learning.tiers.get("standard")?.n,
     5,
@@ -965,10 +965,10 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
   );
   assert.equal(router.learning.tiers.get("medium"), undefined);
   assert.equal(router.learning.tiers.get("complex")!.n, 1, "what other tiers learned meanwhile is not rolled back");
-  router.applyChange({ kind: "deleteTier", index: 0 });
+  router.config.apply({ kind: "deleteTier", index: 0 });
   assert.equal(router.learning.tiers.get("simple"), undefined);
   router.reward({ id: "d3", tier: "complex", reward: -1, source: "explicit" });
-  assert.equal(router.undoChange(), "delete tier simple");
+  assert.equal(router.config.undo(), "delete tier simple");
   assert.deepEqual(router.learning.tiers.get("simple"), {
     bias: -0.3,
     gate: 0,
@@ -983,7 +983,7 @@ test("undo puts back only the stats the change moved; renaming a tier to its own
     router.learning.tiers,
     "disk matches memory",
   );
-  router.endHistory();
+  router.config.endHistory();
 });
 test("steer typed while streaming is not routed when its batch is dequeued", async () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
