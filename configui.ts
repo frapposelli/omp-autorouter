@@ -105,6 +105,7 @@ export class ConfigUi {
   private readonly env: Env = {
     sections: () => this.sections().length,
     items: (nav) => this.itemsFor(nav.section),
+    canUndo: () => this.host.undoDepth() > 0,
     pickerSpecs: (nav) => this.pickerEntries(nav).map((e) => e.spec),
     chain: (nav) => this.host.cfg().tiers[nav.section]?.model ?? [],
     tierIndex: (nav) => (this.sections()[nav.section]?.kind === "tier" ? nav.section : undefined),
@@ -133,6 +134,7 @@ export class ConfigUi {
   private commit(c: UiChange): void {
     const before = this.host.cfg().tiers.length;
     let warn: string | undefined;
+    const depth = this.host.undoDepth();
     try {
       warn = this.host.apply(c);
     } catch (err) {
@@ -141,7 +143,8 @@ export class ConfigUi {
       return;
     }
     if (!warn) this.followTierChange(c, before);
-    this.changes++;
+    // Counted from the host's own history: a refused or no-op change (moving the top tier up) saved nothing.
+    if (this.host.undoDepth() > depth) this.changes++;
     this.message = warn ? { text: warn, tone: "warning" } : undefined;
   }
 
@@ -660,11 +663,10 @@ export class ConfigUi {
     return out.map((r) => paint(fitRow(r, W), this.theme));
   }
 
-  /** Pasted text: typed into the search box or text editor; newlines become spaces; ignored elsewhere. */
+  /** Pasted text: inserted into the search box or text editor in one edit; ignored elsewhere. */
   paste(text: string): void {
     if (this.nav.focus !== "picker" && this.nav.focus !== "editor") return;
-    for (const ch of text.replace(/[\r\n]+/g, " ")) if (ch >= " " && ch !== "\x7f") this.apply(reduce(this.nav, { name: "char", char: ch }, this.env));
-    this.requestRender();
+    if (!this.apply(reduce(this.nav, { name: "paste", text }, this.env))) this.requestRender();
   }
 
   // ── mouse ─────────────────────────────────────────────────────────────────

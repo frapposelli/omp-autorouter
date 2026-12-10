@@ -9,12 +9,15 @@
 // so three ⎋ presses close the editor from anywhere, whatever else happened before. ←, when it has
 // nothing to adjust, also pops; Ctrl+C closes at once.
 
+import { MAX_CRITERIA_CHARS } from "./config.ts";
 import { graphemes } from "./report.ts";
 import type { UiChange } from "./configui.ts";
 
 export interface Key {
   name: string;
   char?: string;
+  /** For `paste`: the pasted text. */
+  text?: string;
 }
 
 const NAMED: Record<string, string> = {
@@ -26,10 +29,13 @@ const CODE_KEYS: Record<number, string> = { 27: "esc", 13: "enter", 9: "tab", 12
 
 /** Split one terminal read into key tokens (fast typing and pastes arrive several keys at a time). */
 export function tokenize(data: string): string[] {
-  return data.match(/\x1b\[[0-9;:?<=>]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b|[\s\S]/gu) ?? [];
+  // A bracketed paste (ESC[200~ … ESC[201~) is one token; ESC followed at once by a character is Alt+character.
+  return data.match(/\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)|\x1b\[[0-9;:?<=>]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b[^\x1b[O]|\x1b|[\s\S]/gu) ?? [];
 }
 
 const CTRL = 4;
+/** Alt, Super, Hyper and Meta: combinations the editor has no use for, so they must not type or command. */
+const OTHER_MODS = 2 | 8 | 16 | 32;
 
 /**
  * One token → a key. Understands plain bytes, legacy escape sequences, the kitty keyboard protocol
@@ -40,6 +46,9 @@ const CTRL = 4;
 export function parseKey(tok: string): Key {
   const named = NAMED[tok];
   if (named) return { name: named };
+  if (tok.startsWith("\x1b[200~")) return { name: "paste", text: tok.slice(6).replace(/\x1b\[201~$/, "") };
+  // ESC + a character in one read: Alt+character (a lone Esc arrives on its own).
+  if (/^\x1b[^\x1b[O]$/u.test(tok)) return { name: "other" };
   const m = /^\x1b(?:\[([0-9;:?<=>]*)([~A-Za-z])|O([A-Za-z]))$/.exec(tok);
   if (m) {
     const final = m[2] ?? m[3];
@@ -57,6 +66,7 @@ export function parseKey(tok: string): Key {
     if (code === 9 && mods & 1) return { name: "backtab" };
     const byCode = CODE_KEYS[code];
     if (byCode) return { name: byCode };
+    if (mods & OTHER_MODS) return { name: "other" };
     if (mods & CTRL) return code === 99 ? { name: "ctrl-c" } : code === 117 ? { name: "ctrl-u" } : code === 122 ? { name: "ctrl-z" } : { name: "other" };
     if (code >= 32 && code < 0x110000 && !(code >= 0xe000 && code <= 0xf8ff)) {
       const ch = String.fromCodePoint(code);
@@ -100,8 +110,27 @@ export interface Env {
   chain(nav: Nav): string[];
   /** Tier index when the current section is a tier. */
   tierIndex(nav: Nav): number | undefined;
+  /** Whether there is anything to undo (⌃Z in a text field must not throw the typed text away for nothing). */
+  canUndo(): boolean;
   /** Why this editor text is not acceptable, or undefined. */
   checkText(purpose: EditorPurpose, text: string, tier: number | undefined): string | undefined;
+}
+
+/** Undo from any screen. A text field, picker or confirmation is left (the change may have removed what it was about). */
+function undoNav(nav: Nav, env: Env): { nav: Nav; effects: Effect[] } {
+  const inField = nav.focus === "editor" || nav.focus === "picker" || nav.focus === "confirm";
+  // Nothing to undo: do not throw away what is being typed.
+  if (inField && !env.canUndo()) return { nav, effects: [] };
+  return { nav: { ...nav, focus: nav.focus === "sections" ? "sections" : "items" }, effects: [{ type: "undo" }] };
+}
+
+/** Longest text each editor accepts: criteria go to the judge with every classification; a name is a short token. */
+export const EDITOR_LIMITS: Record<EditorPurpose, number> = { criteria: MAX_CRITERIA_CHARS, rename: 24, newTier: 24 };
+const SEARCH_LIMIT = 200;
+
+/** Text made safe to insert into a one-line field: line breaks and tabs become spaces, other control characters go. */
+function oneLine(text: string): string {
+  return text.replace(/[\r\n\t]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "");
 }
 
 export const initialNav = (): Nav => ({ focus: "sections", section: 0, item: 0, picker: { query: "", cursor: 0 }, editor: { text: "", cursor: 0, purpose: "criteria" } });
@@ -128,9 +157,7 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
   };
   if (key.name === "ctrl-c") return { nav, effects: [{ type: "close" }] };
   // Undo works everywhere (⌃Z), and as plain `u` where letters are not text input.
-  if (key.name === "ctrl-z" || (key.name === "char" && key.char === "u" && (nav.focus === "sections" || nav.focus === "items"))) {
-    return { nav: { ...nav, focus: nav.focus === "sections" ? "sections" : "items" }, effects: [{ type: "undo" }] };
-  }
+  if (key.name === "ctrl-z" || (key.name === "char" && key.char === "u" && (nav.focus === "sections" || nav.focus === "items"))) return undoNav(nav, env);
 
   if (nav.focus === "sections") {
     switch (key.name) {
@@ -213,8 +240,14 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
     const e = next.editor;
     const at = nav.editor.cursor;
     switch (key.name) {
-      case "char": {
-        const before = chars.slice(0, at).join("") + (key.char ?? "");
+      case "char":
+      case "paste": {
+        const typed = key.name === "paste" ? oneLine(key.text ?? "") : (key.char ?? "");
+        const room = EDITOR_LIMITS[nav.editor.purpose] - chars.length;
+        // Text past the limit is cut, not rejected: a long paste keeps what fits.
+        const insert = graphemes(typed).slice(0, Math.max(0, room)).join("");
+        if (!insert) break;
+        const before = chars.slice(0, at).join("") + insert;
         e.text = before + chars.slice(at).join("");
         // A combining mark joins the glyph before it: count glyphs, do not add one.
         e.cursor = graphemes(before).length;
@@ -338,7 +371,8 @@ export function reduce(nav: Nav, key: Key, env: Env): { nav: Nav; effects: Effec
         if (!p.query) next.focus = "items";
         break;
       case "char":
-        p.query += key.char ?? "";
+      case "paste":
+        p.query = graphemes(p.query + (key.name === "paste" ? oneLine(key.text ?? "") : (key.char ?? ""))).slice(0, SEARCH_LIMIT).join("");
         p.cursor = 0;
         break;
       case "esc":
@@ -371,7 +405,7 @@ export function reduceMouse(nav: Nav, ev: { button: string; target?: Target }, e
   }
   const target = ev.target;
   if (!target || (ev.button !== "left" && ev.button !== "right")) return none;
-  if (target.t === "undo") return ev.button === "left" ? { nav, effects: [{ type: "undo" }] } : none;
+  if (target.t === "undo") return ev.button === "left" ? undoNav(nav, env) : none;
   if (target.t === "back") return nav.focus === "sections" ? none : reduce(nav, { name: "esc" }, env);
   if (target.t === "section") {
     if (ev.button !== "left" || target.index < 0 || target.index >= env.sections()) return none;

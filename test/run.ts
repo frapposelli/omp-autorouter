@@ -961,8 +961,9 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
   }
 });
 
-function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number): Env {
+function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) => number, canUndo = true): Env {
   return {
+    canUndo: () => canUndo,
     sections: () => sections,
     items: (nav) => Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) => (i % 4 === 0 ? { enter: { type: "openPicker" as const } } : i % 4 === 3 ? { enter: { type: "openEditor" as const, text: "hello", purpose: "criteria" as const } } : i % 4 === 2 ? { enter: { type: "openConfirm" as const } } : i % 4 === 1 ? { adjust: () => ({ type: "change" as const, change: { kind: "unset" as const, path: "x" } }) } : {})),
     pickerSpecs: (nav) => Array.from({ length: specCount(nav.picker.query) }, (_, i) => `p/m${i}`),
@@ -1912,6 +1913,15 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
     undoDepth: () => 0,
     ...over,
   };
+  // The panel counts saved changes from the host's undo depth, as the real host reports it.
+  let written = 0;
+  const inner = host.apply;
+  host.apply = (c) => {
+    const warn = inner(c);
+    if (!warn) written++;
+    return warn;
+  };
+  if (!over.undoDepth) host.undoDepth = () => written;
   const ui: ConfigUi = new ConfigUi(host, { fg: (_t: string, s: string) => s }, () => ({ columns: 100, rows: 40 }), () => onRender(ui), () => {
     state.closed = true;
   });
@@ -1981,7 +1991,7 @@ test("editor: a change or undo that cannot be saved is reported in the panel, no
     undo: () => {
       throw new Error("EROFS: read-only file system");
     },
-    undoDepth: () => 1,
+    undoDepth: () => applied.length + 1,
   });
   ui.handleInput("\x1b[B\x1b[B\r"); // complex tier
   ui.handleInput("\x1b[B\x1b[B"); // Thinking
@@ -2095,6 +2105,96 @@ test("editor: configure() always ends the undo history, falls back when the node
   assert.deepEqual(afterError, [], "the failed view draws nothing and takes no more input");
   router.applyChange({ kind: "unset", path: "routing.minConfidence" });
   assert.equal(router.undoDepth(), 0);
+});
+
+test("editor input: bracketed paste is one insert, line breaks become spaces, text is capped, Alt chords are ignored", () => {
+  const env = stubEnv(4, [4], () => 3);
+  const crit: Nav = { ...initialNav(), focus: "editor", editor: { text: "ab", cursor: 1, purpose: "criteria" } };
+  assert.deepEqual(tokenize("x\x1b[200~line1\nline2\x1b[201~y"), ["x", "\x1b[200~line1\nline2\x1b[201~", "y"]);
+  assert.deepEqual(tokenize("\x1b[200~unterminated\r\ntext"), ["\x1b[200~unterminated\r\ntext"]);
+  assert.deepEqual(parseKey("\x1b[200~a\x1b[201~"), { name: "paste", text: "a" });
+  // pasted into the editor: not executed as keys
+  let nav = crit;
+  for (const tok of tokenize("\x1b[200~X\nuq \x1b[31mY\x1b[201~")) nav = reduce(nav, parseKey(tok), env).nav;
+  assert.deepEqual([nav.focus, nav.editor.text, nav.editor.cursor], ["editor", "aX uq [31mYb", 11], "newline became a space; letters were text, not commands; control characters dropped");
+  // on the section list a paste does nothing at all (no `q` to close, no `u` to undo)
+  const list = reduce({ ...initialNav() }, { name: "paste", text: "quq" }, env);
+  assert.deepEqual([list.effects, list.nav.focus], [[], "sections"]);
+  // length limits: criteria 2000, names 24, search 200
+  const big = reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } }, { name: "paste", text: "日".repeat(5000) }, env).nav;
+  assert.equal(graphemes(big.editor.text).length, 2000);
+  const full = reduce(big, { name: "char", char: "x" }, env).nav;
+  assert.equal(full.editor.text, big.editor.text, "typing past the limit is ignored");
+  const name = reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "rename" } }, { name: "paste", text: "a".repeat(100) }, env).nav;
+  assert.equal(name.editor.text.length, 24);
+  const search = reduce({ ...initialNav(), focus: "picker" }, { name: "paste", text: "q".repeat(500) }, env).nav;
+  assert.equal(search.picker.query.length, 200);
+  // a 200 KB paste is one edit, not 200,000 reductions
+  const started = performance.now();
+  reduce({ ...crit, editor: { text: "", cursor: 0, purpose: "criteria" } }, { name: "paste", text: "z".repeat(200_000) }, env);
+  assert.ok(performance.now() - started < 100, `paste took ${Math.round(performance.now() - started)}ms`);
+  // Alt/Super chords are not text and not commands; a lone Esc still is Esc
+  for (const seq of ["\x1b[113;3u", "\x1b[117;9u", "\x1b[98;3u", "\x1bb", "\x1bq", "\x1bu"]) assert.equal(parseKey(seq).name, "other", JSON.stringify(seq));
+  assert.deepEqual(tokenize("\x1bb\x1b"), ["\x1bb", "\x1b"]);
+  assert.equal(parseKey("\x1b").name, "esc");
+  assert.equal(parseKey("\x1b[113;5u").name, "other", "Ctrl+q is not a command here");
+  assert.equal(parseKey("\x1b[113;2u").char, "Q", "Shift is still a capital letter");
+  const alt = reduce({ ...initialNav(), focus: "editor", editor: { text: "keep", cursor: 4, purpose: "criteria" } }, parseKey("\x1bb"), env);
+  assert.deepEqual([alt.nav.focus, alt.nav.editor.text], ["editor", "keep"], "Alt+b does not cancel the editor");
+});
+test("editor undo: ⌃Z keeps typed text when there is nothing to undo, and leaves the field when there is", () => {
+  const nothing = stubEnv(4, [4], () => 3, false);
+  const some = stubEnv(4, [4], () => 3, true);
+  const editing: Nav = { ...initialNav(), focus: "editor", editor: { text: "half written criteria", cursor: 4, purpose: "criteria" } };
+  const typing: Nav = { ...initialNav(), focus: "picker", picker: { query: "claude", cursor: 0 } };
+  for (const nav of [editing, typing, { ...initialNav(), focus: "confirm" as const }]) {
+    const kept = reduce(nav, { name: "ctrl-z" }, nothing);
+    assert.deepEqual([kept.effects, kept.nav], [[], nav], `nothing to undo in ${nav.focus}: state untouched`);
+    const clicked = reduceMouse(nav, { button: "left", target: { t: "undo" } }, nothing);
+    assert.deepEqual([clicked.effects, clicked.nav], [[], nav]);
+    for (const r of [reduce(nav, { name: "ctrl-z" }, some), reduceMouse(nav, { button: "left", target: { t: "undo" } }, some)]) assert.deepEqual([r.effects, r.nav.focus], [[{ type: "undo" }], "items"], `${nav.focus} is left when something is undone`);
+  }
+  // on the lists, an empty history still reports "nothing to undo" through the effect
+  assert.deepEqual(reduce(initialNav(), { name: "ctrl-z" }, nothing).effects, [{ type: "undo" }]);
+});
+test("editor: undo by footer click while the criteria editor is open cannot save text onto another tier; refused edits are not counted", () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.beginHistory();
+  const ui = new ConfigUi(
+    { cfg: () => router.cfg, catalog: () => m.ctx.models.list(), facade: () => m.ctx.models, currentKey: () => "", judges: async () => [], judgeStatus: () => ({}), undo: () => router.undoChange(), undoDepth: () => router.undoDepth(), apply: (c) => router.applyChange(c)[0] },
+    { fg: (_t: string, s: string) => s },
+    () => ({ columns: 100, rows: 40 }),
+    () => {},
+    () => {},
+  );
+  const screen = () => ui.render(100);
+  const rankUp = () => { /* Rank row of the simple tier */ ui.handleInput("\r" + "\x1b[B".repeat(8) + "\x1b[C"); };
+  // simple is the lowest tier: moving it up swaps it with standard
+  rankUp();
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["standard", "simple", "complex"]);
+  assert.ok(screen().some((r) => r.includes("1 saved")));
+  // ← on the same row now moves it back down (a real change), then ← again at the bottom is a no-op: not counted
+  ui.handleInput("\x1b[D");
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"]);
+  ui.handleInput("\x1b[D\x1b[D\x1b[D");
+  assert.equal(router.undoDepth(), 2, "two real changes in the history");
+  assert.ok(screen().some((r) => r.includes("2 saved")), `refused edits are not counted:\n${screen().join("\n")}`);
+  // move simple up, open its Criteria editor (the tier now sits at index 1), then click undo in the footer
+  ui.handleInput("\x1b[C"); // simple up again: [standard, simple, complex], cursor follows to index 1
+  ui.handleInput("\x1b[A".repeat(7)); // Rank (item 8) → Criteria (item 1)
+  ui.handleInput("\r");
+  assert.match(screen()[0], /simple › Criteria/);
+  ui.handleInput("XYZ");
+  const rows = screen();
+  const footer = rows.findIndex((r) => r.includes("↶ undo"));
+  ui.handleMouse({ row: footer, col: rows[footer].indexOf("↶"), button: "left", action: "press" });
+  assert.deepEqual(router.cfg.tiers.map((x) => x.name), ["simple", "standard", "complex"], "the move was undone");
+  assert.doesNotMatch(screen()[0], /Criteria/, "the editor was left, so Enter cannot save its text onto whichever tier is at that index now");
+  ui.handleInput("\r");
+  assert.ok(router.cfg.tiers.every((x) => !x.criteria.includes("XYZ")), "no tier received the half-typed text");
+  router.endHistory();
 });
 
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {

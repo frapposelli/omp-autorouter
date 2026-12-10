@@ -52,6 +52,16 @@ All notable changes to this project are documented here. The format follows
   criteria editor scrolls to the caret and shows `line n/m` instead of cutting long text after two lines. The editor
   moves and deletes by glyph, so the caret can no longer land inside an emoji sequence or an accented letter.
 - Stored report messages with a shape the renderer does not understand fall back to their text instead of throwing.
+- `/router models` text fields: pasting 20,000 characters took seconds (each character was a full state update; it is
+  now one edit), and criteria were unbounded (now 2000 characters, names 24, search 200). A bracketed paste reaching
+  the keys-only fallback view was executed as keystrokes (a `q` in it closed the editor, a `u` undid your last
+  change); it is now inserted as text, with line breaks turned into spaces. Alt/Super chords no longer type their
+  letter or act as commands, and Alt+letter no longer cancels the text editor as a lone Esc does.
+- `/router models`: pressing `⌃Z` in a text field threw away the typed text even when there was nothing to undo; and a
+  click on the footer undo button with the criteria editor open left the editor open on a tier that had moved, so
+  Enter saved the half-typed text onto a different tier. Undo now leaves text fields, pickers and confirmations, and does
+  nothing in them when there is nothing to undo. The "N saved" counter counted refused and no-op edits; it now follows
+  the editor's real undo history.
 - Circuit breaker blame: a turn that ended in an error counted as clean (it cleared the failure streak and earned a
   positive reward), so a model that fails without retrying never opened its circuit. A fallback after a manual
   `/model` switch was charged to the router's pick, and a retry after a manual switch was still logged against the
