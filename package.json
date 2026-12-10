@@ -21,7 +21,7 @@
   "scripts": {
     "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun run test && bun run e2e",
     "typecheck": "tsc -p .",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "unused": "knip",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -446,7 +446,7 @@ The tests need no network, judge or omp session, and read nothing from your envi
 
 `bun run sandbox` and `bun run e2e` start the omp pinned in `devDependencies` in RPC mode with this working tree as its only extension, an empty home directory, a config file and state directory of their own, and `scripts/fake-judge.ts` in place of `omp auth-gateway` (through `OMP_AUTOROUTER_GATEWAY`, a JSON array naming the command to run instead). Nothing of yours is read and no model is called: only `/router …` commands are accepted, and those never reach the agent. The judge answers by rule: `tier:<name>` in the prompt picks that tier, `confidence:<n>` sets the confidence, `--judge down` makes every request fail. `--omp omp` runs your installed omp instead of the pinned one; `--keep` leaves the directory behind for inspection.
 
-[`docs/features.md`](docs/features.md) maps each thing the extension does to the files that hold it, the tests that cover it and a command that shows it. It is checked against the repository (`test/featuremap.test.ts`), and its commands are run by `bun run e2e`.
+[`AGENTS.md`](AGENTS.md) is the short brief for whoever changes this code, agent or person: the commands, and the few rules no check can enforce. [`docs/features.md`](docs/features.md) maps each thing the extension does to the files that hold it, the tests that cover it and a command that shows it. It is checked against the repository (`test/featuremap.test.ts`), and its commands are run by `bun run e2e`.
 
 The sources are in four directories under `src/`, and a directory's name says what its code may depend on:
 

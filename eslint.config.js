@@ -179,6 +179,45 @@ const AMBIENT_PROCESS = [
   },
 ];
 
+/** Comments that switch a check off for the code under them. */
+const SWITCH_OFF = /eslint-disable|eslint-enable|@ts-ignore|@ts-nocheck|@ts-expect-error|prettier-ignore/;
+
+/**
+ * A rule refusing the comments that switch a check off, except the `allowed` ones. It reads comments,
+ * which `no-restricted-syntax` does not see.
+ * @param {string[]} allowed
+ * @returns {import("eslint").Rule.RuleModule}
+ */
+const noSwitchOff = (allowed) => ({
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      switchedOff:
+        '`{{found}}` switches a check off for the code under it, and no check here has exceptions (ESLint ignores the comment anyway: noInlineConfig). Fix what the check reports. If the check itself is wrong, change it in its own PR, with the case that shows it: a lint rule in eslint.config.js and test/lint-rules.ts, a type rule in tsconfig.json. See AGENTS.md, "When a check fails".',
+    },
+  },
+  create(context) {
+    return {
+      Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          const found = SWITCH_OFF.exec(comment.value)?.[0];
+          if (found && !allowed.includes(found) && comment.loc)
+            context.report({ loc: comment.loc, messageId: "switchedOff", data: { found } });
+        }
+      },
+    };
+  },
+});
+
+/** This repository's own rules, where ESLint's cannot say it. */
+const local = {
+  rules: {
+    "no-switch-off": noSwitchOff([]),
+    "no-switch-off-but-expected-errors": noSwitchOff(["@ts-expect-error"]),
+  },
+};
+
 /** @type {import("eslint").Linter.Config[]} */
 export const boundaries = [
   {
@@ -247,6 +286,18 @@ export const boundaries = [
     // Tests hand the code deliberately malformed values, which takes a double assertion.
     rules: { "no-restricted-syntax": syntax({ ...BANNED_SYNTAX, ...BANNED_IN_TESTS }, "doubleAssertion") },
   },
+  {
+    files: SOURCES,
+    plugins: { local },
+    linterOptions: { noInlineConfig: true },
+    rules: { "local/no-switch-off": "error" },
+  },
+  {
+    // A type test is made of lines that must not compile: each `@ts-expect-error` fails the type check
+    // the day its line becomes valid.
+    files: ["test/types/**"],
+    rules: { "local/no-switch-off": "off", "local/no-switch-off-but-expected-errors": "error" },
+  },
 ];
 
 export default defineConfig(
@@ -256,7 +307,7 @@ export default defineConfig(
   ...tseslint.configs.recommendedTypeChecked,
   {
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
-    linterOptions: { reportUnusedDisableDirectives: "error" },
+    linterOptions: { noInlineConfig: true },
     rules: {
       // This code parses terminal input and scrubs control characters out of untrusted text: matching them is the point.
       "no-control-regex": "off",

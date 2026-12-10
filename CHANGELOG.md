@@ -120,6 +120,11 @@ All notable changes to this project are documented here. The format follows
   waits up to six events on two models (299,008 sequences), as the pending turn already was.
 - `bun run test` gives each test 30 s instead of Bun's 5: a runner is two to three times slower than a workstation,
   and twice a test that was only slow there failed by timing out. `bun run check` and CI run the tests through it.
+- `AGENTS.md`: what an agent (or a person) working on this repository needs and no check can say, in under 60
+  lines. A test keeps its commands, paths and names true and its length down.
+- A comment that switches a check off (`eslint-disable`, `@ts-ignore`, `@ts-expect-error` outside the type tests,
+  `prettier-ignore`) is a lint error, ESLint ignores such comments (`noInlineConfig`), and lint warnings fail the
+  build.
 
 ## [0.3.0] - 2026-12-10
 

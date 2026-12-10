@@ -310,6 +310,33 @@ const cases: Case[] = [
     code: "interface Config { enabled: boolean }\nexport const hostile = { enabled: 5 } as unknown as Config;\n",
     errors: [],
   },
+  {
+    name: "switching a check off: an eslint-disable comment is refused, and the rule it names still fires",
+    file: "src/domain/example.ts",
+    code: "// eslint-disable-next-line no-restricted-syntax\nexport const startedAt = Date.now();\n",
+    errors: [
+      /has no effect because you have 'noInlineConfig'/,
+      /`eslint-disable` switches a check off.*Fix what the check reports.*AGENTS\.md/s,
+      /The clock is passed in/,
+    ],
+  },
+  {
+    name: "switching a check off: @ts-ignore, @ts-expect-error, @ts-nocheck and prettier-ignore are refused in sources and tests",
+    file: "test/example.test.ts",
+    code: "// @ts-nocheck\n// @ts-ignore\nexport const a = 1;\n/* @ts-expect-error */\nexport const b = 2;\n// prettier-ignore\nexport const c = 3;\n",
+    errors: [
+      /`@ts-nocheck` switches/,
+      /`@ts-ignore` switches/,
+      /`@ts-expect-error` switches/,
+      /`prettier-ignore` switches/,
+    ],
+  },
+  {
+    name: "switching a check off: a type test may expect errors (that is what it is), and ordinary comments are fine",
+    file: "test/types/example.ts",
+    code: '// Each line below must not compile.\n// @ts-expect-error a number is not a string.\nexport const s: string = 1;\n/** Disables nothing. */\nexport const t = "x";\n',
+    errors: [],
+  },
 ];
 
 const eslint = new ESLint({

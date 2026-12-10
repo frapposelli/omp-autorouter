@@ -109,5 +109,13 @@ Routing can be turned off for a session or for a run (`OMP_AUTOROUTER_DISABLED=1
 The extension registers its handlers and the `/router` command; no handler throws into the host, and a failure is logged under the event's name. What the router needs of omp is written down as a small port, which the fake host in the tests is type-checked against.
 
 - Code: `src/host/extension.ts` (`registerAutorouter`), `src/host/port.ts` (`RouterHost`, `RouterContext`, `RouterRegistrar`), `scripts/sandbox.ts` (`startSandbox`), `scripts/fake-judge.ts` (`classify`)
-- Tests: `test/router.test.ts` "handlers never throw", "host handlers: a failure is logged under the event's name", "the router takes its clock, randomness, config file and state directory"; `e2e/host.e2e.ts` "omp loads the extension, registers /router", "a judge that is down is reported by the command"; `test/release.test.ts` "every check runs"; `test/featuremap.test.ts` "feature map"
+- Tests: `test/router.test.ts` "handlers never throw", "host handlers: a failure is logged under the event's name", "the router takes its clock, randomness, config file and state directory"; `e2e/host.e2e.ts` "omp loads the extension, registers /router", "a judge that is down is reported by the command"
 - Try: `/router`
+
+## Keeping the repository honest
+
+The checks on what is written about the code: this map, the commands and paths in `AGENTS.md` and the README, the changelog against the package version, the workflow against `bun run check`, and the lint rules against examples of what they ban.
+
+- Code: `test/featuremap.ts` (`featureMapProblems`), `test/lint-rules.ts` (`cases`), `test/helpers.ts` (`mockHost`, `useSandbox`)
+- Tests: `test/featuremap.test.ts` "each way it can go stale is reported"; `test/docs.test.ts` "every command, path and name", "AGENTS.md stays short"; `test/release.test.ts` "every check runs", "the changelog's latest release is the package version"
+- Try: `/router help`
