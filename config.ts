@@ -276,10 +276,27 @@ function validateSelect(warnings: string[], where: string, v: unknown): TierSele
 }
 
 /** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
+/**
+ * A section that must be an object but is not (`"routing": null`, `"evaluator": 5`) goes back to its
+ * defaults with a warning, so the checks below can read every setting.
+ */
+function repairSections(target: Record<string, unknown>, schema: Record<string, unknown>, where: string, warnings: string[]): void {
+  for (const [key, def] of Object.entries(schema)) {
+    if (!isRecord(def)) continue;
+    const at = where ? `${where}.${key}` : key;
+    const value = target[key];
+    if (!isRecord(value)) {
+      if (value !== undefined) warnings.push(`${at}: expected an object, using defaults`);
+      target[key] = structuredClone(def);
+    } else repairSections(value, def, at, warnings);
+  }
+}
+
 export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: string[] } {
   const w: string[] = unknownKeyWarnings(raw);
   const d = DEFAULT_CONFIG;
   const c = structuredClone(raw);
+  repairSections(c, d, "", w);
 
   c.enabled = c.enabled !== false;
   c.evaluator.historyMessages = Math.floor(
@@ -442,8 +459,15 @@ export function loadConfig(file: string = configPath()): {
   } catch (err) {
     pre.push(`config ${file}: ${(err as Error).message}; using defaults`);
   }
-  const merged = deepMerge(structuredClone(DEFAULT_CONFIG), user);
-  const { config, warnings } = validateConfig(merged);
+  let config: AutorouterConfig;
+  let warnings: string[];
+  try {
+    ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
+  } catch (err) {
+    // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
+    pre.push(`config ${file}: ${(err as Error).message}; using defaults`);
+    ({ config, warnings } = validateConfig(structuredClone(DEFAULT_CONFIG)));
+  }
   if (process.env.OMP_AUTOROUTER_DISABLED && process.env.OMP_AUTOROUTER_DISABLED !== "0") config.enabled = false;
   return { config, warnings: [...pre, ...warnings], file };
 }

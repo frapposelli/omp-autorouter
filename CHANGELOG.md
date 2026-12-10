@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- A config section of the wrong type (`"routing": null`, `"evaluator": 5`) made the extension fail to load, so
+  `/router` was not available to repair the file. Such a section now falls back to its defaults with a warning.
+- Exceptions in the `retry_fallback_applied` and `session_shutdown` handlers, and in `/router` output, are contained.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

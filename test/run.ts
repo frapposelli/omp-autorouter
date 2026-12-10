@@ -1039,6 +1039,69 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   router.endHistory();
 });
 
+test("config: a section of the wrong type falls back to its defaults with a warning, never a throw", () => {
+  const file = process.env.OMP_AUTOROUTER_CONFIG!;
+  const cases: Array<[unknown, string]> = [
+    [{ routing: null }, "routing"],
+    [{ evaluator: 5 }, "evaluator"],
+    [{ evaluator: { omp: null } }, "evaluator.omp"],
+    [{ evaluator: { cache: "x" } }, "evaluator.cache"],
+    [{ learning: "x" }, "learning"],
+    [{ models: [] }, "models"],
+    [{ circuitBreaker: null }, "circuitBreaker"],
+    [{ logging: 1 }, "logging"],
+    [{ backtest: false }, "backtest"],
+    [{ routing: { routeSubagents: true } }, "routing.routeSubagents"],
+  ];
+  for (const [body, section] of cases) {
+    fs.writeFileSync(file, JSON.stringify(body));
+    const { config, warnings } = loadConfig(file);
+    assert.ok(warnings.includes(`${section}: expected an object, using defaults`), `${JSON.stringify(body)} → ${warnings.join(" | ")}`);
+    assert.deepEqual(config, validateConfig(structuredClone(DEFAULT_CONFIG)).config, `${JSON.stringify(body)} loads as the defaults`);
+  }
+  // the rest of a file with one bad section still applies
+  fs.writeFileSync(file, JSON.stringify({ routing: null, learning: { minSamples: 9 }, tiers: "nope" }));
+  const mixed = loadConfig(file);
+  assert.equal(mixed.config.learning.minSamples, 9);
+  assert.equal(mixed.config.routing.minConfidence, DEFAULT_CONFIG.routing.minConfidence);
+  assert.equal(mixed.config.tiers.length, DEFAULT_CONFIG.tiers.length);
+  // not an object at all, and not JSON at all
+  for (const text of ["[]", "null", "7", "{ broken"]) {
+    fs.writeFileSync(file, text);
+    const r = loadConfig(file);
+    assert.equal(r.config.routing.defaultTier, "standard", text);
+    assert.ok(r.warnings.some((x) => x.includes("using defaults")), text);
+  }
+});
+test("handlers never throw: a broken config still registers /router, and a hostile context is contained", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: null, circuitBreaker: { failureThreshold: 1 } }));
+  const m = mockHost(() => "complex");
+  registerAutorouter(m.pi, { gateway: m.gateway });
+  await m.commands.router.handler("status", m.ctx);
+  assert.match(JSON.stringify(m.host.messages.at(-1)), /routing: expected an object, using defaults/, "the report names the problem");
+  // Route one prompt so a retry/fallback has a routed model to blame; opening the circuit notifies through ctx.
+  await m.handlers.input({ text: "why does the scheduler deadlock under heavy load?", source: "interactive" }, m.ctx);
+  assert.equal(key(m.host.current), "cloud/top");
+  const hostile = new Proxy(m.ctx as object, {
+    get(target, prop) {
+      if (prop === "agent") return { kind: "main", name: "main" };
+      if (prop === "models") return Reflect.get(target, prop);
+      throw new Error(`ctx.${String(prop)} exploded`);
+    },
+  }) as unknown as ExtensionContext;
+  const events: Array<[string, unknown]> = [
+    ["retry_fallback_applied", {}],
+    ["auto_retry_start", {}],
+    ["agent_end", { messages: [] }],
+    ["session_start", {}],
+    ["input", { text: "another prompt that needs routing please", source: "interactive" }],
+    ["before_agent_start", { prompt: "yet another prompt that needs routing" }],
+    ["before_subagent_spawn", { agent: { name: "x" } }],
+    ["session_shutdown", {}],
+  ];
+  for (const [name, event] of events) await assert.doesNotReject(async () => m.handlers[name](event, hostile), `${name} leaked an exception`);
+  await assert.doesNotReject(async () => m.commands.router.handler("status", hostile));
+});
 test("unknown settings warn with a did-you-mean hint; the defaults and the example config are clean", () => {
   assert.deepEqual(unknownKeyWarnings(DEFAULT_CONFIG), []);
   assert.deepEqual(unknownKeyWarnings(JSON.parse(fs.readFileSync(new URL("../config.example.json", import.meta.url), "utf8"))), []);

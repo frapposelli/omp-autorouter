@@ -1127,7 +1127,12 @@ async function weaveStatusSegment(pi: ExtensionAPI): Promise<void> {
 }
 
 export default async function autorouter(pi: ExtensionAPI): Promise<void> {
-  if (loadConfig(configPath()).config.enabled) await weaveStatusSegment(pi);
+  try {
+    if (loadConfig(configPath()).config.enabled) await weaveStatusSegment(pi);
+  } catch (err) {
+    // The status-line weave is cosmetic; the router and /router must register regardless.
+    pi.logger?.warn?.(`autorouter: status line not woven: ${(err as Error)?.message}`);
+  }
   registerAutorouter(pi);
 }
 
@@ -1205,7 +1210,11 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
   });
   pi.on("retry_fallback_applied", (_event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
-    get().onFallback(ctx);
+    try {
+      get().onFallback(ctx);
+    } catch (err) {
+      pi.logger?.error?.(`autorouter retry_fallback_applied: ${(err as Error)?.message}`);
+    }
   });
   pi.on("agent_end", (event, ctx) => {
     if (ctx.agent?.kind !== "main") return;
@@ -1214,7 +1223,11 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
     } catch {}
   });
   pi.on("session_shutdown", async () => {
-    await router?.shutdown();
+    try {
+      await router?.shutdown();
+    } catch (err) {
+      pi.logger?.error?.(`autorouter session_shutdown: ${(err as Error)?.message}`);
+    }
   });
 
   pi.registerCommand("router", {
@@ -1226,12 +1239,16 @@ export function registerAutorouter(pi: ExtensionAPI, opts: { gateway?: GatewayTr
       } catch (err) {
         result = `autorouter error: ${(err as Error)?.message ?? err}`;
       }
-      if (typeof result === "string") {
-        if (result) ctx.ui.notify(result, "info");
-        return;
+      try {
+        if (typeof result === "string") {
+          if (result) ctx.ui.notify(result, "info");
+          return;
+        }
+        // Plain text is the fallback for hosts without the renderer; the TUI draws the rows with colors.
+        pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${plainRows(result)}\n\`\`\``, details: { rows: result }, display: true, excludeFromContext: true });
+      } catch (err) {
+        pi.logger?.error?.(`autorouter /router: ${(err as Error)?.message}`);
       }
-      // Plain text is the fallback for hosts without the renderer; the TUI draws the rows with colors.
-      pi.sendMessage({ customType: REPORT_TYPE, content: `\`\`\`\n${plainRows(result)}\n\`\`\``, details: { rows: result }, display: true, excludeFromContext: true });
     },
   });
 }
