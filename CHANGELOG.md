@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format follows
   being sent the unknown effort.
 
 ### Fixed
+- Editor changes build on the config file as it is, not on the router's older copy: a tier edit is refused (and the
+  file reloaded) when the file's tiers changed since the editor loaded them, and an undo is refused, keeping its
+  entry, when the file was changed after the edit it would undo.
+- `before_agent_start` no longer classifies prompts in the TUI and RPC modes, where `input` already routes what
+  the user typed and the event also carries harness prompts (auto-continue, resume, skill kickoffs).
 - `routing.routeSubagents.byAgentName` never matched: omp's `before_subagent_spawn` event carries the agent name as a
   string, and the router read it as an object. Mappings by agent name now apply; `byRole` was unaffected.
 - A `learning.json` that is not valid JSON was read as empty and overwritten by the next update. It is now moved to

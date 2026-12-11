@@ -32,7 +32,22 @@ export interface ConfigEditorDeps {
 interface HistoryEntry {
   label: string;
   user: Record<string, unknown>;
+  /** The file as this change left it (serialized): undo refuses when the file no longer matches. */
+  wrote?: string;
   learn?: { kind: "rename"; from: string; to: string } | { kind: "delete"; name: string; stats: TierStats };
+}
+
+/** What a tier-list edit works on: a copy of the file's effective tiers, the file's own content, and where to note what undo needs. */
+interface StructureEdit {
+  tiers: TierConfig[];
+  user: Record<string, unknown>;
+  effective: AutorouterConfig;
+  undo?: HistoryEntry;
+}
+
+/** Whether two configs have the same tiers, by name and order. */
+function sameTierNames(a: AutorouterConfig, b: AutorouterConfig): boolean {
+  return a.tiers.length === b.tiers.length && a.tiers.every((t, i) => t.name === b.tiers[i].name);
 }
 
 /** Carry a tier's learned stats to another name (a rename, or its undo). */
@@ -72,6 +87,16 @@ export class ConfigEditor {
   apply(change: ConfigChange): ChangeResult {
     const file = this.deps.configFile;
     const user = readUserConfig(file);
+    // What the file says now, which is what edits must build on: `cfg()` can be older (a hand edit, another
+    // session, or a config that failed to load and fell back to the defaults).
+    const effective = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).config;
+    if (change.kind !== "set" && change.kind !== "unset" && !sameTierNames(effective, this.deps.cfg())) {
+      this.deps.reload();
+      return {
+        status: "refused",
+        why: "not saved: the config file changed since the editor loaded it; reloaded, repeat the edit",
+      };
+    }
     const snapshot: HistoryEntry | undefined = this.history && {
       label: describeChange(
         change,
@@ -87,7 +112,7 @@ export class ConfigEditor {
       /^tiers(\.|$)/.test(change.path) &&
       user.tiers === undefined
     )
-      user.tiers = structuredClone(this.deps.cfg().tiers);
+      user.tiers = structuredClone(effective.tiers);
     if (change.kind === "set") {
       setPath(user, change.path, change.value);
       scope = change.path;
@@ -95,13 +120,13 @@ export class ConfigEditor {
       unsetPath(user, change.path);
       scope = change.path;
     } else if (change.kind !== "tier") {
-      const tiers = structuredClone(this.deps.cfg().tiers);
-      const stopped = this.tierStructure(change, tiers, user, snapshot);
+      const tiers = structuredClone(effective.tiers);
+      const stopped = this.tierStructure(change, { tiers, user, effective, undo: snapshot });
       if (stopped) return stopped;
       user.tiers = tiers;
       scope = "tiers";
     } else {
-      const tiers = structuredClone(this.deps.cfg().tiers);
+      const tiers = structuredClone(effective.tiers);
       const t = tiers[change.index];
       const p = change.patch;
       if (p.model) t.model = p.model;
@@ -118,7 +143,10 @@ export class ConfigEditor {
     const fatal = warnings.find((w) => w.fatal && !before.has(warningText(w)));
     if (fatal) return { status: "refused", why: `not saved: ${warningText(fatal)}` };
     writeUserConfig(file, user);
-    if (snapshot) this.history?.push(snapshot);
+    if (snapshot) {
+      snapshot.wrote = JSON.stringify(readUserConfig(file));
+      this.history?.push(snapshot);
+    }
     this.deps.reload();
     const section = scope.split(".")[0];
     return { status: "saved", warnings: warnings.filter((w) => w.path.split(/[.[]/)[0] === section) };
@@ -141,9 +169,14 @@ export class ConfigEditor {
 
   /** Put back the config file and learned stats as they were before the latest editor change. */
   undo(): string | undefined {
-    const snap = this.history?.pop();
+    const snap = this.history?.at(-1);
     if (!snap) return undefined;
-    writeUserConfig(this.deps.configFile, snap.user);
+    const file = this.deps.configFile;
+    if (snap.wrote !== undefined && JSON.stringify(readUserConfig(file)) !== snap.wrote)
+      throw new Error("the config file changed since this edit, so undoing it would discard those changes");
+    writeUserConfig(file, snap.user);
+    // Only once the restore has been written: a refused or failed undo keeps its entry.
+    this.history?.pop();
     // Only the stats the change itself moved are put back; everything learned since stays.
     const learn = snap.learn;
     if (learn?.kind === "rename") this.deps.mutateLearning((s) => moveStats(s, learn.to, learn.from));
@@ -163,15 +196,13 @@ export class ConfigEditor {
    */
   private tierStructure(
     change: Exclude<ConfigChange, { kind: "set" | "unset" | "tier" }>,
-    tiers: TierConfig[],
-    user: Record<string, unknown>,
-    undo?: HistoryEntry,
+    { tiers, user, effective, undo }: StructureEdit,
   ): Exclude<ChangeResult, { status: "saved" }> | undefined {
     const refused = (why: string): ChangeResult & { status: "refused" } => ({ status: "refused", why });
     const names = tiers.map((t) => t.name);
     const retarget = (from: string, to: string): void => {
-      if (this.deps.cfg().routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
-      const rs = this.deps.cfg().routing.routeSubagents;
+      if (effective.routing.defaultTier === from) setPath(user, "routing.defaultTier", to);
+      const rs = effective.routing.routeSubagents;
       for (const key of ["byRole", "byAgentName"] as const) {
         const map = rs[key];
         if (Object.values(map).includes(from))
