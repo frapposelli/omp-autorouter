@@ -4,7 +4,7 @@ import type { FakeContext } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import type { ChangeResult, ConfigChange } from "../src/domain/config.ts";
-import { DEFAULT_CONFIG, deepMerge, warningText } from "../src/domain/config.ts";
+import { DEFAULT_CONFIG, validateConfig, warningText } from "../src/domain/config.ts";
 import { loadConfig, readUserConfig } from "../src/infra/configfile.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import { RouterCommands } from "../src/host/commands.ts";
@@ -81,7 +81,7 @@ function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) 
 }
 function mouseUi() {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
-  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
+  const cfg = validateConfig({}).config;
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
   const changes: ConfigChange[] = [];
   const state = { closed: false, width: 100 };
@@ -157,7 +157,7 @@ function editorWith(over: Partial<ConfigUiHost>, onRender: (ui: ConfigUi) => voi
 }
 test("config UI: keys edit tiers, pool and policy through the host and stay within width", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
-  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
+  const cfg = validateConfig({}).config;
   const changes: ConfigChange[] = [];
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
   let closed = false;
@@ -273,7 +273,7 @@ test("config navigation: kitty-protocol and modifyOtherKeys encodings parse like
 });
 test("config UI: Esc backs out level by level, in every keyboard encoding", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
-  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
+  const cfg = validateConfig({}).config;
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
   const encodings: Record<string, { esc: string; enter: string }> = {
     legacy: { esc: "\x1b", enter: "\r" },
@@ -1210,7 +1210,7 @@ test("config UI against the real router: random key and mouse storms keep the co
 }, 30_000);
 test("config UI: random key storms never throw, never overflow the width, and Esc always closes", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({}));
-  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
+  const cfg = validateConfig({}).config;
   const facade = { list: () => CATALOG, resolve: (s: string) => CATALOG.find((m) => `${m.provider}/${m.id}` === s) };
   for (let seed = 1; seed <= 60; seed++) {
     const rnd = lcg(seed * 7919);

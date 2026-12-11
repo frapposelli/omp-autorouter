@@ -18,7 +18,7 @@ import type {
   ToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent";
 import type { AutorouterConfig, ChangeResult } from "../src/domain/config.ts";
-import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../src/domain/config.ts";
+import { validateConfig } from "../src/domain/config.ts";
 import type { GatewayResponse, GatewayTransport } from "../src/domain/transport.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import type { ChipTheme } from "../src/view/report.ts";
@@ -77,8 +77,7 @@ export function useSandbox(): Sandbox {
 
 /** Display width as the terminal sees it (Bun's own measure, independent of the code under test), markup stripped. */
 export const cellW = (s: string) => Bun.stringWidth(s.replace(/<\/?[a-zA-Z]*>/g, ""));
-export const cfgWith = (over: unknown): AutorouterConfig =>
-  validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), over)).config;
+export const cfgWith = (over: unknown): AutorouterConfig => validateConfig(over).config;
 export const TIERS = ["simple", "standard", "complex"];
 // ── policy / learning ───────────────────────────────────────────────────────
 export const noLearning = { bias: {}, gates: {} };

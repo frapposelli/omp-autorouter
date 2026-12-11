@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { cellW, lcg } from "./helpers.ts";
 import * as assert from "node:assert/strict";
-import { DEFAULT_CONFIG, MAX_CRITERIA_CHARS, deepMerge, validateConfig, warningText } from "../src/domain/config.ts";
+import { MAX_CRITERIA_CHARS, validateConfig, warningText } from "../src/domain/config.ts";
 import { buildState } from "../src/domain/state.ts";
 import { plainRows, renderRows } from "../src/view/report.ts";
 import { modelsRows } from "../src/view/reports.ts";
@@ -140,14 +140,12 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
   assert.ok(out.startsWith("[redacted:key] start") && out.endsWith("end [redacted:key]"));
   assert.equal(redact("short text with sk-abcdefghijklmnopqrstuvwxyz"), "short text with [redacted:key]");
   const long = "x".repeat(5000);
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), {
-      tiers: [
-        { name: "a", model: "auto", criteria: long },
-        { name: "b", model: "auto", criteria: "short" },
-      ],
-    }),
-  );
+  const { config, warnings } = validateConfig({
+    tiers: [
+      { name: "a", model: "auto", criteria: long },
+      { name: "b", model: "auto", criteria: "short" },
+    ],
+  });
   assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
   assert.ok(warnings.some((w) => /criteria: 5000 characters, cut to 2000/.test(warningText(w))));
   assert.equal(config.tiers[1].criteria, "short");

@@ -4,10 +4,8 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AutorouterConfig } from "../src/domain/config.ts";
 import {
   DEFAULT_CONFIG,
-  deepMerge,
   getPath,
   parseCliValue,
   setPath,
@@ -31,12 +29,10 @@ test("default config validates cleanly", () => {
   assert.deepEqual(warnings, []);
 });
 test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), {
-      tiers: [{ name: "only", model: "x" }],
-      routing: { minConfidence: 3, defaultTier: "nope", onUncertain: "panic", skipPatterns: ["(", "^ok$"] },
-    }),
-  );
+  const { config, warnings } = validateConfig({
+    tiers: [{ name: "only", model: "x" }],
+    routing: { minConfidence: 3, defaultTier: "nope", onUncertain: "panic", skipPatterns: ["(", "^ok$"] },
+  });
   assert.deepEqual(
     config.tiers.map((t) => t.name),
     TIERS,
@@ -76,8 +72,7 @@ test("custom tiers replace defaults; thinking validated", () => {
 });
 test("tier names: one rule for the config file and the editor (24 characters, case-insensitive, not reserved)", () => {
   const tier = (name: string) => ({ name, model: "auto" });
-  const names = (list: string[]) =>
-    validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { tiers: list.map(tier) }));
+  const names = (list: string[]) => validateConfig({ tiers: list.map(tier) });
   const longest = "a".repeat(24);
   assert.deepEqual(
     names([longest, "b"]).config.tiers.map((t) => t.name),
@@ -148,7 +143,7 @@ test("config defaults have one source: every numeric setting falls back to its D
   for (const p of paths) {
     const raw: Record<string, unknown> = structuredClone(DEFAULT_CONFIG) as unknown as Record<string, unknown>;
     setPath(raw, p, "not a number");
-    const { config, warnings } = validateConfig(raw as unknown as AutorouterConfig);
+    const { config, warnings } = validateConfig(raw);
     assert.equal(getPath(config, p), getPath(DEFAULT_CONFIG, p), `${p} falls back to its default`);
     assert.ok(
       warnings.some((w) => w.path === p && w.message.startsWith("expected number")),
@@ -172,9 +167,7 @@ test("setPath refuses prototype pollution", () => {
   assert.deepEqual(o, { routing: { minConfidence: 0.6 } });
 });
 test("evaluator.omp.timeoutMs has a floor: 0 does not mean no deadline", () => {
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), { evaluator: { omp: { timeoutMs: 0 } } }),
-  );
+  const { config, warnings } = validateConfig({ evaluator: { omp: { timeoutMs: 0 } } });
   assert.equal(config.evaluator.omp.timeoutMs, 250);
   assert.ok(
     warnings.some((w) => /timeoutMs: 0 out of range \[250, 25000\], clamped to 250/.test(warningText(w))),
@@ -322,4 +315,11 @@ test("parseCliValue: JSON when it parses, the raw text otherwise", () => {
     ].map(parseCliValue),
     [0.6, true, null, ["a", "b"], { x: 1 }, "quoted", "auto", "@slow", "provider/model", 7, "", 1000, "nan"],
   );
+});
+test("validateConfig takes whatever a config file parsed to: not an object means the defaults", () => {
+  for (const content of [null, 5, "tiers", true, [], [{ tiers: [] }]]) {
+    const { config, warnings } = validateConfig(content);
+    assert.deepEqual(config, validateConfig({}).config, JSON.stringify(content));
+    assert.deepEqual(warnings.map(warningText), ["the config is not a JSON object, using the defaults"]);
+  }
 });

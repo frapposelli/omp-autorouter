@@ -2,14 +2,7 @@ import { test } from "bun:test";
 import { TIERS, cfgWith, noLearning, viaJson } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../src/domain/backtest.ts";
-import {
-  DEFAULT_CONFIG,
-  deepMerge,
-  isReservedName,
-  tierNameError,
-  validateConfig,
-  warningText,
-} from "../src/domain/config.ts";
+import { isReservedName, tierNameError, validateConfig, warningText } from "../src/domain/config.ts";
 import type { OutcomeSource } from "../src/domain/codes.ts";
 import {
   applyReward,
@@ -121,15 +114,13 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
     assert.match(tierNameError(name, ["simple"]) ?? "", /reserved name/);
   }
   assert.equal(isReservedName("complex"), false);
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), {
-      tiers: [
-        { name: "constructor", model: "auto" },
-        { name: "simple", model: "auto" },
-        { name: "complex", model: "auto" },
-      ],
-    }),
-  );
+  const { config, warnings } = validateConfig({
+    tiers: [
+      { name: "constructor", model: "auto" },
+      { name: "simple", model: "auto" },
+      { name: "complex", model: "auto" },
+    ],
+  });
   assert.deepEqual(
     config.tiers.map((t) => t.name),
     ["simple", "complex"],

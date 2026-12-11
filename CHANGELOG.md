@@ -35,6 +35,8 @@ All notable changes to this project are documented here. The format follows
   being sent the unknown effort.
 
 ### Fixed
+- `validateConfig` takes any parsed config content, not a config that was already merged with the defaults, and
+  merges it itself; content that is not a JSON object gives the defaults and a warning instead of an exception.
 - Editor changes build on the config file as it is, not on the router's older copy: a tier edit is refused (and the
   file reloaded) when the file's tiers changed since the editor loaded them, and an undo is refused, keeping its
   entry, when the file was changed after the edit it would undo.

@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { CATALOG, cfgWith, facade, key } from "./helpers.ts";
 import * as assert from "node:assert/strict";
-import { DEFAULT_CONFIG, deepMerge } from "../src/domain/config.ts";
+import { validateConfig } from "../src/domain/config.ts";
 import { CircuitBreaker } from "../src/domain/breaker.ts";
 import { formatCandidate } from "../src/domain/codes.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
@@ -150,7 +150,7 @@ test("circuit breaker: opens after N failures in a row, half-opens after the coo
   assert.equal(off.blocked().size, 0);
 });
 test("circuit breaker: blocked models are skipped; auto takes the nearest model without shifting other tiers", () => {
-  const cfg = deepMerge(structuredClone(DEFAULT_CONFIG), {});
+  const cfg = validateConfig({}).config;
   const base = cfg.tiers.map((t, i) => key(resolveTier(t, cfg, facade(), { index: i }).model));
   const second = base[1];
   assert.ok(second);
