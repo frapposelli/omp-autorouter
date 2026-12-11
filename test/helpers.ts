@@ -13,6 +13,9 @@ import type {
   RetryFallbackAppliedEvent,
   SessionShutdownEvent,
   SessionStartEvent,
+  SessionStopEvent,
+  ToolCallEvent,
+  ToolResultEvent,
 } from "@oh-my-pi/pi-coding-agent";
 import type { AutorouterConfig, ChangeResult } from "../src/domain/config.ts";
 import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../src/domain/config.ts";
@@ -172,6 +175,9 @@ interface HostEvents {
   auto_retry_start: AutoRetryStartEvent;
   retry_fallback_applied: RetryFallbackAppliedEvent;
   agent_end: AgentEndEvent;
+  tool_call: ToolCallEvent;
+  tool_result: ToolResultEvent;
+  session_stop: SessionStopEvent;
 }
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type Renderer = (
@@ -202,6 +208,14 @@ export function mockHost(classifierChoice: () => string | Error) {
     logs: [] as string[],
     status: "",
     messages: [] as unknown[],
+    /** Every command the router ran on the machine, and what each one answers (default: success). */
+    execCalls: [] as Array<{ command: string; args: string[]; cwd?: string }>,
+    execReply: (_command: string): { code: number; stdout: string; stderr: string; killed: boolean } => ({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      killed: false,
+    }),
   };
   const pi = {
     // omp types `on` per event; the bus keeps the handlers of all of them, and `emit` is the typed way in.
@@ -223,6 +237,10 @@ export function mockHost(classifierChoice: () => string | Error) {
       host.current = m;
       return Promise.resolve(true);
     },
+    exec: (command: string, args: string[], options?: { cwd?: string }) => {
+      host.execCalls.push({ command, args, cwd: options?.cwd });
+      return Promise.resolve(host.execReply(args.join(" ")));
+    },
     getThinkingLevel: () => host.thinking,
     setThinkingLevel: (level: string) => {
       host.thinking = level;
@@ -242,6 +260,7 @@ export function mockHost(classifierChoice: () => string | Error) {
   const ctx: FakeContext = {
     hasUI: true,
     mode: "print",
+    cwd: "/work/project",
     isIdle: () => true,
     getContextUsage: () => ({ tokens: 1200 }),
     agent: { kind: "main" },
@@ -288,6 +307,8 @@ export function mockHost(classifierChoice: () => string | Error) {
       commands[name].handler(args, context as never),
   };
 }
+/** What `mockHost` answers. */
+export type MockHost = ReturnType<typeof mockHost>;
 export function lcg(seed: number): () => number {
   let x = seed >>> 0;
   return () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 2 ** 32;

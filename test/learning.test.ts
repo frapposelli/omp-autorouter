@@ -75,6 +75,8 @@ test("replaying the outcome log reproduces what online learning computed, for ev
     ["standard", "judge_insufficient", -0.5],
     ["simple", "judge_overkill", -0.5],
     ["standard", "judge_ok", 0.1],
+    ["simple", "verify_fail", -0.5],
+    ["standard", "verify_pass", 0.5],
     ["complex", "turn_ok", 0.1],
     ["standard", "explicit", -1],
     ["nonexistent", "explicit", -1],
@@ -104,7 +106,7 @@ test("replaying the outcome log reproduces what online learning computed, for ev
     "the signals really did move something",
   );
   assert.equal(online.tiers.get("nonexistent"), undefined);
-  assert.equal(online.updatedAt, 1013, "the ignored NaN reward did not even touch the timestamp");
+  assert.equal(online.updatedAt, 1015, "the ignored NaN reward did not even touch the timestamp");
 });
 test("exploration picks a neighbor tier only when enabled", () => {
   const c = { choice: "standard", confidence: 0.9, probabilities: { simple: 0.05, standard: 0.9, complex: 0.05 } };

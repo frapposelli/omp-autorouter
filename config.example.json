@@ -44,7 +44,7 @@
     "notify": false,
     "skipPatterns": [],
     "minPromptChars": 1,
-    "routeSubagents": { "enabled": false, "byRole": {}, "byAgentName": { "explore": "simple" } }
+    "routeSubagents": { "enabled": false, "byRole": {}, "byAgentName": { "explore": "simple" }, "classify": false }
   },
   "learning": {
     "enabled": true,
@@ -59,7 +59,17 @@
     "judgeScoring": false,
     "judgeWeight": 0.5,
     "judgeAnswerChars": 3000,
-    "exploreRate": 0
+    "exploreRate": 0,
+    "verifyWeight": 0.5
+  },
+  "verify": {
+    "enabled": false,
+    "commands": ["bun test"],
+    "timeoutMs": 600000,
+    "maxAttempts": 3,
+    "escalateAfter": 2,
+    "onlyAfterEdits": true,
+    "outputChars": 4000
   },
   "circuitBreaker": { "enabled": true, "failureThreshold": 3, "cooldownMs": 120000 },
   "logging": { "decisions": true, "promptExcerpts": false, "excerptChars": 400 },

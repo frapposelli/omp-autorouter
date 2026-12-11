@@ -99,6 +99,12 @@ export interface AutorouterConfig {
       enabled: boolean;
       byRole: Record<string, string>;
       byAgentName: Record<string, string>;
+      /**
+       * Classify each `task` subagent's own assignment with the judge and spawn it on that tier's model,
+       * so a long task split into steps gets a model per step. Explicit per-call models and the
+       * byRole/byAgentName mappings take precedence; spawns with no task text are left unchanged.
+       */
+      classify: boolean;
     };
   };
   learning: {
@@ -124,6 +130,28 @@ export interface AutorouterConfig {
     /** Max characters of the final answer sent to the judge. */
     judgeAnswerChars: number;
     exploreRate: number;
+    /** Weight of a verification result (see `verify`): a failure shifts bias to the tier above, a pass decays the gate. */
+    verifyWeight: number;
+  };
+  /**
+   * Objective checks (tests, lint, build) run when the main agent is about to stop after a routed turn.
+   * A failure is fed back to the agent as a continuation and to the learner as a quality signal; after
+   * `escalateAfter` failures the session moves one tier up before the next attempt.
+   */
+  verify: {
+    enabled: boolean;
+    /** Shell commands run in order with `sh -c` in the session's working directory; the first failure stops the pass. */
+    commands: string[];
+    /** Per command. */
+    timeoutMs: number;
+    /** Verification passes per routed prompt, the first included; after the last failure the agent is allowed to stop. */
+    maxAttempts: number;
+    /** Failures (for one routed prompt) after which the next attempt runs one tier higher; 0 never escalates. */
+    escalateAfter: number;
+    /** Only verify when the run edited files (edit, write, ast_edit or a task subagent); off verifies every stop. */
+    onlyAfterEdits: boolean;
+    /** Tail of a failing command's output handed to the agent. */
+    outputChars: number;
   };
   /**
    * Per-model circuit breaker: a model that fails `failureThreshold` times in a row (provider retry
@@ -198,7 +226,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     dryRun: false,
     skipPatterns: [],
     minPromptChars: 1,
-    routeSubagents: { enabled: false, byRole: {}, byAgentName: {} },
+    routeSubagents: { enabled: false, byRole: {}, byAgentName: {}, classify: false },
   },
   learning: {
     enabled: true,
@@ -214,6 +242,16 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     judgeWeight: 0.5,
     judgeAnswerChars: 3000,
     exploreRate: 0,
+    verifyWeight: 0.5,
+  },
+  verify: {
+    enabled: false,
+    commands: [],
+    timeoutMs: 600_000,
+    maxAttempts: 3,
+    escalateAfter: 2,
+    onlyAfterEdits: true,
+    outputChars: 4000,
   },
   circuitBreaker: { enabled: true, failureThreshold: 3, cooldownMs: 120_000 },
   logging: { decisions: true, promptExcerpts: false, excerptChars: 400, maxBytes: 20_000_000 },
@@ -499,6 +537,7 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
   rs.enabled = rs.enabled === true;
   if (!isRecord(rs.byRole)) rs.byRole = {};
   if (!isRecord(rs.byAgentName)) rs.byAgentName = {};
+  rs.classify = rs.classify === true;
 
   const l = c.learning;
   l.enabled = l.enabled !== false;
@@ -542,6 +581,34 @@ export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfi
     max: 0.5,
     fallback: d.learning.exploreRate,
   });
+  l.verifyWeight = clampNum(w, "learning.verifyWeight", l.verifyWeight, {
+    min: 0,
+    max: 1,
+    fallback: d.learning.verifyWeight,
+  });
+
+  const v = c.verify;
+  v.enabled = v.enabled === true;
+  v.commands = stringList(w, "verify.commands", v.commands)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (v.enabled && !v.commands.length)
+    w.push(adjusted("verify.enabled", "no verify.commands configured, nothing will run"));
+  v.timeoutMs = clampNum(w, "verify.timeoutMs", v.timeoutMs, {
+    min: 1000,
+    max: 3_600_000,
+    fallback: d.verify.timeoutMs,
+  });
+  v.maxAttempts = Math.floor(
+    clampNum(w, "verify.maxAttempts", v.maxAttempts, { min: 1, max: 20, fallback: d.verify.maxAttempts }),
+  );
+  v.escalateAfter = Math.floor(
+    clampNum(w, "verify.escalateAfter", v.escalateAfter, { min: 0, max: 20, fallback: d.verify.escalateAfter }),
+  );
+  v.onlyAfterEdits = v.onlyAfterEdits !== false;
+  v.outputChars = Math.floor(
+    clampNum(w, "verify.outputChars", v.outputChars, { min: 200, max: 100_000, fallback: d.verify.outputChars }),
+  );
 
   const cb = c.circuitBreaker;
   cb.enabled = cb.enabled !== false;

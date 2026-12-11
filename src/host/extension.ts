@@ -14,9 +14,11 @@ import { plainRows, renderRows, storedRows } from "../view/report.ts";
 import type { PresetLayout } from "../view/statusbar.ts";
 import { wovenLayout } from "../view/statusbar.ts";
 import { RouterCommands } from "./commands.ts";
-import type { RouterRegistrar } from "./port.ts";
+import type { HostModel, RouterRegistrar } from "./port.ts";
 import type { RouterDeps } from "./router.ts";
 import { Autorouter } from "./router.ts";
+import { Subagents } from "./subagents.ts";
+import { Verification } from "./verification.ts";
 
 const REPORT_TYPE = "omp-autorouter.report";
 
@@ -115,6 +117,10 @@ export function registerAutorouter(pi: RouterRegistrar, deps: RouterDeps = {}): 
     return router;
   };
 
+  /** Subagent routing and verification, built with the router on first use. */
+  let steps: { subagents: Subagents<HostModel>; verification: Verification<HostModel> } | undefined;
+  const getSteps = () => (steps ??= { subagents: new Subagents(get()), verification: new Verification(get()) });
+
   pi.setLabel?.("Autorouter");
 
   pi.registerMessageRenderer?.(
@@ -150,7 +156,9 @@ export function registerAutorouter(pi: RouterRegistrar, deps: RouterDeps = {}): 
         r.markSkipped(event.text ?? "");
         return undefined;
       }
-      await r.route(event.text ?? "", ctx, `input:${event.source ?? "?"}`, (event.images?.length ?? 0) > 0);
+      getSteps().verification.begin(
+        await r.route(event.text ?? "", ctx, `input:${event.source ?? "?"}`, (event.images?.length ?? 0) > 0),
+      );
       return undefined;
     }),
   );
@@ -160,14 +168,33 @@ export function registerAutorouter(pi: RouterRegistrar, deps: RouterDeps = {}): 
     "before_agent_start",
     guarded(pi, "before_agent_start", async (event, ctx) => {
       if (event.reason === "revive") return undefined;
-      await get().route(event.prompt ?? "", ctx, "before_agent_start", (event.images?.length ?? 0) > 0);
+      getSteps().verification.begin(
+        await get().route(event.prompt ?? "", ctx, "before_agent_start", (event.images?.length ?? 0) > 0),
+      );
       return undefined;
     }),
   );
 
   pi.on(
     "before_subagent_spawn",
-    guarded(pi, "before_subagent_spawn", (event, ctx) => get().subagentModel(event, ctx)),
+    guarded(pi, "before_subagent_spawn", (event, ctx) => getSteps().subagents.model(event, ctx)),
+  );
+  // `task` assignments, so each subagent can be classified on its own step (routeSubagents.classify).
+  pi.on(
+    "tool_call",
+    guarded(pi, "tool_call", (event) => getSteps().subagents.noteTaskCall(event)),
+  );
+  pi.on(
+    "tool_result",
+    guarded(pi, "tool_result", (event, ctx) => {
+      if (ctx.agent?.kind === "main") getSteps().verification.noteToolResult(event);
+    }),
+  );
+  pi.on(
+    "session_stop",
+    guarded(pi, "session_stop", (event, ctx) =>
+      ctx.agent?.kind === "main" ? getSteps().verification.onSessionStop(ctx, event.signal) : undefined,
+    ),
   );
 
   pi.on(

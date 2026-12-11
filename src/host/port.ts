@@ -19,6 +19,8 @@ export interface RouterContext<M extends CatalogModel> {
   readonly hasUI: boolean;
   /** "tui" when custom terminal components can be shown. */
   readonly mode: string;
+  /** The session's working directory. */
+  readonly cwd: string;
   /** Whether the agent is idle (not streaming). */
   isIdle(): boolean;
   getContextUsage(): { tokens: number } | undefined;
@@ -48,6 +50,8 @@ export interface RouterHost<M extends CatalogModel> {
   /** Add a custom entry to the session (the decision, for the transcript). */
   appendEntry(type: string, data: unknown): void;
   readonly logger: { warn(message: string): void; error(message: string): void };
+  /** Run a command on this machine (the verification checks). */
+  exec: ExtensionAPI["exec"];
 }
 
 /** omp's own model object: what `ctx.models` returns and `pi.setModel` takes. */
@@ -61,3 +65,12 @@ export type HostModel = Parameters<ExtensionAPI["setModel"]>[0];
 export type RouterRegistrar = RouterHost<HostModel> &
   Pick<ExtensionAPI, "on" | "registerCommand" | "sendMessage"> &
   Partial<Pick<ExtensionAPI, "setLabel" | "registerMessageRenderer">>;
+
+/** The id of the session `ctx` runs in; "" when the host cannot say (a session that is closing). */
+export function safeSessionId(ctx: Pick<RouterContext<CatalogModel>, "sessionManager">): string {
+  try {
+    return ctx.sessionManager.getSessionId() ?? "";
+  } catch {
+    return "";
+  }
+}

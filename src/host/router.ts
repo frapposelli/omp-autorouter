@@ -28,7 +28,9 @@ import { system } from "../infra/system.ts";
 import type { ChipState } from "../view/statusbar.ts";
 import { renderChip } from "../view/statusbar.ts";
 import { ConfigEditor } from "./configedit.ts";
+import { VERIFY_MARKER } from "./verification.ts";
 import type { HostModel, HostThinking, RouterContext, RouterHost } from "./port.ts";
+import { safeSessionId } from "./port.ts";
 
 const STATUS_KEY = "autorouter";
 const ENTRY_TYPE = "omp-autorouter.decision";
@@ -125,7 +127,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     this.reload();
   }
 
-  private newId(): string {
+  newId(): string {
     return `${this.now().toString(36)}-${this.random().toString(36).slice(2, 8)}`;
   }
 
@@ -172,7 +174,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     if (ctx?.hasUI) ctx.ui.notify(`autorouter: ${msg}`, "warning");
   }
 
-  private warnOnce(ctx: RouterContext<M> | undefined, key: string, msg: string): void {
+  warnOnce(ctx: RouterContext<M> | undefined, key: string, msg: string): void {
     if (this.warnedOnce.has(key)) return;
     this.warnedOnce.add(key);
     this.warn(ctx, msg);
@@ -279,6 +281,8 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     if (ctx.agent && ctx.agent.kind !== "main") return undefined;
     this.syncSession(ctx);
     const epoch = this.epoch;
+    // A verification continuation is part of the run it checks, not a new prompt.
+    if (text.includes(VERIFY_MARKER)) return undefined;
     if (this.skipReason(text)) return undefined;
     if (this.consumeSkipped(text)) return undefined;
     const now = this.now();
@@ -331,7 +335,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
 
     // The session changed while the judge was thinking (/new, resume): this answer belongs to a session
     // that is gone, and applying it would switch the new session's model and plant a stale decision.
-    if (this.epoch !== epoch || safeSessionId(ctx) !== this.sessionId) return undefined;
+    if (!this.sameSession(ctx, epoch)) return undefined;
 
     const tier = this.tier(selected);
     let action: "switch" | "keep" = "keep";
@@ -433,7 +437,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   }
 
   /** Switch model and/or thinking (clamped to what the model supports). Returns true when anything changed. */
-  private async apply(target: M, tier: TierConfig, ctx: RouterContext<M>): Promise<boolean> {
+  async apply(target: M, tier: TierConfig, ctx: RouterContext<M>): Promise<boolean> {
     let changed = false;
     if (modelKey(ctx.models.current()) !== modelKey(target)) {
       const ok = await this.pi.setModel(target);
@@ -449,7 +453,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     return changed;
   }
 
-  private persist(d: DecisionRecord): void {
+  persist(d: DecisionRecord): void {
     if (!this.cfg.logging.decisions) return;
     try {
       this.store.appendJsonl(DECISIONS_FILE, d, this.cfg.logging.maxBytes);
@@ -565,7 +569,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   }
 
   /** A model the router chose failed: count it against its circuit. Notifies each time the circuit opens. */
-  private noteFailure(ctx: RouterContext<M> | undefined, key: string, why: string): void {
+  noteFailure(ctx: RouterContext<M> | undefined, key: string, why: string): void {
     if (!this.breaker.failure(key, why)) return;
     this.warn(
       ctx,
@@ -636,50 +640,27 @@ export class Autorouter<M extends CatalogModel = HostModel> {
     return { decisionId: d.id, tier };
   }
 
-  // ── subagents ────────────────────────────────────────────────────────────
+  // ── for work that happens inside a routed run (subagents.ts, verification.ts) ──
 
-  subagentModel(
-    event: { agent?: string; modelRole?: string },
-    ctx?: RouterContext<M>,
-  ): { model: string; note: string } | undefined {
-    const rs = this.cfg.routing.routeSubagents;
-    if (!this.active || !rs.enabled || this.dry) return undefined;
-    const name = event.agent;
-    const role = event.modelRole;
-    const raw =
-      (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ??
-      (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
-    if (!raw) return undefined;
-    const tier = this.tier(raw);
-    if (tier) {
-      // Spawn patterns are post-expansion, so hand the child a concrete provider/id.
-      if (!ctx) return undefined;
-      const res = resolveTier(tier, this.cfg, ctx.models, {
-        index: this.cfg.tiers.indexOf(tier),
-        blocked: this.breaker.blocked(),
-      });
-      if (!res.model) {
-        this.warnOnce(
-          ctx,
-          `sub:${tier.name}`,
-          `subagent tier "${tier.name}" matched no available model; leaving spawn unchanged`,
-        );
-        return undefined;
-      }
-      return {
-        model: modelKey(res.model),
-        note: `autorouter: tier ${tier.name} (${res.via}) → ${modelKey(res.model)}`,
-      };
-    }
-    if (raw.startsWith("@")) {
-      const m = ctx?.models.resolve(raw);
-      if (!m) {
-        this.warnOnce(ctx, `sub:${raw}`, `subagent route "${raw}" did not resolve; leaving spawn unchanged`);
-        return undefined;
-      }
-      return { model: modelKey(m), note: `autorouter: ${raw} → ${modelKey(m)}` };
-    }
-    return { model: raw, note: `autorouter: mapped → ${raw}` };
+  /** The turn the next outcome is charged to; undefined when the latest prompt was not routed to a tier. */
+  get turn(): Turn | undefined {
+    return this.pending;
+  }
+
+  /** The session as it is now: pass it back to `sameSession` after waiting to see whether it changed. */
+  get sessionEpoch(): number {
+    return this.epoch;
+  }
+
+  /** Whether `ctx` is still the session that was current at `epoch` (not replaced by /new or a resume). */
+  sameSession(ctx: RouterContext<M>, epoch: number): boolean {
+    return this.epoch === epoch && safeSessionId(ctx) === this.sessionId;
+  }
+
+  /** The session moved to `decision` on its own (an escalation): it is now the one outcomes are charged to. */
+  adopt(decision: DecisionRecord, turn: Pick<Turn, "tier" | "modelKey">): void {
+    this.lastDecision = decision;
+    this.pending = startTurn({ decisionId: decision.id, ...turn });
   }
 }
 
@@ -701,14 +682,6 @@ function lastAssistantText(messages: readonly unknown[] | undefined): string {
     if (text) return text;
   }
   return "";
-}
-
-function safeSessionId(ctx: Pick<RouterContext<CatalogModel>, "sessionManager">): string {
-  try {
-    return ctx.sessionManager.getSessionId() ?? "";
-  } catch {
-    return "";
-  }
 }
 
 function describe(d: DecisionRecord): string {

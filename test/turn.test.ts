@@ -69,12 +69,26 @@ test("a turn: the usual courses", () => {
   );
   // A retry after the user switched models by hand is not the router's failure.
   assert.deepEqual(run([{ type: "retry", currentModel: "cloud/top" }]).effects, []);
-  // A fallback away from the router's model charges its circuit; the model omp moved to is not an override.
+  // A failed-over turn counts as clean for the tier: the fallback charges the router's model circuit (and only that),
+  // the turn still earns its clean-turn reward, and the model omp moved to is not an override.
   assert.deepEqual(
     run([
       { type: "fallback", from: "qwen:high" },
       { type: "end", inError: false },
       { type: "next_prompt", currentModel: "cloud/top" },
+    ]).effects,
+    [
+      { type: "failure", why: "provider fallback" },
+      { type: "reward", reward: 0.1, source: "turn_ok" },
+      { type: "score" },
+    ],
+  );
+  // A retry after the fallback changes nothing: the failure was already counted.
+  assert.deepEqual(
+    run([
+      { type: "fallback", from: "qwen:high" },
+      { type: "retry", currentModel: "cloud/top" },
+      { type: "end", inError: false },
     ]).effects,
     [
       { type: "failure", why: "provider fallback" },

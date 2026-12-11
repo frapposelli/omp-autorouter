@@ -14,12 +14,15 @@ The classifier contract matches [claude-autorouter](https://github.com/frapposel
 - [Routing flow](#routing-flow)
   - [Dry run](#dry-run)
   - [Circuit breaker](#circuit-breaker)
+  - [Subagents: a model per step](#subagents-a-model-per-step)
   - [Config validation](#config-validation)
   - [/router explain](#router-explain)
   - [/router status](#router-status)
   - [Status line chip](#status-line-chip)
 - [Learning](#learning)
   - [Judge scoring (opt-in)](#judge-scoring-opt-in)
+- [Verification](#verification)
+- [Long-running tasks](#long-running-tasks)
 - [Backtesting](#backtesting)
 - [Privacy](#privacy)
 - [Commands](#commands)
@@ -293,6 +296,26 @@ sequenceDiagram
     end
 ```
 
+### Subagents: a model per step
+
+The router classifies the prompts you type. In a long autonomous run there is one prompt and then many turns, so every turn stays on the model that prompt picked. To route the steps of a run, have the main agent split the work into `task` subagents and let the router pick a model for each one.
+
+Set `routing.routeSubagents.enabled: true`, then either map subagents to tiers by hand or let the judge classify them:
+
+| Setting | Effect |
+|---|---|
+| `byAgentName: { "explore": "simple" }` | Every spawn of that agent definition gets the tier's model (or a `provider/id`, or a `@role`). |
+| `byRole: { "task": "standard" }` | Same, keyed by the model role the spawn came from. |
+| `classify: true` | A spawn with no mapping is classified on its own assignment, and gets that tier's model. omp's spawn hook takes a model only, so the tier's thinking level is not applied to the child. |
+
+How `classify` works:
+- When the agent calls the `task` tool, the router keeps each item's assignment (the batch's shared `context`, then the item's `task`). When omp spawns that item's subagent (`before_subagent_spawn`), the assignment is sent to the judge on its own, without the parent's history, because the child starts with a fresh context. The fit check uses the assignment's size, not the parent's context.
+- Mappings win over classification. A spawn the caller pinned to a model (no model role) and a spawn with no known assignment (for example an eval `agent()` call) are left unchanged.
+- The decision is logged with trigger `subagent:<agent>` and shows in `/router log`. It does not replace the session's last decision, so `/router good|bad` still rates what you asked for. A dry run classifies and logs without changing the spawn.
+- If the judge is unavailable, `routing.onUnavailable` applies as for prompts.
+
+omp 19.4 sends the agent name as a string in `before_subagent_spawn`; earlier releases of this extension read it as an object, so `byAgentName` never matched there.
+
 ### Config validation
 
 A setting the router does not know (usually a typo such as `routing.minConfidance`) is reported as a config warning, with a "did you mean" suggestion, instead of silently keeping its default. Warnings show in `/router status`, after `/router reload` and after `/router config set`. List items (`tiers`) are checked against the tier shape; the subagent mapping tables accept any key.
@@ -388,6 +411,57 @@ A clean turn does not move bias or gates. It happens on every turn of whichever 
 
 Outcomes are logged next to decisions. `/router learn rebuild` replays them deterministically after you change any learning setting. `exploreRate` turns on epsilon-greedy routing to neighbor tiers; the default is off.
 
+## Verification
+
+Clean turns, overrides and judge verdicts are opinions about a turn. Tests, lint and a build are not. With `verify` on, the router runs your checks when the main agent is about to stop, and uses the result in three ways:
+
+1. **The run continues until the checks pass.** A failure is handed back to the agent (through omp's `session_stop` hook) with the failing command and the tail of its output, and the agent keeps working. This repeats up to `verify.maxAttempts` passes per prompt; after the last failure the agent is allowed to stop and you get a warning.
+2. **The tier learns from it.** A failure is logged as `verify_fail` against the decision's tier and moves bias toward the tier above (like a judge's `insufficient`). A pass is logged as `verify_pass` and only lowers the tier's gate, so the busiest tier cannot ratchet from passes. Neither raises a gate. The weight is `learning.verifyWeight` (default 0.5); `/router learn rebuild` replays these outcomes like any other.
+3. **Repeated failures move the run up a tier.** After `verify.escalateAfter` failures (default 2; 0 turns it off) the session switches to the next tier's model before the next attempt. The switch is logged as a decision with trigger `verify` and reason `escalate:verify_fail <from>→<to>`, later results are credited to it, and the next prompt does not count it as a manual override. On the top tier there is nothing to escalate to, so the agent just tries again.
+
+```json
+"verify": {
+  "enabled": true,
+  "commands": ["bun test", "bunx tsc --noEmit"],
+  "timeoutMs": 600000,
+  "maxAttempts": 3,
+  "escalateAfter": 2,
+  "onlyAfterEdits": true,
+  "outputChars": 4000
+}
+```
+
+Details:
+- **Commands** run in order with `sh -c` in the session's working directory, each with `timeoutMs`. The first failure (non-zero exit or timeout) ends the pass.
+- **When it runs:** only after a routed prompt (not in a dry run), and with `onlyAfterEdits` (the default) only when the run changed files since the last pass: a successful `edit`, `write`, `ast_edit`, `resolve` or `task` result. A question answered without edits stops normally. Set `onlyAfterEdits: false` to check every stop.
+- **Subagents** are not verified on their own; the main agent's stop covers the work they did.
+- omp caps hook continuations per prompt (8 in 19.4), so `maxAttempts` above that has no effect.
+- The continuation starts with `[autorouter verify]`. A prompt carrying that marker is never classified, so a continuation can't reset the run it checks.
+
+## Long-running tasks
+
+Open models drift on long runs in ways a frontier harness hides: they don't converge on a review, lose the plan after a compaction, or keep editing past a working state. The router can't fix the model, but it can make each step small, cheap to hand over and checked. A setup that puts the pieces together:
+
+- **Plan in the main session, execute in subagents.** Ask the main agent to keep the plan in omp's `todo` list and to hand each step to a `task` subagent. Each step then starts from the plan and its own assignment instead of a long inherited context, and with `routing.routeSubagents.classify` each step gets the model its tier calls for.
+- **Describe tiers by role, and say what each model is bad at.** The judge only knows what the criteria say. "Exploration, search, reading code and images, mechanical edits" is easier to classify against than "simple". If a model is known to be weak at something (UI work, very long horizons), say so in the criteria of the tier that uses it, so that work goes elsewhere.
+- **Turn on `verify`** with the repository's real checks, so a step is done when the checks pass, not when the model says so, and the learner gets an objective signal.
+- **Use omp's own guards:** a strong model in the `advisor` role reviews every turn of the main agent; `checkpoint`/`rewind` keep exploration out of the main context; TTSR rules can stop a known loop pattern (for example re-reading the same file) the moment it appears.
+
+An example with three open models. The model ids are placeholders; use the ones `omp models` lists for your providers, and benchmark before trusting the split:
+
+```json
+"tiers": [
+  { "name": "explore", "model": ["<provider>/qwen3.8-flash"], "thinking": "low",
+    "criteria": "Read-only or mechanical work: searching and summarizing code, reading logs or screenshots, renames, formatting, small single-file edits with an obvious path." },
+  { "name": "build", "model": ["<provider>/ergo"], "thinking": "medium",
+    "criteria": "One bounded coding step with a clear goal and tests to check it: implement a function, fix a located bug, write tests. Not UI or visual work, not open-ended investigation." },
+  { "name": "plan", "model": ["<provider>/deepseek-v4.1-flash"], "thinking": "high",
+    "criteria": "Planning and judgment: splitting a goal into steps, unknown root causes, architecture, reviewing a diff, anything that spans many files or needs the whole picture." }
+],
+"routing": { "defaultTier": "build", "routeSubagents": { "enabled": true, "classify": true } },
+"verify": { "enabled": true, "commands": ["make test"] }
+```
+
 ## Backtesting
 
 - `/router backtest` (live and corpus modes call the judge once per item, up to `backtest.maxLive` items, so they can take a while) replays the logged classifier outputs under the current config and learned parameters. It reports agreement, the tier distribution before and after, how many negative-outcome decisions would now route differently (likely fixes), and how many positive-outcome decisions would change (regression risk).
@@ -402,6 +476,8 @@ What leaves the machine, and where it is stored:
 
 - **To the judge, on every routed prompt:** the prompt, the session's first user message and up to `evaluator.historyMessages` (default 6) recent user and assistant messages, each cut to an excerpt, plus the tier names and criteria. The whole request is bounded by `evaluator.omp.stateChars` (default 12,000 characters). Tool output is not included.
 - **To the judge, with `learning.judgeScoring` on:** also the prompt excerpt and the start of the final answer (`judgeAnswerChars`).
+- **To the judge, with `routing.routeSubagents.classify` on:** each `task` subagent's assignment (shared context and item task), redacted and bounded the same way.
+- **Verification** (`verify`) runs your commands on this machine; their output goes to the session's own model as a continuation, not to the judge. The decision log records the command and exit code only.
 - **Redaction is best-effort.** Before any of that text is sent or logged, the router replaces what it can recognise as a credential: known token formats (OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Hugging Face, npm, PyPI, JWTs), private key blocks, `Authorization` headers, passwords in URLs, and values assigned to names containing `password`, `secret`, `token`, `api_key` and similar (`DB_PASSWORD=…`, `"apiKey": "…"`). A secret with no telltale shape or name is not recognised, so do not rely on this for prompts that must not leave the machine; use a judge you host yourself.
 - **On disk** (`decisions.jsonl` in the state directory, and as a session entry): every decision with a hash of the prompt, the session id, the judge's answer and the models involved. Prompt text is stored only with `logging.promptExcerpts: true` (off by default), redacted the same way. The log moves to `decisions.jsonl.1` once it passes `logging.maxBytes` (default 20 MB) and one older file is kept; the prompt hash is keyed with a secret stored next to it (`salt`), so it cannot be matched against hashes from elsewhere. `logging.decisions: false` stops recording decisions; feedback outcomes (tier, reward, source and your optional note) are still recorded, because learning is rebuilt from them.
 - Whichever judge you configure receives this text; the router does not check whether it is local or a cloud service.

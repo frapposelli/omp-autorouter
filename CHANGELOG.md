@@ -6,7 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `routing.routeSubagents.classify`: each `task` subagent is classified on its own assignment (the batch's shared
+  context plus the item's task) and spawned on that tier's model, so a long run split into steps gets a model per
+  step. Mappings and caller-pinned models take precedence; decisions are logged with trigger `subagent:<agent>` and
+  do not replace the session's decision that `/router good|bad` rates.
+- `verify`: configured checks (tests, lint, build) run when the main agent is about to stop after a routed prompt.
+  A failure continues the run with the failing output (omp's `session_stop` hook), up to `verify.maxAttempts`;
+  after `verify.escalateAfter` failures the session moves one tier up. Results are logged as `verify_fail` /
+  `verify_pass` outcomes and move learning directionally (failure: bias toward the tier above; pass: gate decay
+  only), weighted by `learning.verifyWeight`.
+
 ### Changed
+- A turn that omp failed over to another model counts as a clean turn for its tier (it earns the clean-turn reward);
+  the failure is charged to the model's circuit, which stays open for the cooldown. This was already so; it is now
+  stated and tested.
 - Tier names follow one rule everywhere: at most 24 characters, and two names that differ only in case are the same
   name. The config file used to accept 32 characters and case-only differences that the `/router models` editor
   refused; a tier that no longer qualifies is skipped with a warning, as other invalid tiers are.

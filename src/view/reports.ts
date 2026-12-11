@@ -672,6 +672,8 @@ function reasonText(v: Pick<ExplainView, "reason" | "learned" | "policy" | "sele
       return `no judge answered (${detail}): ${p.onUnavailable === "default" ? `used the ${p.defaultTier} tier` : "kept the current model"}`;
     case "unresolved":
       return `no candidate model could take this turn (${detail}): kept the current model`;
+    case "escalate":
+      return `the checks kept failing (${detail}): the session moved up a tier`;
     case "setModel_refused":
       return "omp refused the model switch: kept the current model";
     case "setModel_failed":

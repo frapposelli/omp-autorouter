@@ -111,6 +111,8 @@ export function applyReward(
     case "judge_ok":
     case "judge_insufficient":
     case "judge_overkill":
+    case "verify_pass":
+    case "verify_fail":
       applyVerdict(s, cfg, { tier, verdict: source, weight: Math.abs(r) });
       return;
     case "explicit":
@@ -124,28 +126,34 @@ export function applyReward(
 }
 
 /**
- * Judge verdicts carry a direction, so they move bias between neighbouring tiers instead of
+ * Judge verdicts and verification results carry a direction, so they move bias between neighbouring tiers instead of
  * through a symmetric reward:
  * - insufficient: routed tier down, the tier above up (it should have gone higher).
  * - overkill: routed tier down, the tier below up.
  * - ok: lowers the routed tier's gate only. No bias, so a busy tier cannot ratchet from clean turns.
+ * A verification result is objective but works the same way: failing checks say the tier was not
+ * enough for the work (insufficient), passing checks say it was (ok).
  * Verdicts never raise a gate (only explicit and override negatives do), so judge noise cannot
  * push gates toward maxGate.
  */
 function applyVerdict(
   s: LearningState,
   cfg: AutorouterConfig,
-  { tier, verdict, weight }: { tier: string; verdict: Extract<OutcomeSource, `judge_${string}`>; weight: number },
+  {
+    tier,
+    verdict,
+    weight,
+  }: { tier: string; verdict: Extract<OutcomeSource, `judge_${string}` | `verify_${string}`>; weight: number },
 ): void {
   const L = cfg.learning;
   const names = cfg.tiers.map((t) => t.name);
   const t = stats(s, tier);
-  if (verdict === "judge_ok") {
+  if (verdict === "judge_ok" || verdict === "verify_pass") {
     t.gate = clamp(t.gate - (L.gateLr * weight) / 2, 0, L.maxGate);
     return;
   }
   const i = names.indexOf(tier);
-  const neighbour = verdict === "judge_insufficient" ? names[i + 1] : names[i - 1];
+  const neighbour = verdict === "judge_insufficient" || verdict === "verify_fail" ? names[i + 1] : names[i - 1];
   if (!neighbour) return;
   const step = L.lr * weight;
   t.bias = clamp(t.bias - step, -L.maxBias, L.maxBias);

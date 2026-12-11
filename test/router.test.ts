@@ -23,6 +23,7 @@ import type { CatalogModel } from "../src/domain/models.ts";
 import { RouterCommands } from "../src/host/commands.ts";
 import { registerAutorouter } from "../src/host/extension.ts";
 import { Autorouter } from "../src/host/router.ts";
+import { Subagents } from "../src/host/subagents.ts";
 import { gatewayCommand } from "../src/infra/gateway.ts";
 import { applyReward, emptyLearning, parseLearning } from "../src/domain/learning.ts";
 import { renderStatusPlain } from "../src/view/statusview.ts";
@@ -107,6 +108,9 @@ test("integration: classifier failure keeps the current model; factory wires han
       "input",
       "before_agent_start",
       "before_subagent_spawn",
+      "tool_call",
+      "tool_result",
+      "session_stop",
       "auto_retry_start",
       "retry_fallback_applied",
       "agent_end",
@@ -202,7 +206,7 @@ test("skipped steers match whole lines and expire: a short steer does not swallo
   router.markSkipped("   \n ");
   assert.ok(await route("a prompt after empty steers"));
 });
-test("subagent mapping resolves tier names and role aliases", () => {
+test("subagent mapping resolves tier names and role aliases", async () => {
   fs.writeFileSync(
     box.configFile,
     JSON.stringify({
@@ -211,11 +215,13 @@ test("subagent mapping resolves tier names and role aliases", () => {
   );
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
-  assert.equal(router.subagentModel({ agent: "explore" }, m.ctx)?.model, "local/qwen");
-  assert.equal(router.subagentModel({ modelRole: "task" }, m.ctx)?.model, "x/y");
-  assert.equal(router.subagentModel({ agent: "other" }, m.ctx), undefined);
+  const subagents = new Subagents(router);
+  assert.equal((await subagents.model({ agent: "explore" }, m.ctx))?.model, "local/qwen");
+  assert.equal((await subagents.model({ modelRole: "task" }, m.ctx))?.model, "x/y");
+  assert.equal(await subagents.model({ agent: "other" }, m.ctx), undefined);
+  assert.equal(m.gateway.calls.length, 0, "mappings never ask the judge");
 });
-test("before_subagent_spawn: the event omp emits (agent is the definition name) reaches byAgentName", () => {
+test("before_subagent_spawn: the event omp emits (agent is the definition name) reaches byAgentName", async () => {
   fs.writeFileSync(
     box.configFile,
     JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" } } } }),
@@ -225,8 +231,8 @@ test("before_subagent_spawn: the event omp emits (agent is the definition name) 
   // The event as omp's structured-subagent dispatch builds it.
   const emitSpawn = (agent: string) =>
     m.emit("before_subagent_spawn", { type: "before_subagent_spawn", agent, invocationKind: "task", patterns: [] });
-  assert.partialDeepStrictEqual(emitSpawn("explore"), { model: "local/qwen" });
-  assert.equal(emitSpawn("other"), undefined);
+  assert.partialDeepStrictEqual(await emitSpawn("explore"), { model: "local/qwen" });
+  assert.equal(await emitSpawn("other"), undefined);
 });
 test("tier operations: add, rename, move and delete rewrite the config and everything that names a tier", () => {
   fs.writeFileSync(

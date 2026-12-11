@@ -50,11 +50,19 @@ A model that fails several times in a row (provider retries, errors, refused swi
 
 ## Subagent routing
 
-Subagent spawns can be sent to a tier by role or by agent name (off by default).
+Subagent spawns can be sent to a tier by role or by agent name, or classified on their own assignment so each step of a long run gets a model (off by default).
 
-- Code: `src/host/router.ts` (`subagentModel`), `src/host/extension.ts` (`before_subagent_spawn`)
-- Tests: `test/router.test.ts` "subagent mapping resolves tier names", "before_subagent_spawn: the event omp emits"
+- Code: `src/host/subagents.ts` (`Subagents`, `noteTaskCall`, `model`), `src/host/extension.ts` (`before_subagent_spawn`, `tool_call`)
+- Tests: `test/router.test.ts` "subagent mapping resolves tier names", "before_subagent_spawn: the event omp emits"; `test/steps.test.ts` "each task item is judged on its own assignment", "a dry run classifies and logs"
 - Try: `/router config show routing.routeSubagents`
+
+## Verification
+
+Configured checks (tests, lint, build) run when the main agent is about to stop after a routed prompt: a failure continues the run with the failing output, repeated failures move the session up a tier, and the result teaches the tier directionally (off by default).
+
+- Code: `src/host/verification.ts` (`Verification`, `onSessionStop`, `escalate`, `VERIFY_MARKER`), `src/domain/learning.ts` (`applyReward`), `src/host/extension.ts` (`session_stop`, `tool_result`)
+- Tests: `test/steps.test.ts` "failing checks continue the run", "stops after maxAttempts", "verify outcomes are directional", "verify config", "the extension wires task assignments"
+- Try: `/router config show verify`
 
 ## The config file
 

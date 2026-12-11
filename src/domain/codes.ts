@@ -7,6 +7,7 @@ export const REASON_CODES = [
   "uncertain:default",
   "uncertain:keep",
   "uncertain:escalate",
+  "escalate",
   "unavailable",
   "unresolved",
   "setModel_refused",
@@ -15,7 +16,7 @@ export const REASON_CODES = [
 type ReasonCode = (typeof REASON_CODES)[number];
 
 /** Codes the log follows with `:` and a detail (the classifier's error code, the candidates, the error). */
-const DETAILED_CODES = ["unavailable", "unresolved", "setModel_failed"] as const;
+const DETAILED_CODES = ["escalate", "unavailable", "unresolved", "setModel_failed"] as const;
 type DetailedCode = (typeof DETAILED_CODES)[number];
 
 /** A decision's `reason` as logged: a code, or a detailed code and its detail. */
@@ -31,6 +32,7 @@ function reasonKind(code: ReasonCode): ReasonKind {
   switch (code) {
     case "classified":
     case "explore":
+    case "escalate":
       return "routed";
     case "uncertain:default":
     case "uncertain:keep":
@@ -57,7 +59,7 @@ export function parseReason(reason: string): ParsedReason {
   if (exact) return { code: exact, detail: "", kind: reasonKind(exact) };
   const cut = reason.indexOf(":");
   const code = DETAILED_CODES.find((c) => c === reason.slice(0, cut));
-  if (code) return { code, detail: reason.slice(cut + 1), kind: "failed" };
+  if (code) return { code, detail: reason.slice(cut + 1), kind: reasonKind(code) };
   return { code: "unknown", detail: reason, kind: "routed" };
 }
 
@@ -89,6 +91,7 @@ export function parseCandidate(logged: string): Candidate {
  * - turn_ok: the turn ended cleanly.
  * - auto_retry: the provider retried.
  * - judge_*: the judge scored the finished turn.
+ * - verify_*: the configured checks (tests, lint, build) passed or failed when the agent was about to stop.
  */
 const OUTCOME_SOURCES = [
   "explicit",
@@ -98,6 +101,8 @@ const OUTCOME_SOURCES = [
   "judge_ok",
   "judge_insufficient",
   "judge_overkill",
+  "verify_pass",
+  "verify_fail",
 ] as const;
 export type OutcomeSource = (typeof OUTCOME_SOURCES)[number];
 
