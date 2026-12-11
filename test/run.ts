@@ -245,6 +245,7 @@ test("replaying the outcome log reproduces what online learning computed, for ev
     ["complex", "explicit", -1], ["complex", "override", -0.5], ["standard", "turn_ok", 0.1], ["complex", "auto_retry", -0.2], ["standard", "explicit", 1],
     ["complex", "explicit", -1], ["standard", "judge_insufficient", -0.5], ["simple", "judge_overkill", -0.5], ["standard", "judge_ok", 0.1], ["complex", "turn_ok", 0.1],
     ["standard", "explicit", -1], ["nonexistent", "explicit", -1], ["complex", "explicit", Number.NaN], ["standard", "override", -0.5],
+    ["simple", "verify_fail", -0.5], ["standard", "verify_pass", 0.5],
   ];
   const online = emptyLearning();
   const log = signals.map(([tier, source, reward], i) => ({ v: 1 as const, kind: "outcome" as const, id: `d${i}`, ts: 1000 + i, tier, reward, source }));
@@ -253,7 +254,20 @@ test("replaying the outcome log reproduces what online learning computed, for ev
   assert.deepEqual(replayed, online, "same state, bit for bit");
   assert.ok(online.tiers.complex.bias < 0 && online.tiers.complex.gate > 0, "the signals really did move something");
   assert.equal(online.tiers.nonexistent, undefined);
-  assert.equal(online.updatedAt, 1013, "the ignored NaN reward did not even touch the timestamp");
+  assert.equal(online.updatedAt, 1015, "the ignored NaN reward did not even touch the timestamp");
+});
+test("verify outcomes are directional: a failure moves bias up one tier, a pass only decays the gate", () => {
+  const cfg = cfgWith({ learning: { minSamples: 0, lr: 0.2, gateLr: 0.1 } });
+  const s = emptyLearning();
+  s.tiers.standard = { bias: 0, gate: 0.3, n: 0, rewardSum: 0, positive: 0, negative: 0 };
+  applyReward(s, cfg, "simple", -0.5, "verify_fail");
+  assert.ok(Math.abs(s.tiers.simple.bias + 0.1) < 1e-9 && Math.abs(s.tiers.standard.bias - 0.1) < 1e-9, JSON.stringify(s.tiers));
+  assert.equal(s.tiers.simple.gate, 0, "a failing check never raises a gate");
+  applyReward(s, cfg, "standard", 0.5, "verify_pass");
+  assert.ok(Math.abs(s.tiers.standard.bias - 0.1) < 1e-9, "a pass does not move bias");
+  assert.ok(s.tiers.standard.gate < 0.3, "a pass decays the gate");
+  applyReward(s, cfg, "complex", -0.5, "verify_fail");
+  assert.equal(s.tiers.complex.bias, 0, "no tier above the top: counted only");
 });
 test("exploration picks a neighbor tier only when enabled", () => {
   const c = { choice: "standard", confidence: 0.9, probabilities: { simple: 0.05, standard: 0.9, complex: 0.05 } };
@@ -602,13 +616,175 @@ test("skipped steers match whole lines and expire: a short steer does not swallo
   assert.ok(await route("a prompt after empty steers"));
 });
 
-test("subagent mapping resolves tier names and role aliases", () => {
+test("subagent mapping resolves tier names and role aliases", async () => {
   fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, byAgentName: { explore: "simple" }, byRole: { task: "x/y" } } } }));
   const m = mockHost(() => "simple");
   const router = new Autorouter(m.pi, { gateway: m.gateway });
-  assert.equal(router.subagentModel({ agent: { name: "explore" } }, m.ctx)?.model, "local/qwen");
-  assert.equal(router.subagentModel({ modelRole: "task" }, m.ctx)?.model, "x/y");
-  assert.equal(router.subagentModel({ agent: { name: "other" } }, m.ctx), undefined);
+  assert.equal((await router.subagentModel({ agent: "explore" }, m.ctx))?.model, "local/qwen", "omp sends the agent name as a string");
+  assert.equal((await router.subagentModel({ agent: { name: "explore" } }, m.ctx))?.model, "local/qwen");
+  assert.equal((await router.subagentModel({ modelRole: "task" }, m.ctx))?.model, "x/y");
+  assert.equal(await router.subagentModel({ agent: "other" }, m.ctx), undefined);
+  assert.equal(m.gateway.calls.length, 0, "mappings never ask the judge");
+});
+
+test("subagent classify: each task item is judged on its own assignment; explicit models and mappings win", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true, classify: true, byAgentName: { explore: "simple" } } } }));
+  fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
+  const m = mockHost(() => "simple");
+  const asked: string[] = [];
+  m.gateway.calls.length = 0;
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  const original = router.client.classify.bind(router.client);
+  router.client.classify = async (state, cfg) => {
+    asked.push(state.current_task);
+    const choice = state.current_task.includes("race") ? "complex" : "simple";
+    return { ...(await original(state, cfg)), choice, confidence: 0.9, probabilities: null };
+  };
+  router.syncSession(m.ctx);
+  router.noteTaskCall({ toolName: "task", toolCallId: "call-1", input: { context: "Repo: orders service.", tasks: [{ agent: "task", task: "Find why the cache test has a race", solutionSpace: "" }, { agent: "task", task: "Rename the logger field", solutionSpace: "" }] } });
+  const first = await router.subagentModel({ agent: "task", modelRole: "task", parentToolCallId: "call-1", itemIndex: 0 }, m.ctx);
+  const second = await router.subagentModel({ agent: "task", modelRole: "task", parentToolCallId: "call-1", itemIndex: 1 }, m.ctx);
+  assert.equal(first?.model, "cloud/top");
+  assert.equal(second?.model, "local/qwen");
+  assert.deepEqual(asked, ["Repo: orders service.\n\nFind why the cache test has a race", "Repo: orders service.\n\nRename the logger field"], "shared context + the item's own task");
+  assert.equal(await router.subagentModel({ agent: "task", modelRole: "task", parentToolCallId: "call-1", itemIndex: 0 }, m.ctx), undefined, "an assignment is used once");
+
+  // A flat call is item 0; a caller-pinned model (no role) and an explicit mapping are left alone.
+  router.noteTaskCall({ toolName: "task", toolCallId: "call-2", input: { agent: "task", task: "Investigate the race in the scheduler", solutionSpace: "" } });
+  assert.equal(await router.subagentModel({ agent: "task", parentToolCallId: "call-2", itemIndex: 0 }, m.ctx), undefined, "no role: the caller chose the model");
+  router.noteTaskCall({ toolName: "task", toolCallId: "call-3", input: { agent: "explore", task: "Investigate the race in the scheduler", solutionSpace: "" } });
+  assert.equal((await router.subagentModel({ agent: "explore", modelRole: "task", parentToolCallId: "call-3", itemIndex: 0 }, m.ctx))?.model, "local/qwen", "mapping wins");
+  assert.equal(asked.length, 2, "neither asked the judge");
+  router.noteTaskCall({ toolName: "read", toolCallId: "call-4", input: { task: "not a task tool" } });
+  assert.equal(await router.subagentModel({ agent: "task", modelRole: "task", parentToolCallId: "call-4" }, m.ctx), undefined);
+
+  const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(log.map((d) => [d.trigger, d.selectedTier, d.targetModelId]), [["subagent:task", "complex", "cloud/top"], ["subagent:task", "simple", "local/qwen"]]);
+  assert.equal(router.statusView(m.ctx).last, undefined, "subagent decisions do not become the session's decision to rate");
+  assert.equal(key(m.host.current), "p/start", "the parent session's model is untouched");
+
+  // Off by default: nothing is remembered or classified.
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ routing: { routeSubagents: { enabled: true } } }));
+  router.reload();
+  router.noteTaskCall({ toolName: "task", toolCallId: "call-5", input: { task: "Find the race", solutionSpace: "" } });
+  assert.equal(await router.subagentModel({ agent: "task", modelRole: "task", parentToolCallId: "call-5" }, m.ctx), undefined);
+  assert.equal(asked.length, 2);
+});
+
+/** Host whose `exec` answers verify commands from a script: one exit code per call, in order. */
+function verifyHost(codes: number[], choice = "simple") {
+  const m = mockHost(() => choice);
+  const runs: Array<{ command: string; args: string[]; cwd?: string }> = [];
+  (m.pi as unknown as { exec: Function }).exec = async (command: string, args: string[], opts: { cwd?: string }) => {
+    runs.push({ command, args, cwd: opts?.cwd });
+    const code = codes.shift() ?? 0;
+    return { stdout: code ? "FAIL cache.test.ts > expires entries\nexpected 2, got 3" : "all good", stderr: "", code, killed: false };
+  };
+  (m.ctx as unknown as { cwd: string }).cwd = "/work/repo";
+  return { ...m, runs };
+}
+
+test("verify: failing checks continue the run with their output, credit the tier, escalate, and pass", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ learning: { minSamples: 0 }, verify: { enabled: true, commands: ["bun test"], maxAttempts: 4, escalateAfter: 2 } }));
+  fs.rmSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), { force: true });
+  const m = verifyHost([1, 1, 0]);
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  router.learning = emptyLearning();
+  router.saveLearning();
+  const d = await router.route("fix the cache expiry bug", m.ctx, "input");
+  assert.equal(d?.selectedTier, "simple");
+  assert.equal(await router.onSessionStop(m.ctx), undefined, "nothing edited yet: no checks");
+  assert.equal(m.runs.length, 0);
+
+  router.noteToolResult({ toolName: "edit", isError: false });
+  const first = await router.onSessionStop(m.ctx);
+  assert.equal(first?.continue, true);
+  assert.match(first!.additionalContext, /^\[autorouter verify\]/);
+  assert.match(first!.additionalContext, /attempt 1 of 4\): `bun test` exited with code 1/);
+  assert.match(first!.additionalContext, /expected 2, got 3/);
+  assert.deepEqual(m.runs[0], { command: "sh", args: ["-c", "bun test"], cwd: "/work/repo" });
+  assert.equal(key(m.host.current), "local/qwen", "one failure does not escalate");
+  assert.equal(await router.route(first!.additionalContext, m.ctx, "before_agent_start"), undefined, "the continuation is not a new prompt");
+
+  router.noteToolResult({ toolName: "write", isError: false });
+  const second = await router.onSessionStop(m.ctx);
+  assert.match(second!.additionalContext, /moved up to tier standard/);
+  assert.match(router.statusView(m.ctx).last?.reason ?? "", /^escalate:verify_fail simple→standard/);
+  const escalatedTo = key(m.host.current);
+  assert.notEqual(escalatedTo, "local/qwen", "second failure moves one tier up");
+
+  router.noteToolResult({ toolName: "edit", isError: false });
+  assert.equal(await router.onSessionStop(m.ctx), undefined, "checks pass: the agent may stop");
+  assert.ok(m.host.notifications.some((n) => /checks pass \(attempt 3\)/.test(n)));
+  assert.equal(await router.onSessionStop(m.ctx), undefined, "a finished run is not verified again");
+  assert.equal(m.runs.length, 3);
+
+  const log = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const outcomes = log.filter((r) => r.kind === "outcome").map((o) => [o.tier, o.reward, o.source]);
+  assert.deepEqual(outcomes, [["simple", -0.5, "verify_fail"], ["simple", -0.5, "verify_fail"], ["standard", 0.5, "verify_pass"]]);
+  const escalation = log.find((r) => r.kind === "decision" && r.trigger === "verify");
+  assert.equal(escalation.selectedTier, "standard");
+  assert.equal(escalation.targetModelId, escalatedTo);
+  // Failures shifted bias from simple toward the tier above; the pass did not move bias.
+  assert.ok(router.learning.tiers.simple.bias < 0 && router.learning.tiers.standard.bias > 0, JSON.stringify(router.learning.tiers));
+
+  // The escalation is not mistaken for a manual override on the next prompt.
+  await router.route("now add a test for the expiry path", m.ctx, "input");
+  const after = fs.readFileSync(path.join(process.env.OMP_AUTOROUTER_STATE!, "decisions.jsonl"), "utf8");
+  assert.ok(!after.includes('"source":"override"'), "no override penalty for the router's own escalation");
+});
+
+test("verify: stops after maxAttempts, respects dry run, disabled config and onlyAfterEdits", async () => {
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ verify: { enabled: true, commands: ["make lint", "make test"], maxAttempts: 2, escalateAfter: 0, onlyAfterEdits: false } }));
+  const m = verifyHost([0, 1, 1, 0, 0]);
+  const router = new Autorouter(m.pi, { gateway: m.gateway });
+  await router.route("tidy the parser module", m.ctx, "input");
+  const first = await router.onSessionStop(m.ctx);
+  assert.match(first!.additionalContext, /`make test` exited with code 1/, "commands run in order; the first failure is reported");
+  assert.equal(await router.onSessionStop(m.ctx), undefined, "last attempt failed: the agent is allowed to stop");
+  assert.ok(m.host.notifications.some((n) => /still failing after 2 attempts/.test(n)));
+  assert.deepEqual(m.runs.map((r) => r.args[1]), ["make lint", "make test", "make lint"], "the failing first command ends the second pass");
+  assert.equal(await router.onSessionStop(m.ctx), undefined, "no more passes for this prompt");
+  assert.equal(key(m.host.current), "local/qwen", "escalateAfter 0 never escalates");
+
+  // A new prompt starts a new run.
+  await router.route("now tidy the lexer module", m.ctx, "input");
+  assert.equal(await router.onSessionStop(m.ctx), undefined);
+  assert.equal(m.runs.length, 5);
+
+  // Dry run: nothing is routed, so nothing is verified.
+  await router.command("dryrun on", m.ctx);
+  await router.route("tidy the printer module", m.ctx, "input");
+  assert.equal(await router.onSessionStop(m.ctx), undefined);
+  assert.equal(m.runs.length, 5);
+
+  // Disabled (the default): never runs, and the continuation marker is still never routed.
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({}));
+  const m2 = verifyHost([1]);
+  const r2 = new Autorouter(m2.pi, { gateway: m2.gateway });
+  await r2.route("fix the flaky test", m2.ctx, "input");
+  r2.noteToolResult({ toolName: "edit", isError: false });
+  assert.equal(await r2.onSessionStop(m2.ctx), undefined);
+  assert.equal(m2.runs.length, 0);
+
+  // A failed edit does not count as a change.
+  fs.writeFileSync(process.env.OMP_AUTOROUTER_CONFIG!, JSON.stringify({ verify: { enabled: true, commands: ["true"] } }));
+  r2.reload();
+  await r2.route("fix the other flaky test", m2.ctx, "input");
+  r2.noteToolResult({ toolName: "edit", isError: true });
+  r2.noteToolResult({ toolName: "read", isError: false });
+  assert.equal(await r2.onSessionStop(m2.ctx), undefined);
+  assert.equal(m2.runs.length, 0);
+});
+
+test("verify config: validated and clamped; enabled without commands warns", () => {
+  const { config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { verify: { enabled: true, commands: [], maxAttempts: 99, escalateAfter: -1 }, learning: { verifyWeight: 3 }, routing: { routeSubagents: { classify: "yes" } } }));
+  assert.equal(config.verify.maxAttempts, 20);
+  assert.equal(config.verify.escalateAfter, 0);
+  assert.equal(config.learning.verifyWeight, 1);
+  assert.equal(config.routing.routeSubagents.classify, false, "only true turns it on");
+  assert.ok(warnings.some((w) => /no verify\.commands/.test(w)));
+  assert.deepEqual(validateConfig(structuredClone(DEFAULT_CONFIG)).warnings, [], "defaults stay clean");
 });
 
 // ── omp judge models through `omp auth-gateway stdio` ───────────────────────
