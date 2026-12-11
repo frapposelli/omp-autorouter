@@ -226,6 +226,13 @@ const FAULTS: Fault[] = [
     to: "false",
     caughtBy: "test/router.test.ts",
   },
+  {
+    name: "config: a subagent mapping to something that is not a name is kept",
+    file: "src/domain/config.ts",
+    from: 'typeof target === "string" && target.trim()',
+    to: "true",
+    caughtBy: "test/steps.test.ts",
+  },
   // ── config, codecs, files ──
   {
     name: "config: a path may name __proto__",

@@ -3,6 +3,7 @@
 // stops being an error.
 
 import type { CorpusReport, OfflineReport } from "../../src/domain/backtest.ts";
+import type { AutorouterConfig } from "../../src/domain/config.ts";
 import type { LearningState } from "../../src/domain/learning.ts";
 import { serializeLearning } from "../../src/domain/learning.ts";
 import type { Store } from "../../src/infra/store.ts";
@@ -34,3 +35,9 @@ store.update("learning.json", () => learning);
 // Good.
 store.writeJson("learning.json", serializeLearning(learning));
 store.update("learning.json", () => learning, serializeLearning);
+
+declare const subagentRoutes: AutorouterConfig["routing"]["routeSubagents"];
+// @ts-expect-error the subagent mappings are keyed by names from the config file: a Map, read with `.get`.
+void subagentRoutes.byAgentName[name];
+// @ts-expect-error a plain object cannot be assigned where a Map is read: the validator is what makes one.
+subagentRoutes.byRole = { task: "simple" };

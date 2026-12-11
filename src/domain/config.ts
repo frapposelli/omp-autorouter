@@ -97,8 +97,9 @@ export interface AutorouterConfig {
     minPromptChars: number;
     routeSubagents: {
       enabled: boolean;
-      byRole: Record<string, string>;
-      byAgentName: Record<string, string>;
+      /** Spawns by the model role they came from, and by agent name: the tier, model or `@role` to use. A Map, because the keys come from a file. */
+      byRole: ReadonlyMap<string, string>;
+      byAgentName: ReadonlyMap<string, string>;
       /**
        * Classify each `task` subagent's own assignment with the judge and spawn it on that tier's model,
        * so a long task split into steps gets a model per step. Explicit per-call models and the
@@ -226,7 +227,7 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
     dryRun: false,
     skipPatterns: [],
     minPromptChars: 1,
-    routeSubagents: { enabled: false, byRole: {}, byAgentName: {}, classify: false },
+    routeSubagents: { enabled: false, byRole: new Map(), byAgentName: new Map(), classify: false },
   },
   learning: {
     enabled: true,
@@ -325,6 +326,25 @@ function stringList(warnings: ConfigWarning[], where: string, v: unknown): strin
     return [];
   }
   return v;
+}
+
+/**
+ * A mapping from names to what to use for them: an object in the config file, a Map once validated
+ * (and when validated again). Entries whose value is not a non-empty string are dropped with a warning.
+ */
+function routeMap(warnings: ConfigWarning[], where: string, v: unknown): ReadonlyMap<string, string> {
+  if (v === undefined) return new Map();
+  const entries = v instanceof Map ? [...v] : isRecord(v) ? Object.entries(v) : undefined;
+  if (!entries) {
+    warnings.push(adjusted(where, "expected an object of names to tiers, models or roles, ignored"));
+    return new Map();
+  }
+  const kept = new Map<string, string>();
+  for (const [name, target] of entries) {
+    if (typeof name === "string" && typeof target === "string" && target.trim()) kept.set(name, target);
+    else warnings.push(adjusted(`${where}.${String(name)}`, "expected a tier, model or role name, dropped"));
+  }
+  return kept;
 }
 
 /** Longest criteria text kept: it is sent to the judge with every classification. */
@@ -543,8 +563,8 @@ export function validateConfig(user: unknown): { config: AutorouterConfig; warni
   });
   const rs = r.routeSubagents;
   rs.enabled = rs.enabled === true;
-  if (!isRecord(rs.byRole)) rs.byRole = {};
-  if (!isRecord(rs.byAgentName)) rs.byAgentName = {};
+  rs.byRole = routeMap(w, "routing.routeSubagents.byRole", rs.byRole);
+  rs.byAgentName = routeMap(w, "routing.routeSubagents.byAgentName", rs.byAgentName);
   rs.classify = rs.classify === true;
 
   const l = c.learning;
@@ -684,8 +704,9 @@ function splitPath(dotted: string): string[] {
 export function getPath(obj: unknown, dotted: string): unknown {
   let cur: unknown = obj;
   for (const p of splitPath(dotted)) {
-    if (cur === null || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[p];
+    if (cur instanceof Map) cur = cur.get(p);
+    else if (cur !== null && typeof cur === "object") cur = (cur as Record<string, unknown>)[p];
+    else return undefined;
   }
   return cur;
 }

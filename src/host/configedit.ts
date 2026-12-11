@@ -196,11 +196,11 @@ export class ConfigEditor {
       const rs = effective.routing.routeSubagents;
       for (const key of ["byRole", "byAgentName"] as const) {
         const map = rs[key];
-        if (Object.values(map).includes(from))
+        if ([...map.values()].includes(from))
           setPath(
             user,
             `routing.routeSubagents.${key}`,
-            Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v === from ? to : v])),
+            Object.fromEntries([...map].map(([k, v]) => [k, v === from ? to : v])),
           );
       }
     };

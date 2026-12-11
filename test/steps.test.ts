@@ -354,3 +354,40 @@ test("verify config: validated and clamped; enabled without commands warns", () 
   assert.ok(warnings.some((w) => /no verify\.commands/.test(warningText(w))));
   assert.deepEqual(validateConfig(structuredClone(DEFAULT_CONFIG)).warnings, [], "defaults stay clean");
 });
+
+test("subagent mappings: names from the file are only names; a mapping is a tier, model or role, never something else", async () => {
+  fs.writeFileSync(
+    box.configFile,
+    JSON.stringify({
+      routing: {
+        routeSubagents: {
+          enabled: true,
+          byAgentName: { explore: "simple", broken: 5, blank: "  " },
+          byRole: { task: "x/y", constructor: "simple" },
+        },
+      },
+    }),
+  );
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
+  const subagents = new Subagents(router);
+  assert.deepEqual(
+    router.warnings.filter((w) => /byAgentName/.test(w)),
+    [
+      "routing.routeSubagents.byAgentName.broken: expected a tier, model or role name, dropped",
+      "routing.routeSubagents.byAgentName.blank: expected a tier, model or role name, dropped",
+    ],
+  );
+  assert.equal((await subagents.model({ agent: "explore" }, m.ctx))?.model, "local/qwen");
+  assert.equal(await subagents.model({ agent: "broken" }, m.ctx), undefined, "a dropped entry maps nothing");
+  // Names every object has are not mappings, and a file that does map one gets exactly that.
+  for (const agent of ["toString", "__proto__", "hasOwnProperty", "valueOf"])
+    assert.equal(await subagents.model({ agent }, m.ctx), undefined, agent);
+  assert.equal((await subagents.model({ modelRole: "constructor" }, m.ctx))?.model, "local/qwen");
+  assert.equal(await subagents.model({ modelRole: "toString" }, m.ctx), undefined);
+
+  fs.writeFileSync(box.configFile, JSON.stringify({ routing: { routeSubagents: { byRole: ["task"] } } }));
+  router.reload();
+  assert.ok(router.warnings.some((w) => /byRole: expected an object/.test(w)));
+  assert.equal(router.cfg.routing.routeSubagents.byRole.size, 0);
+});

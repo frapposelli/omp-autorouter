@@ -2,9 +2,12 @@
 
 import { createHash } from "node:crypto";
 
-/** The package's single canonical plain-object guard (fields stay `unknown`). */
+/**
+ * The package's single canonical plain-object guard (fields stay `unknown`). A Map or a Set is an object
+ * but not a record: its contents are not properties, and reading it as one finds nothing.
+ */
 export function isRecord(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
+  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Map) && !(v instanceof Set);
 }
 
 /** The `code` of a Node system error (ENOENT, EEXIST, …); undefined for anything else. */
