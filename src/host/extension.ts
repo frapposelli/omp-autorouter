@@ -163,11 +163,14 @@ export function registerAutorouter(pi: RouterRegistrar, deps: RouterDeps = {}): 
     }),
   );
 
-  // Print/ACP prompts bypass `input`; this catches them (dedupe skips prompts `input` already routed).
+  // Print, JSON and ACP prompts bypass `input`; this catches them. In the TUI and RPC `input` already routed what
+  // the user typed, and this event also fires for harness prompts (auto-continue, resume, skill kickoffs) that
+  // must not be classified, so those modes are skipped here.
   pi.on(
     "before_agent_start",
     guarded(pi, "before_agent_start", async (event, ctx) => {
       if (event.reason === "revive") return undefined;
+      if (ctx.mode === "tui" || ctx.mode === "rpc") return undefined;
       getSteps().verification.begin(
         await get().route(event.prompt ?? "", ctx, "before_agent_start", (event.images?.length ?? 0) > 0),
       );

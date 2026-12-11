@@ -204,6 +204,28 @@ const FAULTS: Fault[] = [
     to: "",
     caughtBy: "test/text.test.ts",
   },
+  // ── the config editor and the host ──
+  {
+    name: "editor: a tier edit goes ahead on a file that changed since the editor loaded it",
+    file: "src/host/configedit.ts",
+    from: "!sameTierNames(effective, this.deps.cfg())",
+    to: "false",
+    caughtBy: "test/router.test.ts",
+  },
+  {
+    name: "editor: undo discards a change made to the file behind its back",
+    file: "src/host/configedit.ts",
+    from: "snap.wrote !== undefined && JSON.stringify",
+    to: "false && JSON.stringify",
+    caughtBy: "test/router.test.ts",
+  },
+  {
+    name: "host: harness prompts are classified in the TUI and RPC",
+    file: "src/host/extension.ts",
+    from: 'ctx.mode === "tui" || ctx.mode === "rpc"',
+    to: "false",
+    caughtBy: "test/router.test.ts",
+  },
   // ── config, codecs, files ──
   {
     name: "config: a path may name __proto__",

@@ -1052,3 +1052,62 @@ test("session change drops pending outcome: no bogus override penalty", async ()
   const log = fs.readFileSync(path.join(box.stateDir, "decisions.jsonl"), "utf8");
   assert.ok(!log.includes('"source":"override"'), log);
 });
+test("before_agent_start routes in print mode only: harness prompts in the TUI and RPC are not classified", async () => {
+  for (const mode of ["tui", "rpc"]) {
+    const m = mockHost(() => "complex");
+    registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
+    const ctx = { ...m.ctx, mode };
+    await m.emit("input", { text: "design the sharding scheme", source: "interactive" }, ctx);
+    assert.equal(m.gateway.calls.length, 1, `${mode}: typed prompt classified once`);
+    // omp's auto-continue / resume prompt arrives as a different before_agent_start text.
+    await m.emit(
+      "before_agent_start",
+      { reason: "prompt", prompt: "Continue from where you stopped after compaction." },
+      ctx,
+    );
+    assert.equal(m.gateway.calls.length, 1, `${mode}: harness prompt not classified`);
+  }
+  const m = mockHost(() => "complex");
+  registerAutorouter(m.pi, { ...box.deps, gateway: m.gateway });
+  await m.emit("before_agent_start", { reason: "prompt", prompt: "design the sharding scheme" });
+  assert.equal(m.gateway.calls.length, 1, "print mode routes from before_agent_start");
+});
+test("editor changes build on the file, not on stale memory; undo refuses when the file moved on", () => {
+  const tiers = (names: string[]) =>
+    names.map((name) => ({ name, model: "auto", thinking: "low", criteria: `${name} work.` }));
+  const names = () => (getPath(readUserConfig(box.configFile), "tiers") as Array<{ name: string }>).map((t) => t.name);
+  fs.writeFileSync(box.configFile, JSON.stringify({ tiers: tiers(["alpha", "beta", "gamma"]) }));
+  const m = mockHost(() => "alpha");
+  const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
+  assert.deepEqual(
+    router.cfg.tiers.map((t) => t.name),
+    ["alpha", "beta", "gamma"],
+  );
+  // The user edits the tier list by hand after the router loaded it, without /router reload.
+  fs.writeFileSync(box.configFile, JSON.stringify({ tiers: tiers(["alpha", "beta", "gamma", "delta"]) }));
+  const refused = router.config.apply({ kind: "tier", index: 1, patch: { thinking: "high" } });
+  assert.match(refusal(refused), /changed since the editor loaded it/);
+  assert.deepEqual(names(), ["alpha", "beta", "gamma", "delta"], "the hand edit survives");
+  assert.deepEqual(
+    router.cfg.tiers.map((t) => t.name),
+    ["alpha", "beta", "gamma", "delta"],
+    "the router reloaded the file",
+  );
+  // With memory and file in step again, the edit applies on top of the file's own tiers.
+  assert.equal(router.config.apply({ kind: "tier", index: 3, patch: { thinking: "high" } }).status, "saved");
+  assert.equal((getPath(readUserConfig(box.configFile), "tiers") as Array<{ thinking: string }>)[3].thinking, "high");
+  // Settings by path are not tier-list edits: they never go stale.
+  fs.writeFileSync(box.configFile, JSON.stringify({ tiers: tiers(["alpha", "beta", "gamma"]) }));
+  assert.equal(router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.7 }).status, "saved");
+  // Undo must not discard a change made behind its back, and keeps its entry when it refuses.
+  router.config.beginHistory();
+  router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.8 });
+  const edited = readUserConfig(box.configFile);
+  fs.writeFileSync(
+    box.configFile,
+    JSON.stringify({ ...edited, routing: { ...(edited.routing as object), notify: true } }),
+  );
+  assert.throws(() => router.config.undo(), /changed since this edit/);
+  assert.equal(router.config.undoDepth(), 1, "a refused undo keeps its entry");
+  assert.equal(getPath(readUserConfig(box.configFile), "routing.notify"), true);
+});
