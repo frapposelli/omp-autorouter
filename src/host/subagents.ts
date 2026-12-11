@@ -81,8 +81,8 @@ export class Subagents<M extends CatalogModel> {
     const name = event.agent;
     const role = event.modelRole;
     const raw =
-      (name && Object.hasOwn(rs.byAgentName, name) ? rs.byAgentName[name] : undefined) ??
-      (role && Object.hasOwn(rs.byRole, role) ? rs.byRole[role] : undefined);
+      (name === undefined ? undefined : rs.byAgentName.get(name)) ??
+      (role === undefined ? undefined : rs.byRole.get(role));
     if (!raw) {
       if (!rs.classify || !text || !ctx || role === undefined) return undefined;
       return this.classify(text, name ?? "task", ctx);

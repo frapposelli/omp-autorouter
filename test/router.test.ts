@@ -266,7 +266,13 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   assert.deepEqual(router.config.apply({ kind: "renameTier", index: 1, name: "medium" }), SAVED);
   assert.deepEqual(names(), ["simple", "medium", "complex", "huge"]);
   assert.equal(router.cfg.routing.defaultTier, "medium");
-  assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "medium", plan: "x/y" });
+  assert.deepEqual(
+    router.cfg.routing.routeSubagents.byRole,
+    new Map([
+      ["task", "medium"],
+      ["plan", "x/y"],
+    ]),
+  );
   assert.equal(router.learning.tiers.get("medium")?.n, 4, "learned stats follow the rename");
   assert.equal(router.learning.tiers.get("standard"), undefined);
 
@@ -282,7 +288,13 @@ test("tier operations: add, rename, move and delete rewrite the config and every
   assert.deepEqual(router.config.apply({ kind: "deleteTier", index: 1 }), SAVED);
   assert.deepEqual(names(), ["simple", "huge", "complex"]);
   assert.equal(router.cfg.routing.defaultTier, "huge", "default tier moves to the neighbour that took its place");
-  assert.deepEqual(router.cfg.routing.routeSubagents.byRole, { task: "huge", plan: "x/y" });
+  assert.deepEqual(
+    router.cfg.routing.routeSubagents.byRole,
+    new Map([
+      ["task", "huge"],
+      ["plan", "x/y"],
+    ]),
+  );
   assert.equal(router.learning.tiers.get("medium"), undefined);
   router.config.apply({ kind: "deleteTier", index: 0 });
   assert.match(refusal(router.config.apply({ kind: "deleteTier", index: 0 })), /at least 2 tiers/);

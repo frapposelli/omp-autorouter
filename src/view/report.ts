@@ -246,6 +246,7 @@ export function jsonRows(value: unknown, indent = 2, depth = 0): Row[] {
         : [[seg(`${pad}- `, "dim"), scalar(x)]],
     );
   }
+  if (value instanceof Map) return jsonRows(Object.fromEntries(value), indent, depth);
   if (value !== null && typeof value === "object") {
     return Object.entries(value as Record<string, unknown>).flatMap(([k, v]): Row[] => {
       if (

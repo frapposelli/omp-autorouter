@@ -7,7 +7,7 @@ import { plainRows, renderRows } from "../src/view/report.ts";
 import { modelsRows } from "../src/view/reports.ts";
 import { clamp, clampIndex, percent } from "../src/domain/numbers.ts";
 import { cells, clip, fitRow, graphemes, layoutRow, pad, seg, sliceCells, visible } from "../src/view/report.ts";
-import { REDACT_MAX_CHARS, fitText, redact, textCost } from "../src/domain/textutil.ts";
+import { REDACT_MAX_CHARS, fitText, isRecord, redact, textCost } from "../src/domain/textutil.ts";
 
 test("number helpers: clamp holds a value in range and min wins on an empty range; an index into nothing is 0", () => {
   assert.deepEqual([clamp(5, 0, 3), clamp(-2, 0, 3), clamp(2, 0, 3)], [3, 0, 2]);
@@ -253,4 +253,9 @@ test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combin
     startOfPrice(dataRows[1]),
     "the price column starts at the same cell in both rows, wide glyphs or not",
   );
+});
+test("isRecord: objects with properties are records; arrays, maps and sets are not", () => {
+  assert.equal(isRecord({ a: 1 }), true);
+  assert.equal(isRecord(Object.create(null)), true);
+  for (const other of [null, 5, "x", [], new Map([["a", 1]]), new Set([1])]) assert.equal(isRecord(other), false);
 });
