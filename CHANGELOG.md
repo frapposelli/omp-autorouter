@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Added
 - `routing.routeSubagents.classify`: each `task` subagent is classified on its own assignment (the batch's shared
   context plus the item's task) and spawned on that tier's model, so a long run split into steps gets a model per
@@ -318,6 +320,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.2.0
 [0.1.0]: https://github.com/frapposelli/omp-autorouter/commits/645976d
