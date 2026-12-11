@@ -4,7 +4,7 @@
 import { test } from "bun:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
-import { DEFAULT_CONFIG, deepMerge, validateConfig, warningText } from "../src/domain/config.ts";
+import { DEFAULT_CONFIG, validateConfig, warningText } from "../src/domain/config.ts";
 import { applyReward, emptyLearning } from "../src/domain/learning.ts";
 import { isRecord } from "../src/domain/textutil.ts";
 import { RouterCommands } from "../src/host/commands.ts";
@@ -342,13 +342,11 @@ test("verify outcomes are directional: a failure moves bias up one tier, a pass 
 });
 
 test("verify config: validated and clamped; enabled without commands warns", () => {
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), {
-      verify: { enabled: true, commands: [], maxAttempts: 99, escalateAfter: -1 },
-      learning: { verifyWeight: 3 },
-      routing: { routeSubagents: { classify: "yes" } },
-    }),
-  );
+  const { config, warnings } = validateConfig({
+    verify: { enabled: true, commands: [], maxAttempts: 99, escalateAfter: -1 },
+    learning: { verifyWeight: 3 },
+    routing: { routeSubagents: { classify: "yes" } },
+  });
   assert.equal(config.verify.maxAttempts, 20);
   assert.equal(config.verify.escalateAfter, 0);
   assert.equal(config.learning.verifyWeight, 1);

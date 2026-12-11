@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AutorouterConfig, ConfigWarning } from "../domain/config.ts";
-import { DEFAULT_CONFIG, deepMerge, validateConfig } from "../domain/config.ts";
+import { DEFAULT_CONFIG, validateConfig } from "../domain/config.ts";
 import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
 
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -71,7 +71,7 @@ export function loadConfig(
   let config: AutorouterConfig;
   let warnings: ConfigWarning[];
   try {
-    ({ config, warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)));
+    ({ config, warnings } = validateConfig(user));
   } catch (err) {
     // Loading must never throw: an extension that cannot load its config cannot offer /router to fix it.
     pre.push({ path: "", message: `config ${file}: ${errorMessage(err)}; using defaults`, fatal: true });

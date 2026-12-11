@@ -17,7 +17,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ChangeResult } from "../src/domain/config.ts";
-import { DEFAULT_CONFIG, deepMerge, getPath, validateConfig, warningText } from "../src/domain/config.ts";
+import { getPath, validateConfig, warningText } from "../src/domain/config.ts";
 import { readUserConfig } from "../src/infra/configfile.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import { RouterCommands } from "../src/host/commands.ts";
@@ -473,15 +473,13 @@ test("decisions carry a keyed prompt hash and the log is rotated by logging.maxB
   const d = await router.route(text, m.ctx, "input");
   assert.equal(d?.promptHash, router.store.keyedHash(normalizeForHash(text)));
   assert.notEqual(d?.promptHash, hash64(normalizeForHash(text)));
-  const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), { logging: { maxBytes: 5 } }));
+  const { warnings } = validateConfig({ logging: { maxBytes: 5 } });
   assert.ok(warnings.some((w) => /logging\.maxBytes: 5 out of range/.test(warningText(w))));
 });
 test("skip patterns: compiled once, matched against the start of the prompt, exponential shapes refused", () => {
-  const { config, warnings } = validateConfig(
-    deepMerge(structuredClone(DEFAULT_CONFIG), {
-      routing: { skipPatterns: ["^wip:", "(a+)+$", "(.*)*x", "(\\d+){2,}", "(ab)+c", "[unclosed"] },
-    }),
-  );
+  const { config, warnings } = validateConfig({
+    routing: { skipPatterns: ["^wip:", "(a+)+$", "(.*)*x", "(\\d+){2,}", "(ab)+c", "[unclosed"] },
+  });
   assert.deepEqual(config.routing.skipPatterns, ["^wip:", "(ab)+c"]);
   assert.equal(warnings.filter((w) => /can take exponential time/.test(warningText(w))).length, 3);
   assert.equal(warnings.filter((w) => /invalid regex/.test(warningText(w))).length, 1);

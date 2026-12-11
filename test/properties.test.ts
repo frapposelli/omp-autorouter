@@ -8,7 +8,7 @@ import * as assert from "node:assert/strict";
 import fc from "fast-check";
 import { formatCandidate, parseCandidate } from "../src/domain/codes.ts";
 import type { AutorouterConfig } from "../src/domain/config.ts";
-import { DEFAULT_CONFIG, deepMerge, getPath, setPath, unsetPath, validateConfig } from "../src/domain/config.ts";
+import { DEFAULT_CONFIG, getPath, setPath, unsetPath, validateConfig } from "../src/domain/config.ts";
 import { applyReward, parseLearning, replayOutcomes, serializeLearning, tierParams } from "../src/domain/learning.ts";
 import { select } from "../src/domain/policy.ts";
 import { parseLogRecord } from "../src/domain/records.ts";
@@ -85,7 +85,7 @@ const userConfig = fc.array(fc.tuple(fc.constantFrom(...PATHS), settingValue), {
 
 /** The config the router would run with, given that file (as loadConfig builds it). */
 function effective(user: Record<string, unknown>): AutorouterConfig {
-  return validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).config;
+  return validateConfig(user).config;
 }
 
 test("config: whatever a config file holds, the config the router runs with keeps its guarantees", () => {

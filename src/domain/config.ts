@@ -259,14 +259,14 @@ export const DEFAULT_CONFIG: AutorouterConfig = {
 };
 
 /** Objects merge recursively; arrays and scalars from `over` replace `base`. */
-export function deepMerge<T>(base: T, over: unknown): T {
-  if (!isRecord(base) || !isRecord(over)) return (over === undefined ? base : over) as T;
-  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+function deepMerge(base: unknown, over: unknown): unknown {
+  if (!isRecord(base) || !isRecord(over)) return over === undefined ? base : over;
+  const out: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(over)) {
     if (v === undefined) continue;
     out[k] = k in out ? deepMerge(out[k], v) : v;
   }
-  return out as T;
+  return out;
 }
 
 /** One thing validation found in a config, and what it did about it. */
@@ -382,11 +382,19 @@ function repairSections(target: object, schema: object, where: string, warnings:
   }
 }
 
-/** Validate+normalize a merged config. Never throws; invalid parts revert to defaults with warnings. */
-export function validateConfig(raw: AutorouterConfig): { config: AutorouterConfig; warnings: ConfigWarning[] } {
-  const w = unknownKeyWarnings(raw);
+/**
+ * The config a user's content makes: `user` (the parsed config file, or anything at all) over the
+ * defaults, every setting checked and normalized. Never throws; what is invalid reverts to the default
+ * with a warning.
+ */
+export function validateConfig(user: unknown): { config: AutorouterConfig; warnings: ConfigWarning[] } {
+  const merged = deepMerge(structuredClone(DEFAULT_CONFIG), isRecord(user) ? user : {});
+  const w = unknownKeyWarnings(merged);
+  if (!isRecord(user)) w.push(discarded("", "the config is not a JSON object, using the defaults"));
   const d = DEFAULT_CONFIG;
-  const c = structuredClone(raw);
+  // `merged` has the shape of a config wherever `user` agreed with the defaults; `repairSections` makes
+  // it so everywhere else before anything below reads a setting.
+  const c = merged as AutorouterConfig;
   repairSections(c, d, "", w);
 
   c.enabled = c.enabled !== false;

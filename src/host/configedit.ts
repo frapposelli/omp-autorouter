@@ -3,16 +3,7 @@
 // along: the default tier, the subagent mappings and its learned statistics.
 
 import type { AutorouterConfig, ChangeResult, ConfigChange, TierConfig } from "../domain/config.ts";
-import {
-  DEFAULT_CONFIG,
-  defaultSelect,
-  deepMerge,
-  setPath,
-  tierNameError,
-  unsetPath,
-  validateConfig,
-  warningText,
-} from "../domain/config.ts";
+import { defaultSelect, setPath, tierNameError, unsetPath, validateConfig, warningText } from "../domain/config.ts";
 import type { LearningState, TierStats } from "../domain/learning.ts";
 import { readUserConfig, writeUserConfig } from "../infra/configfile.ts";
 
@@ -89,7 +80,7 @@ export class ConfigEditor {
     const user = readUserConfig(file);
     // What the file says now, which is what edits must build on: `cfg()` can be older (a hand edit, another
     // session, or a config that failed to load and fell back to the defaults).
-    const effective = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).config;
+    const effective = validateConfig(user).config;
     if (change.kind !== "set" && change.kind !== "unset" && !sameTierNames(effective, this.deps.cfg())) {
       this.deps.reload();
       return {
@@ -105,7 +96,7 @@ export class ConfigEditor {
       user: structuredClone(user),
     };
     let scope: string;
-    const baseline = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user)).warnings;
+    const baseline = validateConfig(user).warnings;
     // `tiers.0.thinking` with no tiers in the file edits the effective tiers, not a list made of that one field.
     if (
       (change.kind === "set" || change.kind === "unset") &&
@@ -136,7 +127,7 @@ export class ConfigEditor {
       user.tiers = tiers;
       scope = "tiers";
     }
-    const { warnings } = validateConfig(deepMerge(structuredClone(DEFAULT_CONFIG), user));
+    const { warnings } = validateConfig(user);
     // A change that would make the router throw away a section, a tier or the tier list is refused rather
     // than written: the file would silently stop meaning what it says. What the file already had is not held against it.
     const before = new Set(baseline.map(warningText));
