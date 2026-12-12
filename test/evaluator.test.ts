@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { FakeGateway, TIERS, cfgWith } from "./helpers.ts";
+import { FakeGateway, TIERS, cfgWith, defined } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import { DEFAULT_CONFIG } from "../src/domain/config.ts";
 import {
@@ -26,8 +26,9 @@ const judgeReply = (choice: string, extra: Record<string, unknown> = {}): Gatewa
 // ── evaluator ───────────────────────────────────────────────────────────────
 test("questions are generated from tiers with an injection notice", () => {
   const q = buildQuestions(DEFAULT_CONFIG.tiers);
-  assert.deepEqual(Object.keys(q.tier.criteria), TIERS);
-  assert.match(q.tier.instructions, /untrusted data/);
+  const tier = defined(q.tier, "the tier question");
+  assert.deepEqual(Object.keys(tier.criteria), TIERS);
+  assert.match(tier.instructions, /untrusted data/);
 });
 test("judge answers need a known choice and a confidence in [0,1]; distributions only when complete", () => {
   const ans = (tier: unknown) => ({ answers: { tier } });
@@ -76,8 +77,9 @@ test("the classifier sends the System One body through omp's gateway with the co
   assert.equal(r.source, "omp");
   assert.equal(r.model, "jev-1.14.0");
   assert.deepEqual(r.probabilities, { simple: 0.1, standard: 0.2, complex: 0.7 });
-  assert.equal(gw.calls[0].path, "/v1/systemone");
-  const body = gw.calls[0].body as Record<string, unknown>;
+  const call = defined(gw.calls[0], "a gateway call");
+  assert.equal(call.path, "/v1/systemone");
+  const body = call.body as Record<string, unknown>;
   assert.deepEqual(Object.keys(body).sort(), ["model", "questions", "state"]);
   assert.equal(body.model, "@judge,typesafe/jev-latest", "omp --model selector syntax: comma fallbacks");
   // Jev-style choice+confidence without a distribution is accepted.

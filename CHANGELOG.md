@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   only), weighted by `learning.verifyWeight`.
 
 ### Changed
+- Indexing is checked (`noUncheckedIndexedAccess`): a tier, element or regex group that is not there is handled where
+  it is read. A tier edit with an index that names no tier is refused ("no such tier") instead of throwing, and
+  the policy with no tiers keeps the current model.
 - A turn that omp failed over to another model counts as a clean turn for its tier (it earns the clean-turn reward);
   the failure is charged to the model's circuit, which stays open for the cooldown. This was already so; it is now
   stated and tested.

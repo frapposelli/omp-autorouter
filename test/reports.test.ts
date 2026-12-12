@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { cellW } from "./helpers.ts";
+import { cellW, defined } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import type { Weave } from "../src/view/statusbar.ts";
 import type { StatusView } from "../src/view/statusview.ts";
@@ -37,11 +37,12 @@ test("report columns are sized in terminal cells: a wide-glyph model id is shown
     negative: 0,
   });
   const rows = plainRows(tierRows([view("a", "p/模型模型", "low"), view("b", "p/plain", "high")], false)).split("\n");
-  assert.ok(rows[0].includes("p/模型模型"), rows[0]);
+  const [first, second] = [defined(rows[0], "the first row"), defined(rows[1], "the second row")];
+  assert.ok(first.includes("p/模型模型"), first);
   const column = (row: string, word: string) => cells(row.slice(0, row.indexOf(word)));
-  assert.equal(column(rows[0], "low"), column(rows[1], "high"));
+  assert.equal(column(first, "low"), column(second, "high"));
   // Prices share one cell format wherever they are shown.
-  assert.ok(rows[0].includes("$3/Mtok") && rows[1].includes("$3/Mtok"));
+  assert.ok(first.includes("$3/Mtok") && second.includes("$3/Mtok"));
 });
 test("status chip: tier colors follow the thinking ladder, confidence meter, uncertain and ascii fallbacks", () => {
   const tag = { fg: (t: string, s: string) => `<${t}>${s}</>` };

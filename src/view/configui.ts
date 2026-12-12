@@ -49,7 +49,7 @@ const SAMPLES_LADDER = [1, 3, 5, 10, 20];
 const THINK_LEVELS: readonly ThinkingLevel[] = ["off", ...EFFORTS, "default"];
 /** omp's theme token for a level (`thinkingOff`, `thinkingXhigh`, …). */
 const thinkToken = (level: ThinkingLevel): string =>
-  level === "default" || level === "auto" ? "muted" : `thinking${level[0].toUpperCase()}${level.slice(1)}`;
+  level === "default" || level === "auto" ? "muted" : `thinking${level.charAt(0).toUpperCase()}${level.slice(1)}`;
 
 interface Item extends ItemActs {
   label: string;
@@ -79,7 +79,7 @@ const GROUPS: Array<{ section: Section; label: string; glyph: string }> = [
   { section: { kind: "learning" }, label: "Learning", glyph: "✦" },
 ];
 
-function step<T extends number>(list: readonly T[], cur: number, dir: -1 | 1): T {
+function step(list: readonly number[], cur: number, dir: -1 | 1): number {
   let i = 0;
   let best = Number.POSITIVE_INFINITY;
   list.forEach((v, k) => {
@@ -89,12 +89,12 @@ function step<T extends number>(list: readonly T[], cur: number, dir: -1 | 1): T
       i = k;
     }
   });
-  return list[clampIndex(i + dir, list.length)];
+  return list[clampIndex(i + dir, list.length)] ?? cur;
 }
 
 function cycle<T>(list: readonly T[], cur: T, dir: -1 | 1): T {
   const i = list.indexOf(cur);
-  return list[(i + dir + list.length) % list.length];
+  return list[(i + dir + list.length) % list.length] ?? cur;
 }
 
 const onOff = (b: boolean): Seg => seg(b ? "● on" : "○ off", b ? "success" : "dim");
@@ -149,9 +149,14 @@ export class ConfigUi {
     ];
   }
 
+  /** The section at `index`, clamped. `add` is always present, so it stands in for an empty list. */
+  private sectionAt(index: number): Section {
+    const all = this.sections();
+    return all[Math.min(index, all.length - 1)] ?? { kind: "add" };
+  }
+
   private current(): Section {
-    const s = this.sections();
-    return s[Math.min(this.nav.section, s.length - 1)];
+    return this.sectionAt(this.nav.section);
   }
 
   private commit(c: ConfigChange): void {
@@ -257,6 +262,7 @@ export class ConfigUi {
   private tierItems(index: number): Item[] {
     const cfg = this.host.cfg();
     const t = cfg.tiers[index];
+    if (!t) return [];
     const def = DEFAULT_CONFIG.tiers.find((d) => d.name === t.name);
     const tierAct = (patch: {
       model?: string[];
@@ -525,8 +531,7 @@ export class ConfigUi {
   }
 
   private itemsFor(section: number): Item[] {
-    const all = this.sections();
-    const s = all[Math.min(section, all.length - 1)];
+    const s = this.sectionAt(section);
     switch (s.kind) {
       case "tier":
         return this.tierItems(s.index);
@@ -650,6 +655,7 @@ export class ConfigUi {
       if (sel) this.leftSelRow = rows.length;
       if (s.kind === "tier") {
         const t = cfg.tiers[s.index];
+        if (!t) return;
         const tone = tierToken(s.index, cfg.tiers.length);
         const m = resolveTier(t, cfg, facade, { index: s.index, pool }).model;
         rows.push([cursor, seg("◈ ", tone), seg(t.name, sel ? tone : undefined), seg(m ? "" : "  ✗", "error")]);
@@ -674,11 +680,13 @@ export class ConfigUi {
     const rows: Row[] = [];
     if (s.kind === "tier") {
       const t = cfg.tiers[s.index];
-      rows.push(
-        [seg(` ◈ ${t.name}`, tierToken(s.index, cfg.tiers.length)), seg("  tier", "dim")],
-        [seg(` ${t.criteria}`, "dim")],
-      );
-      rows.push(this.previewRow(t, s.index));
+      if (t) {
+        rows.push(
+          [seg(` ◈ ${t.name}`, tierToken(s.index, cfg.tiers.length)), seg("  tier", "dim")],
+          [seg(` ${t.criteria}`, "dim")],
+        );
+        rows.push(this.previewRow(t, s.index));
+      }
     } else if (s.kind === "add") {
       rows.push(
         [seg(" + New tier", "success")],
@@ -745,6 +753,7 @@ export class ConfigUi {
     const index = this.nav.section;
     const cfg = this.host.cfg();
     const t = cfg.tiers[index];
+    if (!t) return [];
     const { text, cursor, purpose } = this.nav.editor;
     const glyphs = graphemes(text);
     const head: Row[] =
@@ -836,6 +845,7 @@ export class ConfigUi {
     const p = this.nav.picker;
     const index = this.nav.section;
     const t = this.host.cfg().tiers[index];
+    if (!t) return [];
     const entries = this.pickerEntries(this.nav);
     const cursor = clampIndex(p.cursor, entries.length);
     const rows: Row[] = [

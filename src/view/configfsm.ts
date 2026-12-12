@@ -88,12 +88,13 @@ export function parseKey(tok: string): Key {
   if (/^\x1b[^\x1b[O]$/u.test(tok)) return { name: "other" };
   const m = /^\x1b(?:\[([0-9;:?<=>]*)([~A-Za-z])|O([A-Za-z]))$/.exec(tok);
   if (m) {
-    const final = m[2] ?? m[3];
+    const final = m[2] ?? m[3] ?? "";
     const params = (m[1] ?? "").split(";");
     const [modField, eventField] = (params[1] ?? "").split(":");
     const mods = modField ? Math.max(0, Number.parseInt(modField, 10) - 1) : 0;
     if (eventField === "3") return { name: "other" };
-    const first = Number.parseInt((params[0] ?? "").split(":")[0], 10);
+    const [firstField = ""] = (params[0] ?? "").split(":");
+    const first = Number.parseInt(firstField, 10);
     let code: number | undefined;
     if (final === "u") code = first;
     else if (final === "~" && first === 27) code = Number.parseInt(params[2] ?? "", 10);

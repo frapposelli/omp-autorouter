@@ -54,6 +54,7 @@ export class StdioGateway implements GatewayTransport {
     try {
       // BUN_BE_BUN would turn the omp binary into the Bun CLI ("Script not found auth-gateway").
       const { BUN_BE_BUN: _bun, ...env } = this.env;
+      if (cmd === undefined) throw new Error("the command is empty");
       child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     } catch (err) {
       this.ready = undefined;

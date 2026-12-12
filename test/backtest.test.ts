@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { cfgWith, noLearning } from "./helpers.ts";
+import { cfgWith, defined, noLearning } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import { corpusBacktest, offlineBacktest } from "../src/domain/backtest.ts";
 
@@ -17,7 +17,7 @@ test("offline backtest reports changes caused by learned bias", () => {
     evaluator: "omp" as const,
     evaluatorModel: null,
     classified: choice,
-    confidence: probs[choice],
+    confidence: defined(probs[choice], `a probability for ${choice}`),
     probabilities: probs,
     bias: {},
     gates: {},
@@ -49,7 +49,7 @@ test("offline backtest reports changes caused by learned bias", () => {
   assert.equal(same.agree, 2);
   const shifted = offlineBacktest(ds, outs, cfg, { bias: { simple: -0.5, standard: 0.25, complex: 0.25 }, gates: {} });
   assert.equal(shifted.changed.length, 1);
-  assert.equal(shifted.changed[0].to, "standard");
+  assert.equal(shifted.changed[0]?.to, "standard");
   assert.equal(shifted.negativeChanged, 1);
 });
 test("corpus backtest builds a confusion matrix", async () => {

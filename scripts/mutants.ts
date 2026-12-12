@@ -83,10 +83,10 @@ const FAULTS: Fault[] = [
     caughtBy: PROPERTIES,
   },
   {
-    name: "policy: escalation goes past the highest tier",
+    name: "policy: escalation from the highest tier wraps to the lowest",
     file: POLICY,
-    from: "const up = tiers[Math.min(tiers.length - 1, tiers.indexOf(best) + 1)];",
-    to: "const up = tiers[tiers.indexOf(best) + 1];",
+    from: "const up = tiers[tiers.indexOf(best) + 1] ?? best;",
+    to: "const up = tiers[tiers.indexOf(best) + 1] ?? tiers[0];",
     caughtBy: PROPERTIES,
   },
   {
@@ -332,7 +332,13 @@ export async function plantFaults(faults: Fault[], say: (line: string) => void):
   try {
     // A test file that fails without any fault would "catch" everything.
     const testFiles = [...new Set(faults.map((f) => f.caughtBy))];
-    const clean = await Promise.all(testFiles.map((file, i) => passes(dirs[i % workers], file)));
+    const clean = await Promise.all(
+      testFiles.map((file, i) => {
+        const dir = dirs[i % workers];
+        if (dir === undefined) throw new Error(`no scratch copy for worker ${i % workers}`);
+        return passes(dir, file);
+      }),
+    );
     const broken = testFiles.filter((_, i) => !clean[i]);
     if (broken.length) {
       say(`These test files fail before any fault is planted: ${broken.join(", ")}. Run bun test first.`);

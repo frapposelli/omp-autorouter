@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { defined } from "./helpers.ts";
 
 const read = (file: string): string => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const manifest: unknown = JSON.parse(read("package.json"));
@@ -15,7 +16,7 @@ const workflow = read(".github/workflows/test.yml");
 
 test("release: the changelog's latest release is the package version, under an Unreleased section", () => {
   const headings = [...read("CHANGELOG.md").matchAll(/^## \[([^\]]+)\](?: - (\S+))?$/gm)].map((m) => ({
-    version: m[1],
+    version: defined(m[1], "a version"),
     date: m[2],
   }));
   assert.equal(headings[0]?.version, "Unreleased", "CHANGELOG.md starts with `## [Unreleased]`: new entries go there");
@@ -33,7 +34,9 @@ test("release: the changelog's latest release is the package version, under an U
 test("CI: actions are pinned to commits, Bun is the version the types are for, and every check runs", () => {
   const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*(\S+)(.*)$/gm)];
   assert.ok(uses.length > 0);
-  for (const [, action, rest] of uses) {
+  for (const use of uses) {
+    const action = defined(use[1], "an action");
+    const rest = defined(use[2], "the rest of the line");
     assert.match(
       action,
       /@[0-9a-f]{40}$/,
@@ -49,7 +52,7 @@ test("CI: actions are pinned to commits, Bun is the version the types are for, a
   assert.match(workflow, /^permissions:\n\s+contents: read$/m, "the workflow's token is read-only");
   // `bun run check` is what a contributor runs; CI runs the same steps one by one so a failure names its step.
   const steps = fromManifest("scripts", "check").split(" && ");
-  const ran = [...workflow.matchAll(/^\s*run:\s*(.+)$/gm)].map((m) => m[1].trim());
+  const ran = [...workflow.matchAll(/^\s*run:\s*(.+)$/gm)].map((m) => defined(m[1], "a command").trim());
   for (const step of steps)
     assert.ok(
       ran.includes(step),

@@ -6,6 +6,7 @@
 import { test } from "bun:test";
 import * as assert from "node:assert/strict";
 import type { CircuitState } from "../src/domain/breaker.ts";
+import { defined } from "./helpers.ts";
 import { CircuitBreaker } from "../src/domain/breaker.ts";
 
 const COOLDOWN = 1000;
@@ -151,7 +152,7 @@ test("circuit breaker: switched off, nothing opens and nothing is blocked, whate
     () => now,
   );
   eachSequence(4, (path) => {
-    const event = path[path.length - 1];
+    const event = defined(path[path.length - 1], "an event");
     if (event.type === "wait") now += event.ms;
     else if (event.type === "failure") assert.equal(breaker.failure(event.model, "retry"), false);
     else if (event.type === "success") breaker.success(event.model);
