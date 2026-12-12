@@ -3,7 +3,7 @@
 import type { ExtensionRender } from "@oh-my-pi/pi-coding-agent";
 import type { CorpusReport, LiveReport } from "../domain/backtest.ts";
 import { corpusBacktest, liveBacktest, offlineBacktest, rewardsById } from "../domain/backtest.ts";
-import { getPath, parseCliValue } from "../domain/config.ts";
+import { getPath, parseCliValue, type TierConfig } from "../domain/config.ts";
 import { ClassifierError } from "../domain/evaluator.ts";
 import { emptyLearning, replayOutcomes, tierParams } from "../domain/learning.ts";
 import type { CatalogModel } from "../domain/models.ts";
@@ -190,27 +190,29 @@ export class RouterCommands<M extends CatalogModel = HostModel> {
 
   /** Per-tier learning stats without model resolution. */
   private learnTiers(): TierView[] {
-    return this.router.cfg.tiers.map((t, i) => {
-      const st = this.router.learning.tiers.get(t.name);
-      return {
-        name: t.name,
-        rank: i,
-        candidates: t.model,
-        thinking: t.thinking,
-        bias: st?.bias ?? 0,
-        gate: st?.gate ?? 0,
-        n: st?.n ?? 0,
-        positive: st?.positive ?? 0,
-        negative: st?.negative ?? 0,
-      };
-    });
+    return this.router.cfg.tiers.map((t, i) => this.learnTier(t, i));
+  }
+
+  private learnTier(t: TierConfig, i: number): TierView {
+    const st = this.router.learning.tiers.get(t.name);
+    return {
+      name: t.name,
+      rank: i,
+      candidates: t.model,
+      thinking: t.thinking,
+      bias: st?.bias ?? 0,
+      gate: st?.gate ?? 0,
+      n: st?.n ?? 0,
+      positive: st?.positive ?? 0,
+      negative: st?.negative ?? 0,
+    };
   }
 
   tierViews(ctx: RouterContext<M>): TierView[] {
     const pool = buildPool(ctx.models.list(), this.router.cfg.models);
     const blocked = this.router.breaker.blocked();
-    return this.learnTiers().map((v, i) => {
-      const t = this.router.cfg.tiers[i];
+    return this.router.cfg.tiers.map((t, i) => {
+      const v = this.learnTier(t, i);
       const m = resolveTier(t, this.router.cfg, ctx.models, { index: i, pool, blocked }).model;
       return {
         ...v,

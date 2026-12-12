@@ -38,7 +38,7 @@ interface StructureEdit {
 
 /** Whether two configs have the same tiers, by name and order. */
 function sameTierNames(a: AutorouterConfig, b: AutorouterConfig): boolean {
-  return a.tiers.length === b.tiers.length && a.tiers.every((t, i) => t.name === b.tiers[i].name);
+  return a.tiers.length === b.tiers.length && a.tiers.every((t, i) => t.name === b.tiers[i]?.name);
 }
 
 /** Carry a tier's learned stats to another name (a rename, or its undo). */
@@ -120,6 +120,7 @@ export class ConfigEditor {
       const tiers = structuredClone(effective.tiers);
       const t = tiers[change.index];
       const p = change.patch;
+      if (!t) return { status: "refused", why: "no such tier" };
       if (p.model) t.model = p.model;
       if (p.thinking) t.thinking = p.thinking;
       if (p.criteria) t.criteria = p.criteria;
@@ -218,13 +219,14 @@ export class ConfigEditor {
         return undefined;
       }
       case "renameTier": {
-        const old = tiers[change.index]?.name;
-        if (old === undefined) return refused("no such tier");
+        const tier = tiers[change.index];
+        if (!tier) return refused("no such tier");
+        const old = tier.name;
         if (old === change.name) return { status: "unchanged" };
         const bad = tierNameError(change.name, names, change.index);
         if (bad) return refused(bad);
         const to = change.name;
-        tiers[change.index].name = to;
+        tier.name = to;
         retarget(old, to);
         this.deps.mutateLearning((s) => moveStats(s, old, to));
         if (undo) undo.learn = { kind: "rename", from: old, to };
@@ -234,7 +236,9 @@ export class ConfigEditor {
         if (tiers.length <= 2) return refused("the router needs at least 2 tiers");
         const [gone] = tiers.splice(change.index, 1);
         if (!gone) return refused("no such tier");
-        retarget(gone.name, tiers[Math.min(change.index, tiers.length - 1)].name);
+        const next = tiers[Math.min(change.index, tiers.length - 1)];
+        if (!next) return refused("no such tier");
+        retarget(gone.name, next.name);
         this.deps.mutateLearning((s) => {
           const stats = s.tiers.get(gone.name);
           if (!stats) return;
@@ -245,8 +249,11 @@ export class ConfigEditor {
       }
       case "moveTier": {
         const j = change.index + change.dir;
-        if (!tiers[change.index] || !tiers[j]) return { status: "unchanged" };
-        [tiers[change.index], tiers[j]] = [tiers[j], tiers[change.index]];
+        const a = tiers[change.index];
+        const b = tiers[j];
+        if (!a || !b) return { status: "unchanged" };
+        tiers[change.index] = b;
+        tiers[j] = a;
         return undefined;
       }
     }

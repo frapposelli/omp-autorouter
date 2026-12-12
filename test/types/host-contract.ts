@@ -7,7 +7,7 @@ import { resolveTier } from "../../src/domain/models.ts";
 import { DEFAULT_CONFIG } from "../../src/domain/config.ts";
 import { Autorouter } from "../../src/host/router.ts";
 import type { HostModel, RouterContext, RouterHost, RouterRegistrar } from "../../src/host/port.ts";
-import { mockHost } from "../helpers.ts";
+import { defined, mockHost } from "../helpers.ts";
 
 declare const pi: ExtensionAPI;
 declare const ctx: ExtensionContext;
@@ -21,7 +21,9 @@ const name: string = spawn.agent;
 void name;
 
 // Good: what the host's model facade resolves is the host's own model, accepted by setModel.
-const picked = resolveTier(DEFAULT_CONFIG.tiers[0], DEFAULT_CONFIG, ctx.models, { index: 0 }).model;
+const picked = resolveTier(defined(DEFAULT_CONFIG.tiers[0], "the first default tier"), DEFAULT_CONFIG, ctx.models, {
+  index: 0,
+}).model;
 if (picked) void pi.setModel(picked);
 
 // @ts-expect-error the router's catalog view of a model is not a host model: setModel needs the host's object.

@@ -207,6 +207,14 @@ test("policy: the selection is always one of the tiers or 'keep', with a confide
         assert.ok(s.adjustedConfidence >= s.gate, "a classified decision cleared its gate");
       }
       if (roll === undefined) assert.notEqual(s.reason, "explore", "no randomness given, no exploration");
+      if (s.reason === "uncertain:escalate") {
+        const from = TIERS.indexOf(s.adjustedChoice);
+        assert.equal(
+          s.tier,
+          TIERS[Math.min(TIERS.length - 1, from + 1)],
+          "escalate: one tier up, or stay on the top one",
+        );
+      }
       // Nothing learned and a bare answer from the judge: the answer stands as it was given.
       const bare = !policy.learning && c.probabilities === null && TIERS.includes(c.choice);
       if (bare && c.confidence > 1 / TIERS.length + 0.001) {

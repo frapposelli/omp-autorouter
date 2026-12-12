@@ -13,22 +13,22 @@ interface Feature {
   tryCommands: string[];
 }
 
-const backticked = (text: string): string[] => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+const backticked = (text: string): string[] => [...text.matchAll(/`([^`]+)`/g)].flatMap((m) => m[1] ?? []);
 
 /** The entries of the map: every `## ` section with its Code, Tests and Try lines. */
 export function parseFeatureMap(markdown: string): Feature[] {
   const features: Feature[] = [];
   for (const section of markdown.split(/^## /m).slice(1)) {
     const lines = section.split("\n");
-    const feature: Feature = { title: lines[0].trim(), code: [], tests: [], tryCommands: [] };
+    const feature: Feature = { title: lines[0]?.trim() ?? "", code: [], tests: [], tryCommands: [] };
     for (const line of lines) {
       if (line.startsWith("- Code:"))
-        for (const m of line.matchAll(/`([^`]+)`(?: \(([^)]*)\))?/g))
-          feature.code.push({ file: m[1], names: backticked(m[2] ?? "") });
+        for (const [, file, names] of line.matchAll(/`([^`]+)`(?: \(([^)]*)\))?/g))
+          if (file) feature.code.push({ file, names: backticked(names ?? "") });
       if (line.startsWith("- Tests:"))
         for (const part of line.slice("- Tests:".length).split(";")) {
           const file = backticked(part)[0];
-          if (file) feature.tests.push({ file, titles: [...part.matchAll(/"([^"]+)"/g)].map((m) => m[1]) });
+          if (file) feature.tests.push({ file, titles: [...part.matchAll(/"([^"]+)"/g)].flatMap((m) => m[1] ?? []) });
         }
       if (line.startsWith("- Try:")) feature.tryCommands.push(...backticked(line));
     }
@@ -39,7 +39,7 @@ export function parseFeatureMap(markdown: string): Feature[] {
 
 /** The names of the tests in a file: the first argument of each `test(`. */
 function testTitles(source: string): string[] {
-  return [...source.matchAll(/^\s*test\(\s*(["'`])(.+?)\1,/gm)].map((m) => m[2]);
+  return [...source.matchAll(/^\s*test\(\s*(["'`])(.+?)\1,/gm)].flatMap((m) => m[2] ?? []);
 }
 
 function filesUnder(repo: string, dir: string, suffix: RegExp): string[] {

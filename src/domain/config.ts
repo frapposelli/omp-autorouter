@@ -528,7 +528,7 @@ export function validateConfig(user: unknown): { config: AutorouterConfig; warni
     r.onUnavailable = "keep";
   }
   if (!c.tiers.some((t) => t.name === r.defaultTier)) {
-    const fb = c.tiers[Math.floor((c.tiers.length - 1) / 2)].name;
+    const fb = c.tiers[Math.floor((c.tiers.length - 1) / 2)]?.name ?? d.routing.defaultTier;
     w.push(adjusted("routing.defaultTier", `"${r.defaultTier}" is not a tier, using "${fb}"`));
     r.defaultTier = fb;
   }
@@ -713,25 +713,28 @@ export function getPath(obj: unknown, dotted: string): unknown {
 
 export function setPath(obj: Record<string, unknown>, dotted: string, value: unknown): void {
   const parts = splitPath(dotted);
+  const last = parts.pop();
+  if (last === undefined) throw new Error("empty config path");
   let cur: Record<string, unknown> = obj;
-  for (const [i, p] of parts.slice(0, -1).entries()) {
+  for (const [i, p] of parts.entries()) {
     const next = cur[p];
     // A missing container is an array when the segment after it is an index (tiers.0.name), else an object.
-    if (next === null || typeof next !== "object") cur[p] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+    if (next === null || typeof next !== "object") cur[p] = /^\d+$/.test(parts[i + 1] ?? last) ? [] : {};
     cur = cur[p] as Record<string, unknown>;
   }
-  cur[parts[parts.length - 1]] = value;
+  cur[last] = value;
 }
 
 export function unsetPath(obj: Record<string, unknown>, dotted: string): boolean {
   const parts = splitPath(dotted);
+  const last = parts.pop();
+  if (last === undefined) throw new Error("empty config path");
   let cur: unknown = obj;
-  for (const p of parts.slice(0, -1)) {
+  for (const p of parts) {
     if (cur === null || typeof cur !== "object" || !Object.hasOwn(cur, p)) return false;
     cur = (cur as Record<string, unknown>)[p];
   }
   if (cur === null || typeof cur !== "object") return false;
-  const last = parts[parts.length - 1];
   if (!Object.hasOwn(cur, last)) return false;
   // Removing a list item closes the gap instead of leaving a null that JSON would keep.
   if (Array.isArray(cur)) cur.splice(Number(last), 1);
@@ -784,17 +787,18 @@ export function tierNameError(name: string, names: readonly string[], selfIndex?
 
 /** Levenshtein distance, for "did you mean" suggestions. */
 function editDistance(a: string, b: string): number {
-  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const up = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+  const cols = b.split("").map((ch, j) => ({ ch, d: j + 1 }));
+  for (const [i, ca] of a.split("").entries()) {
+    let diag = i;
+    let left = i + 1;
+    for (const col of cols) {
+      const up = col.d;
+      left = Math.min(up + 1, left + 1, diag + (ca === col.ch ? 0 : 1));
+      col.d = left;
       diag = up;
     }
   }
-  return prev[b.length];
+  return cols.at(-1)?.d ?? a.length;
 }
 
 /** The known key closest to `key` (case-insensitive), when it is plausibly a typo of it. */

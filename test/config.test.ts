@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { TIERS, cfgWith, useSandbox } from "./helpers.ts";
+import { TIERS, cfgWith, defined, useSandbox } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -52,7 +52,10 @@ test("bad tiers fall back to defaults; bad values clamp with warnings", () => {
       ["routing.skipPatterns[0]", false],
     ],
   );
-  assert.equal(warningText(warnings[1]), "routing.minConfidence: 3 out of range [0, 1], clamped to 1");
+  assert.equal(
+    warningText(defined(warnings[1], "a second warning")),
+    "routing.minConfidence: 3 out of range [0, 1], clamped to 1",
+  );
 });
 test("custom tiers replace defaults; thinking validated", () => {
   const c = cfgWith({
@@ -94,7 +97,8 @@ test("tier names: one rule for the config file and the editor (24 characters, ca
       warnings.some((w) => warning.test(warningText(w))),
       warnings.map(warningText).join(" | "),
     );
-    assert.notEqual(tierNameError(list[2], ["fast", "deep"]), undefined, `the editor refuses ${list[2]} as well`);
+    const name = defined(list[2], "a third name");
+    assert.notEqual(tierNameError(name, ["fast", "deep"]), undefined, `the editor refuses ${name} as well`);
   }
   assert.equal(tierNameError(longest, ["fast", "deep"]), undefined);
   // Case is ignored both ways round: the capital may be in the name already taken.
@@ -113,7 +117,7 @@ test("thinking levels: every level in the one list validates; unknown model effo
       ],
       routing: { defaultTier: "a" },
     });
-    assert.equal(c.tiers[0].thinking, level);
+    assert.equal(c.tiers[0]?.thinking, level);
   }
   const odd: CatalogModel = {
     provider: "p",
@@ -156,7 +160,7 @@ test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () =
   fs.writeFileSync(f, "{nope");
   const r = loadConfig(f, {});
   assert.equal(r.config.enabled, true);
-  assert.match(r.warnings[0].message, /using defaults/);
+  assert.match(r.warnings[0]?.message ?? "", /using defaults/);
   assert.equal(loadConfig(f, { OMP_AUTOROUTER_DISABLED: "1" }).config.enabled, false);
   assert.equal(loadConfig(f, { OMP_AUTOROUTER_DISABLED: "0" }).config.enabled, true);
 });

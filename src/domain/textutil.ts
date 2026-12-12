@@ -54,7 +54,10 @@ const NOT_A_SECRET = /^(?:true|false|null|none|nil|undefined|yes|no|on|off)$/i;
 const NUMBER = /^\d+(?:\.\d+)?$/;
 
 /** The replacement for one ASSIGNMENT match and its four groups. */
-function redactAssignment(match: string, ...[keyword, rest, separator, value]: string[]): string {
+function redactAssignment(
+  match: string,
+  ...[keyword, rest, separator, value]: [string, string, string, string]
+): string {
   // "tokenizer: x", "secretary: y": the keyword is only the start of a longer lowercase word.
   if (/^[a-z]/.test(rest) && !/^s(?:$|[_-])/.test(rest)) return match;
   const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";

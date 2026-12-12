@@ -18,10 +18,10 @@ function at(value: unknown, ...path: string[]): unknown {
   return here;
 }
 
-function classify(task: string, tiers: string[]): { choice: string; confidence: number } {
+function classify(task: string, first: string, tiers: string[]): { choice: string; confidence: number } {
   const named = /tier:([\w-]+)/.exec(task)?.[1];
   const byLength =
-    task.length < 40 ? tiers[0] : task.length > 200 ? tiers[tiers.length - 1] : tiers[(tiers.length - 1) >> 1];
+    (task.length < 40 ? first : task.length > 200 ? tiers[tiers.length - 1] : tiers[(tiers.length - 1) >> 1]) ?? first;
   const confidence = Number(/confidence:([\d.]+)/.exec(task)?.[1] ?? 0.9);
   return { choice: named && tiers.includes(named) ? named : byLength, confidence };
 }
@@ -36,9 +36,10 @@ function answer(path: unknown, body: unknown): { status: number; body: unknown }
     };
   const criteria = at(body, "questions", "tier", "criteria");
   const tiers = isRecord(criteria) ? Object.keys(criteria) : [];
-  if (!tiers.length) return { status: 400, body: { error: { message: "no tiers in the question" } } };
+  const [first] = tiers;
+  if (first === undefined) return { status: 400, body: { error: { message: "no tiers in the question" } } };
   const task = at(body, "state", "current_task");
-  const { choice, confidence } = classify(typeof task === "string" ? task : "", tiers);
+  const { choice, confidence } = classify(typeof task === "string" ? task : "", first, tiers);
   const rest = (1 - confidence) / Math.max(1, tiers.length - 1);
   return {
     status: 200,

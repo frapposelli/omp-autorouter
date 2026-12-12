@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { CATALOG, SAVED, cellW, cfgWith, facade, flush, key, lcg, mockHost, useSandbox } from "./helpers.ts";
+import { CATALOG, SAVED, cellW, cfgWith, defined, facade, flush, key, lcg, mockHost, useSandbox } from "./helpers.ts";
 import type { FakeContext } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -19,6 +19,10 @@ import { errorMessage } from "../src/domain/textutil.ts";
 const box = useSandbox();
 /** The `/router` commands of a router. */
 const commands = (router: Autorouter<CatalogModel>) => new RouterCommands(router);
+/** The first line of a rendered screen: the breadcrumb. */
+const head = (lines: string[]) => defined(lines[0], "a title row");
+/** A random element, drawn with `rnd()` in [0, 1). */
+const pick = <T>(items: readonly T[], rnd: () => number) => defined(items[Math.floor(rnd() * items.length)], "a pick");
 
 const ALL_KEYS = [
   "\x1b[A",
@@ -62,7 +66,7 @@ function stubEnv(sections: number, itemCounts: number[], specCount: (q: string) 
     canUndo: () => canUndo,
     sections: () => sections,
     items: (nav) =>
-      Array.from({ length: itemCounts[nav.section % itemCounts.length] }, (_, i) =>
+      Array.from({ length: defined(itemCounts[nav.section % itemCounts.length], "an item count") }, (_, i) =>
         i % 4 === 0
           ? { enter: { type: "openPicker" as const } }
           : i % 4 === 3
@@ -112,9 +116,10 @@ function mouseUi() {
     const rows = screen();
     const row = rows.findIndex((r, i) => i > 0 && r.includes(text));
     assert.ok(row > 0, `no row with "${text}" in:\n${rows.join("\n")}`);
-    ui.handleMouse({ row, col: [...rows[row].slice(0, rows[row].indexOf(text))].length, button, action: "press" });
+    const line = defined(rows[row], "the row with the text");
+    ui.handleMouse({ row, col: [...line.slice(0, line.indexOf(text))].length, button, action: "press" });
   };
-  const crumb = () => screen()[0];
+  const crumb = () => head(screen());
   return { ui, changes, state, screen, click, crumb };
 }
 /** An editor over the default config with a stub host; `over` replaces host members. */
@@ -209,7 +214,7 @@ test("config UI: keys edit tiers, pool and policy through the host and stay with
 });
 test("config UI: a tier that resolves to nothing says what became of each candidate", () => {
   const cfg = structuredClone(DEFAULT_CONFIG);
-  cfg.tiers[0].model = ["ghost/model", "@missing"];
+  defined(cfg.tiers[0], "tier 0").model = ["ghost/model", "@missing"];
   const ui = new ConfigUi(
     {
       cfg: () => cfg,
@@ -304,7 +309,7 @@ test("config UI: Esc backs out level by level, in every keyboard encoding", () =
         },
       },
     );
-    const crumb = () => ui.render(100)[0];
+    const crumb = () => head(ui.render(100));
     assert.match(crumb(), /Router models/, name);
     ui.handleInput(k.enter); // sections → items
     assert.match(crumb(), /Router › simple/, name);
@@ -331,7 +336,7 @@ test("config navigation: from any reachable state, at most three Esc presses clo
     const trace: string[] = [];
     let closed = false;
     for (let i = 0; i < 60 && !closed; i++) {
-      const key = ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)];
+      const key = pick(ALL_KEYS, rnd);
       trace.push(JSON.stringify(key));
       for (const tok of tokenize(key)) {
         const r = reduce(nav, parseKey(tok), env);
@@ -544,14 +549,19 @@ test("config UI: create, rename, reorder and delete a tier with keys and the mou
     { fg: (_t: string, s: string) => s },
     { size: () => ({ columns: 100, rows: 40 }), requestRender: () => {}, close: () => {} },
   );
-  const crumb = () => ui.render(100)[0];
+  const crumb = () => head(ui.render(100));
   const type = (s: string) => ui.handleInput(s);
   const downs = (n: number) => type("\x1b[B".repeat(n));
   const clickText = (text: string) => {
     const rows = ui.render(100);
     const row = rows.findIndex((r, i) => i > 0 && r.includes(text));
     assert.ok(row > 0, `no row "${text}"`);
-    ui.handleMouse({ row, col: rows[row].indexOf(text), button: "left", action: "press" });
+    ui.handleMouse({
+      row,
+      col: defined(rows[row], "the row with the text").indexOf(text),
+      button: "left",
+      action: "press",
+    });
   };
   downs(3); // the "New tier" section
   type("\r");
@@ -629,11 +639,14 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   const type = (s: string) => ui.handleInput(s);
   assert.ok(!screen().some((r) => r.includes("undo (")), "no undo button before any change");
   type("\r\x1b[B\x1b[B\x1b[C"); // simple › Thinking → next level
-  const thinking = router.cfg.tiers[0].thinking;
-  assert.notEqual(thinking, DEFAULT_CONFIG.tiers[0].thinking);
+  const thinking = defined(router.cfg.tiers[0], "tier 0").thinking;
+  assert.notEqual(thinking, defined(DEFAULT_CONFIG.tiers[0], "default tier 0").thinking);
   assert.ok(screen().some((r) => r.includes("↶ undo (1)")));
   type("u");
-  assert.equal(router.cfg.tiers[0].thinking, DEFAULT_CONFIG.tiers[0].thinking);
+  assert.equal(
+    defined(router.cfg.tiers[0], "tier 0").thinking,
+    defined(DEFAULT_CONFIG.tiers[0], "default tier 0").thinking,
+  );
   assert.ok(screen().some((r) => r.includes("undid: simple: thinking")));
   type("u"); // nothing left
   assert.ok(screen().some((r) => r.includes("nothing to undo")));
@@ -644,9 +657,9 @@ test("config UI: u and the footer button undo the last change; the cursor surviv
   const rows = screen();
   const row = rows.findIndex((r) => r.includes("↶ undo"));
   assert.ok(row > 0);
-  ui.handleMouse({ row, col: rows[row].indexOf("↶"), button: "left", action: "press" });
+  ui.handleMouse({ row, col: defined(rows[row], "the undo row").indexOf("↶"), button: "left", action: "press" });
   assert.equal(router.cfg.tiers.length, 3);
-  assert.match(screen()[0], /Router models/, "back on the section list: the new tier's page no longer exists");
+  assert.match(head(screen()), /Router models/, "back on the section list: the new tier's page no longer exists");
   assert.ok(screen().every((r) => cellW(r) <= 100));
   router.config.endHistory();
 });
@@ -693,7 +706,7 @@ test("config UI: a short terminal still reaches every section, keeps the help an
   const judgeRow = listed.findIndex((r) => r.slice(0, 26).includes("Judge"));
   assert.ok(judgeRow > 0);
   ui.handleMouse({ row: judgeRow, col: 5, button: "left", action: "press" });
-  assert.match(screen()[0], /Router › Judge/, "a click lands on the section drawn on that row after scrolling");
+  assert.match(head(screen()), /Router › Judge/, "a click lands on the section drawn on that row after scrolling");
   void row;
   void changes;
   // tier page in a short terminal: help line and a warning message stay inside the panel
@@ -933,7 +946,7 @@ test("editor: configure() always ends the undo history, falls back when the node
     "the reason the node view was not used is logged",
   );
   assert.equal(saved, 1);
-  assert.equal(router.cfg.tiers[2].thinking, "xhigh");
+  assert.equal(defined(router.cfg.tiers[2], "tier 2").thinking, "xhigh");
   assert.equal(router.config.undoDepth(), 0);
 
   // 3. the editor itself throws (model catalog unavailable mid-session): it closes, says why, and cleans up
@@ -1092,18 +1105,23 @@ test("editor: undo by footer click while the criteria editor is open cannot save
   ui.handleInput("\x1b[C"); // simple up again: [standard, simple, complex], cursor follows to index 1
   ui.handleInput("\x1b[A".repeat(7)); // Rank (item 8) → Criteria (item 1)
   ui.handleInput("\r");
-  assert.match(screen()[0], /simple › Criteria/);
+  assert.match(head(screen()), /simple › Criteria/);
   ui.handleInput("XYZ");
   const rows = screen();
   const footer = rows.findIndex((r) => r.includes("↶ undo"));
-  ui.handleMouse({ row: footer, col: rows[footer].indexOf("↶"), button: "left", action: "press" });
+  ui.handleMouse({
+    row: footer,
+    col: defined(rows[footer], "the undo row").indexOf("↶"),
+    button: "left",
+    action: "press",
+  });
   assert.deepEqual(
     router.cfg.tiers.map((x) => x.name),
     ["simple", "standard", "complex"],
     "the move was undone",
   );
   assert.doesNotMatch(
-    screen()[0],
+    head(screen()),
     /Criteria/,
     "the editor was left, so Enter cannot save its text onto whichever tier is at that index now",
   );
@@ -1144,7 +1162,7 @@ test("config UI against the real router: random key and mouse storms keep the co
     router.config.beginHistory();
     const rnd = lcg(seed * 104729);
     let closed = false;
-    const rows = [14, 20, 30, 40][seed % 4];
+    const rows = defined([14, 20, 30, 40][seed % 4], "a height");
     const ui = new ConfigUi(
       {
         cfg: () => router.cfg,
@@ -1166,20 +1184,20 @@ test("config UI against the real router: random key and mouse storms keep the co
         },
       },
     );
-    const width = [24, 50, 64, 100][seed % 4];
+    const width = defined([24, 50, 64, 100][seed % 4], "a width");
     const trace: string[] = [];
     for (let i = 0; i < 120 && !closed; i++) {
       if (rnd() < 0.3) {
         const ev = {
           row: Math.floor(rnd() * (rows - 2)),
           col: Math.floor(rnd() * width),
-          button: ["left", "left", "right", "wheel-up", "wheel-down"][Math.floor(rnd() * 5)],
+          button: pick(["left", "left", "right", "wheel-up", "wheel-down"], rnd),
           action: "press",
         };
         trace.push(JSON.stringify(ev));
         ui.handleMouse(ev);
       } else {
-        const k = keys[Math.floor(rnd() * keys.length)];
+        const k = pick(keys, rnd);
         trace.push(JSON.stringify(k));
         ui.handleInput(k);
       }
@@ -1236,16 +1254,16 @@ test("config UI: random key storms never throw, never overflow the width, and Es
         },
       },
     );
-    const width = [24, 50, 64, 100][seed % 4];
+    const width = defined([24, 50, 64, 100][seed % 4], "a width");
     for (let i = 0; i < 80 && !closed; i++) {
       if (rnd() < 0.3)
         ui.handleMouse({
           row: Math.floor(rnd() * 28),
           col: Math.floor(rnd() * 100),
-          button: ["left", "right", "wheel-up", "wheel-down", "middle"][Math.floor(rnd() * 5)],
+          button: pick(["left", "right", "wheel-up", "wheel-down", "middle"], rnd),
           action: rnd() < 0.8 ? "press" : "release",
         });
-      else ui.handleInput(ALL_KEYS[Math.floor(rnd() * ALL_KEYS.length)] + (rnd() < 0.2 ? "x" : ""));
+      else ui.handleInput(pick(ALL_KEYS, rnd) + (rnd() < 0.2 ? "x" : ""));
       for (const line of ui.render(width)) assert.ok(cellW(line) <= width, `row too wide at ${width} (seed ${seed})`);
     }
     for (let i = 0; i < 3 && !closed; i++) ui.handleInput("\x1b");

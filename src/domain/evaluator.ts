@@ -72,8 +72,9 @@ export function validateJudgeAnswer(
       ? payload.answers.tier.probabilities
       : undefined;
   if (!isRecord(p) || !tiers.every((t) => isProb(p[t]))) return { ...a, probabilities: null };
-  const probs = Object.fromEntries(tiers.map((t) => [t, p[t] as number]));
-  const sum = tiers.reduce((s, t) => s + probs[t], 0);
+  const pairs = tiers.map((t): [string, number] => [t, p[t] as number]);
+  const probs = Object.fromEntries(pairs);
+  const sum = pairs.reduce((s, [, v]) => s + v, 0);
   return { ...a, probabilities: Math.abs(sum - 1) <= 1e-6 ? probs : null };
 }
 

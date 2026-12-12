@@ -6,6 +6,7 @@ import {
   SAVED,
   cellW,
   cfgWith,
+  defined,
   flush,
   key,
   mockHost,
@@ -84,7 +85,7 @@ test("integration: input routes to tier model + thinking; dedupes before_agent_s
     ],
   );
   assert.equal(log.decisions.length, 2);
-  assert.equal(log.decisions[0].excerpt, undefined, "no prompt text logged by default");
+  assert.equal(log.decisions[0]?.excerpt, undefined, "no prompt text logged by default");
   assert.equal(m.host.entries.length, 2);
 
   const fb = commands(router).feedback(false, "too weak");
@@ -441,8 +442,8 @@ test("/router config set: seeds tiers from the effective ones, refuses changes t
     "all three tiers were written, not a list holding one field",
   );
   assert.equal(getPath(file(), "tiers.0.thinking"), "high");
-  assert.equal(router.cfg.tiers[0].thinking, "high");
-  assert.equal(router.cfg.tiers[1].name, "standard", "the other tiers are untouched");
+  assert.equal(router.cfg.tiers[0]?.thinking, "high");
+  assert.equal(router.cfg.tiers[1]?.name, "standard", "the other tiers are untouched");
   const before = fs.readFileSync(box.configFile, "utf8");
   for (const bad of [
     ["set", "tiers", "5"],
@@ -550,10 +551,10 @@ test("circuit breaker: retries on the router's model open the circuit; routing t
   assert.equal(router.breaker.state("local/qwen"), "closed");
   assert.equal(outcomesLog(), retriesBefore, "and the routed tier is not charged for it either");
   router.onRetry("local/qwen", m.ctx);
-  assert.equal(router.breaker.snapshot()[0].failures, 1);
+  assert.equal(router.breaker.snapshot()[0]?.failures, 1);
   assert.equal(outcomesLog(), retriesBefore + 1, "the retry of the router's own pick is logged (stats only)");
   router.onRetry("local/qwen", m.ctx);
-  assert.equal(router.breaker.snapshot()[0].failures, 1, "one failure per routed turn");
+  assert.equal(router.breaker.snapshot()[0]?.failures, 1, "one failure per routed turn");
   await router.route("rename the variable bar to baz in helpers", m.ctx, "input");
   router.onFallback(m.ctx, { from: "some/other-model" });
   assert.equal(
@@ -846,11 +847,9 @@ test("judge scoring (opt-in): verdicts become rewards; insufficient shifts bias 
       state: { current_task: string; recent_messages: Array<{ content: string }> };
     };
     assert.ok(b.questions.verdict && !b.questions.tier);
-    assert.match(b.state.recent_messages[0].content, /the answer/);
-    assert.ok(
-      !b.state.recent_messages[0].content.includes("AKIAABCDEFGHIJKLMNOP"),
-      "the answer is redacted before the judge sees it",
-    );
+    const answer = defined(b.state.recent_messages[0], "the answer message");
+    assert.match(answer.content, /the answer/);
+    assert.ok(!answer.content.includes("AKIAABCDEFGHIJKLMNOP"), "the answer is redacted before the judge sees it");
     assert.ok(!b.state.current_task.includes("sk-abcdefghijklmnopqrstuv"), "prompt redacted");
     return {
       status: 200,
@@ -1105,7 +1104,7 @@ test("editor changes build on the file, not on stale memory; undo refuses when t
   );
   // With memory and file in step again, the edit applies on top of the file's own tiers.
   assert.equal(router.config.apply({ kind: "tier", index: 3, patch: { thinking: "high" } }).status, "saved");
-  assert.equal((getPath(readUserConfig(box.configFile), "tiers") as Array<{ thinking: string }>)[3].thinking, "high");
+  assert.equal((getPath(readUserConfig(box.configFile), "tiers") as Array<{ thinking: string }>)[3]?.thinking, "high");
   // Settings by path are not tier-list edits: they never go stale.
   fs.writeFileSync(box.configFile, JSON.stringify({ tiers: tiers(["alpha", "beta", "gamma"]) }));
   assert.equal(router.config.apply({ kind: "set", path: "routing.minConfidence", value: 0.7 }).status, "saved");

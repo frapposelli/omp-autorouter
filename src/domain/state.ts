@@ -100,8 +100,8 @@ export function buildState(opts: {
   const overhead = 32; // {"role":"assistant","content":""},
   let remaining = budget - stateCost(state);
   const picked: RecentMessage[] = [];
-  for (let i = recent.length - 1; i >= 0 && remaining > overhead + 40; i--) {
-    const m = recent[i];
+  for (const m of recent.toReversed()) {
+    if (remaining <= overhead + 40) break;
     const room = Math.min(RECENT_EACH_MAX, remaining - overhead);
     const content = fitText(redact(m.content), room);
     if (!content) break;

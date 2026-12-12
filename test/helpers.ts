@@ -297,13 +297,17 @@ export function mockHost(classifierChoice: () => string | Error) {
      * subset of its fields); `context` is anything, because one test hands the handlers a broken one.
      */
     emit: <E extends keyof HostEvents>(event: E, payload: Partial<HostEvents[E]>, context: unknown = ctx): unknown =>
-      handlers[event](payload, context),
+      defined(handlers[event], `a handler for ${event}`)(payload, context),
     /** Draw a stored message with the renderer the router registered for its type, without colors. */
     draw: (type: string, message: unknown, width: number): string[] | undefined =>
-      renderers[type](message, {}, { fg: (_token: string, text: string) => text })?.render(width),
+      defined(renderers[type], `a renderer for ${type}`)(
+        message,
+        {},
+        { fg: (_token: string, text: string) => text },
+      )?.render(width),
     /** Run a registered slash command. */
     command: (name: string, args: string, context: unknown = ctx): unknown =>
-      commands[name].handler(args, context as never),
+      defined(commands[name], `the command ${name}`).handler(args, context as never),
   };
 }
 /** What `mockHost` answers. */
@@ -360,4 +364,9 @@ export function viaJson(value: unknown): Record<string, unknown> {
   const raw: unknown = JSON.parse(JSON.stringify(value));
   if (!isRecord(raw)) throw new Error("not a JSON object");
   return raw;
+}
+/** `value`, which a test knows is there: an absent one fails the test saying what was expected, instead of a TypeError later. */
+export function defined<T>(value: T | undefined, what = "a value"): T {
+  if (value === undefined) throw new Error(`expected ${what}, found nothing`);
+  return value;
 }

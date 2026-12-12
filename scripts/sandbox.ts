@@ -23,7 +23,10 @@ import { plainRows, storedRows } from "../src/view/report.ts";
 
 const REPO = path.resolve(import.meta.dirname, "..");
 /** omp as pinned in devDependencies: the version the type check is made against. */
-const PINNED_OMP = [process.execPath, path.join(REPO, "node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js")];
+const PINNED_OMP: [string, ...string[]] = [
+  process.execPath,
+  path.join(REPO, "node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"),
+];
 const READY_TIMEOUT_MS = 60_000;
 const REPLY_TIMEOUT_MS = 30_000;
 
@@ -64,7 +67,7 @@ export async function startSandbox(opts: SandboxOptions = {}): Promise<Sandbox> 
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(home);
   if (opts.config !== undefined) fs.writeFileSync(configFile, JSON.stringify(opts.config, null, 2));
-  const [exe, ...args] = opts.omp ?? PINNED_OMP;
+  const [exe = PINNED_OMP[0], ...args] = opts.omp ?? PINNED_OMP;
   // The pinned omp is a script: the runtime that runs this file runs it too, as Bun.
   const asBun = opts.omp ? {} : { BUN_BE_BUN: "1" };
   const child = spawn(

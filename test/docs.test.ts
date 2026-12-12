@@ -3,6 +3,7 @@
 
 import { test } from "bun:test";
 import * as assert from "node:assert/strict";
+import { defined } from "./helpers.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isRecord } from "../src/domain/textutil.ts";
@@ -21,16 +22,16 @@ function scripts(): string[] {
 function docProblems(file: string, text: string, known: string[]): string[] {
   const problems: string[] = [];
   for (const m of text.matchAll(/\bbun run ([a-z][\w:-]*)/g))
-    if (!known.includes(m[1]))
+    if (!known.includes(defined(m[1], "a script name")))
       problems.push(
         `${file}: "bun run ${m[1]}" is not a script in package.json (${known.join(", ")}). Name the command that exists, or add the script.`,
       );
   for (const m of text.matchAll(/`((?:src|test|e2e|scripts|docs|\.github)\/[\w./-]+)`/g))
-    if (!fs.existsSync(path.join(REPO, m[1])))
+    if (!fs.existsSync(path.join(REPO, defined(m[1], "a path"))))
       problems.push(`${file}: \`${m[1]}\` does not exist. Name the file that holds this now.`);
   // "`name` (`path`)" and "`name` in `path`": the name is to be found in that file.
   for (const m of text.matchAll(/`(\w+)`(?: \(| in )`((?:src|test|e2e|scripts)\/[\w./-]+)`/g)) {
-    const full = path.join(REPO, m[2]);
+    const full = path.join(REPO, defined(m[2], "a path"));
     if (fs.existsSync(full) && !new RegExp(`\\b${m[1]}\\b`).test(fs.readFileSync(full, "utf8")))
       problems.push(`${file}: \`${m[1]}\` is not in ${m[2]}. It was renamed or moved: name what replaced it.`);
   }
@@ -52,9 +53,9 @@ test("docs: a command, a path or a name that is gone is reported with what to do
   ].join("\n");
   const problems = docProblems("AGENTS.md", stale, scripts());
   assert.equal(problems.length, 3, problems.join("\n"));
-  assert.match(problems[0], /"bun run lint:debt" is not a script in package\.json/);
-  assert.match(problems[1], /`src\/domain\/gone\.ts` does not exist/);
-  assert.match(problems[2], /`pickTier` is not in src\/domain\/policy\.ts/);
+  assert.match(defined(problems[0], "a first problem"), /"bun run lint:debt" is not a script in package\.json/);
+  assert.match(defined(problems[1], "a second problem"), /`src\/domain\/gone\.ts` does not exist/);
+  assert.match(defined(problems[2], "a third problem"), /`pickTier` is not in src\/domain\/policy\.ts/);
 });
 
 test("docs: AGENTS.md stays short, and says what to do with a new rule instead of writing it there", () => {

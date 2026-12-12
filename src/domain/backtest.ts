@@ -101,12 +101,9 @@ async function pool<T, R>(
   fn: (item: T, i: number) => Promise<R>,
 ): Promise<R[]> {
   const out = new Array<R>(items.length);
-  let next = 0;
+  const entries = items.entries();
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i], i);
-    }
+    for (const [i, item] of entries) out[i] = await fn(item, i);
   });
   await Promise.all(workers);
   return out;
@@ -207,5 +204,5 @@ export async function corpusBacktest(
 export function percentile(xs: readonly number[], p: number): number {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
-  return s[clampIndex(Math.ceil((p / 100) * s.length) - 1, s.length)];
+  return s[clampIndex(Math.ceil((p / 100) * s.length) - 1, s.length)] ?? 0;
 }

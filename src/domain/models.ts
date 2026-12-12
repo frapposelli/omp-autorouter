@@ -110,8 +110,10 @@ function latestOnly<M extends CatalogModel>(models: readonly M[]): M[] {
 export function sizeHint(id: string): number | undefined {
   const m = /(?:^|[^a-z0-9.])(\d+(?:\.\d+)?)([bm])(?![a-z0-9])/i.exec(id);
   if (!m) return undefined;
-  const n = Number.parseFloat(m[1]);
-  return m[2].toLowerCase() === "b" ? n : n / 1000;
+  const [, num, unit] = m;
+  if (num === undefined || unit === undefined) return undefined;
+  const n = Number.parseFloat(num);
+  return unit.toLowerCase() === "b" ? n : n / 1000;
 }
 
 /** Ascending capability: price, then parameter count when both ids name one, then newer revision, shorter id, larger context. */
@@ -184,11 +186,12 @@ function autoPick<M extends CatalogModel>(
   { needs, blocked }: ResolveLimits,
 ): M | undefined {
   const eligible = applySelect(pool, s).filter((m) => fits(m, needs) && !blocked?.has(modelKey(m)));
-  if (!eligible.length) return undefined;
-  if (s.prefer === "cheapest") return eligible[0];
-  if (s.prefer === "best") return eligible[eligible.length - 1];
+  const [first] = eligible;
+  if (first === undefined) return undefined;
+  if (s.prefer === "cheapest") return first;
+  if (s.prefer === "best") return eligible.at(-1);
   const target = count > 1 ? Math.round((index * (pool.length - 1)) / (count - 1)) : pool.length - 1;
-  let best = eligible[0];
+  let best = first;
   let bestDist = Number.POSITIVE_INFINITY;
   for (const m of eligible) {
     const d = Math.abs(pool.indexOf(m) - target);
@@ -269,11 +272,12 @@ export function effectiveThinking(level: ThinkingLevel, m: CatalogModel): Thinki
   if (level === "default" || level === "auto") return level;
   if (m.reasoning === false) return "default";
   const efforts = (m.thinking?.efforts ?? []).filter(isEffort);
-  if (!efforts.length) return level;
-  if (level === "off") return m.thinking?.requiresEffort ? efforts[0] : "off";
+  const [lowest] = efforts;
+  if (lowest === undefined) return level;
+  if (level === "off") return m.thinking?.requiresEffort ? lowest : "off";
   if (efforts.includes(level)) return level;
   const want = EFFORTS.indexOf(level);
-  let best = efforts[0];
+  let best = lowest;
   let bestDist = Number.POSITIVE_INFINITY;
   for (const e of efforts) {
     const i = EFFORTS.indexOf(e);

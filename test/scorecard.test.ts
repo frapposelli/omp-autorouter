@@ -6,7 +6,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { measureLimited, readLimits, scorecardProblems } from "../scripts/scorecard.ts";
-import { useSandbox } from "./helpers.ts";
+import { defined, useSandbox } from "./helpers.ts";
 
 const box = useSandbox();
 
@@ -41,11 +41,11 @@ test("scorecard: each escape hatch is counted, and what is not one is not", () =
 test("scorecard: over a limit says what to use instead; under one says to tighten it; at the limit is quiet", () => {
   const limits = { typeAssertions: 18, nonNullAssertions: 0, explicitAny: 0, silentCatches: 14, largeSourceFiles: 4 };
   assert.deepEqual(scorecardProblems(limits, limits), []);
-  const [over] = scorecardProblems({ ...limits, typeAssertions: 19 }, limits);
+  const over = defined(scorecardProblems({ ...limits, typeAssertions: 19 }, limits)[0], "an over-limit problem");
   assert.match(over, /^19 type assertions .*; the limit is 18 \(scorecard\.json, "typeAssertions"\)/);
   assert.match(over, /Narrow instead: a type guard .* a parser .*`satisfies`/);
   assert.match(over, /raise the limit by hand in the same PR and say why/);
-  const [under] = scorecardProblems({ ...limits, silentCatches: 12 }, limits);
+  const under = defined(scorecardProblems({ ...limits, silentCatches: 12 }, limits)[0], "an under-limit problem");
   assert.match(
     under,
     /^12 `catch` blocks .* under the limit of 14: an improvement\. Run `bun run scorecard --tighten`/,

@@ -15,7 +15,7 @@ const box = useSandbox();
 
 /** The words after `/router` in the help: `on|off` is two of them. */
 function helpSubcommands(): string[] {
-  const words = [...plainRows(helpRows()).matchAll(/^\s*\/router ([a-z|]+)/gm)].flatMap((m) => m[1].split("|"));
+  const words = [...plainRows(helpRows()).matchAll(/^\s*\/router ([a-z|]+)/gm)].flatMap((m) => m[1]?.split("|") ?? []);
   return [...new Set(words)];
 }
 

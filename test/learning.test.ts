@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { TIERS, cfgWith, noLearning, viaJson } from "./helpers.ts";
+import { TIERS, cfgWith, defined, noLearning, viaJson } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import { corpusBacktest, liveBacktest, offlineBacktest } from "../src/domain/backtest.ts";
 import { isReservedName, tierNameError, validateConfig, warningText } from "../src/domain/config.ts";
@@ -44,12 +44,12 @@ test("learning: no update before minSamples, then bias shifts and re-centers", (
   const s = emptyLearning();
   applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
   applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
-  assert.equal(s.tiers.get("simple")!.bias, 0);
+  assert.equal(defined(s.tiers.get("simple"), "the simple tier's state").bias, 0);
   applyReward(s, cfg, { tier: "simple", reward: -1, source: "explicit", ts: 0 });
   const p = tierParams(s, cfg);
-  assert.ok(p.bias.simple < 0);
-  assert.ok(Math.abs(TIERS.reduce((a, t) => a + p.bias[t], 0)) < 1e-9, "biases re-centered");
-  assert.ok(p.gates.simple > 0);
+  assert.ok(defined(p.bias.simple, "simple's bias") < 0);
+  assert.ok(Math.abs(TIERS.reduce((a, t) => a + defined(p.bias[t], `${t}'s bias`), 0)) < 1e-9, "biases re-centered");
+  assert.ok(defined(p.gates.simple, "simple's gate") > 0);
   // Borderline simple/standard now resolves upward.
   const c = { choice: "simple", confidence: 0.5, probabilities: { simple: 0.5, standard: 0.45, complex: 0.05 } };
   assert.equal(select(c, cfg, p, () => 1).tier, "standard");
@@ -129,7 +129,10 @@ test("reserved names cannot become tiers, and file-supplied keys never reach Obj
 
   // Learning: a hostile state file and a tier list that somehow holds a reserved name do no harm.
   const cfg = cfgWith({ learning: { minSamples: 0 } });
-  const hostile = { ...cfg, tiers: [...cfg.tiers, { ...cfg.tiers[2], name: "constructor" }] };
+  const hostile = {
+    ...cfg,
+    tiers: [...cfg.tiers, { ...defined(cfg.tiers[2], "the third tier"), name: "constructor" }],
+  };
   const s = parseLearning(
     JSON.parse(
       '{"v":1,"updatedAt":1,"tiers":{"constructor":{"bias":9,"gate":9,"n":9},"__proto__":{"bias":9},"complex":{"bias":0.2,"gate":0.1,"n":3,"rewardSum":0,"positive":0,"negative":0}}}',
@@ -284,18 +287,18 @@ test("judge verdicts are directional and cannot ratchet gates", () => {
   assert.ok(s.tiers.get("standard")!.bias < 0 && s.tiers.get("complex")!.bias > 0, "insufficient shifts up");
   assert.equal(s.tiers.get("simple")?.bias ?? 0, 0);
   applyReward(s, cfg, { tier: "standard", reward: -0.5, source: "judge_overkill", ts: 0 });
-  assert.ok(s.tiers.get("simple")!.bias > 0, "overkill shifts down");
+  assert.ok(defined(s.tiers.get("simple"), "the simple tier's state").bias > 0, "overkill shifts down");
   // Mixed verdicts, many times: gates stay bounded, bias stays bounded and zero-sum.
   const mix = ["judge_insufficient", "judge_overkill", "judge_ok", "judge_ok", "judge_ok"] as const;
   for (let i = 0; i < 2000; i++) {
-    const tier = TIERS[i % 3];
-    const src = mix[i % 5];
+    const tier = defined(TIERS[i % 3], "a tier");
+    const src = defined(mix[i % 5], "a verdict");
     applyReward(s, cfg, { tier, reward: src === "judge_ok" ? 0.1 : -0.5, source: src, ts: 0 });
   }
   const p = tierParams(s, cfg);
   for (const t of TIERS)
     assert.ok(
-      p.gates[t] === 0 && Math.abs(p.bias[t]) <= cfg.learning.maxBias,
+      p.gates[t] === 0 && Math.abs(defined(p.bias[t], `${t}'s bias`)) <= cfg.learning.maxBias,
       `${t} gate ${p.gates[t]} bias ${p.bias[t]}`,
     );
   // An explicit negative still raises the gate; judge_ok then decays it.

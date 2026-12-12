@@ -360,7 +360,7 @@ const check = async (name: string, lint: () => Promise<ESLint.LintResult[]>, err
       errors.length,
       `expected ${errors.length} message(s), got:\n${messages.join("\n") || "(none)"}`,
     );
-    errors.forEach((pattern, i) => assert.match(messages[i], pattern));
+    errors.forEach((pattern, i) => assert.match(messages[i] ?? "", pattern));
     console.log(`ok   ${name}`);
   } catch (err) {
     failed++;

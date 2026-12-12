@@ -37,12 +37,12 @@ function adjust(
   dist: Record<string, number>,
   bias: Record<string, number>,
   tiers: readonly string[],
-): Record<string, number> {
-  const logits = tiers.map((t) => Math.log(Math.max(dist[t] ?? 0, 1e-9)) + (bias[t] ?? 0));
-  const m = Math.max(...logits);
-  const ex = logits.map((l) => Math.exp(l - m));
-  const z = ex.reduce((a, b) => a + b, 0);
-  return Object.fromEntries(tiers.map((t, i) => [t, ex[i] / z]));
+): Map<string, number> {
+  const logits = tiers.map((t): [string, number] => [t, Math.log(Math.max(dist[t] ?? 0, 1e-9)) + (bias[t] ?? 0)]);
+  const m = Math.max(...logits.map(([, l]) => l));
+  const ex = logits.map(([t, l]): [string, number] => [t, Math.exp(l - m)]);
+  const z = ex.reduce((a, [, e]) => a + e, 0);
+  return new Map(ex.map(([t, e]) => [t, e / z]));
 }
 
 /**
@@ -58,12 +58,29 @@ export function select(
   const tiers = cfg.tiers.map((t) => t.name);
   const useLearning = cfg.learning.enabled;
   const adj = adjust(distribution(c, tiers), useLearning ? params.bias : {}, tiers);
+  const [head, ...others] = adj;
+  if (!head)
+    return {
+      tier: null,
+      adjustedChoice: c.choice,
+      adjustedConfidence: 0,
+      gate: cfg.routing.minConfidence,
+      reason: "uncertain:keep",
+    };
   // Ties resolve to the higher tier (array order = ascending capability), matching the rubric.
-  let best = tiers[0];
-  for (const t of tiers) if (adj[t] >= adj[best]) best = t;
+  let [best, conf] = head;
+  for (const [t, p] of others) {
+    if (p >= conf) {
+      best = t;
+      conf = p;
+    }
+  }
   // Classifier's own pick wins exact ties to keep zero-bias behavior identical to the raw answer.
-  if (adj[c.choice] !== undefined && adj[c.choice] >= adj[best] - 1e-12) best = c.choice;
-  const conf = adj[best];
+  const chosen = adj.get(c.choice);
+  if (chosen !== undefined && chosen >= conf - 1e-12) {
+    best = c.choice;
+    conf = chosen;
+  }
   const gate = Math.max(cfg.routing.minConfidence, useLearning ? (params.gates[best] ?? 0) : 0);
 
   if (conf < gate) {
@@ -77,7 +94,7 @@ export function select(
         reason: "uncertain:default",
       };
     if (r === "escalate") {
-      const up = tiers[Math.min(tiers.length - 1, tiers.indexOf(best) + 1)];
+      const up = tiers[tiers.indexOf(best) + 1] ?? best;
       return { tier: up, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "uncertain:escalate" };
     }
     return { tier: null, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "uncertain:keep" };
@@ -87,7 +104,7 @@ export function select(
     const i = tiers.indexOf(best);
     const neighbors = [tiers[i - 1], tiers[i + 1]].filter((t): t is string => t !== undefined);
     if (neighbors.length) {
-      const pick = neighbors[Math.floor(rng() * neighbors.length) % neighbors.length];
+      const pick = neighbors[Math.floor(rng() * neighbors.length) % neighbors.length] ?? best;
       return { tier: pick, adjustedChoice: best, adjustedConfidence: conf, gate, reason: "explore" };
     }
   }

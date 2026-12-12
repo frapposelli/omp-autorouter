@@ -1,11 +1,15 @@
 import { test } from "bun:test";
-import { CATALOG, cfgWith, facade, key } from "./helpers.ts";
+import { CATALOG, cfgWith, defined, facade, key } from "./helpers.ts";
+import type { AutorouterConfig } from "../src/domain/config.ts";
 import * as assert from "node:assert/strict";
 import { validateConfig } from "../src/domain/config.ts";
 import { CircuitBreaker } from "../src/domain/breaker.ts";
 import { formatCandidate } from "../src/domain/codes.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import { buildPool, effectiveThinking, resolveTier, sizeHint } from "../src/domain/models.ts";
+
+const tierAt = (cfg: AutorouterConfig, i: number) => defined(cfg.tiers[i], `tier ${i}`);
+const catalogAt = (i: number) => defined(CATALOG[i], `catalog model ${i}`);
 
 test("pool: latest revision per family, dated snapshots dropped, ranked by price", () => {
   const pool = buildPool(CATALOG, cfgWith({}).models);
@@ -84,17 +88,18 @@ test("explicit candidate lists fall back past unresolvable or unauthenticated mo
   });
   // mid-1 resolves but is not in the authenticated list → skipped.
   const authed = CATALOG.filter((m) => m.id !== "mid-1");
-  const r = resolveTier(cfg.tiers[0], cfg, facade(authed), { index: 0 });
+  const r = resolveTier(tierAt(cfg, 0), cfg, facade(authed), { index: 0 });
   assert.equal(key(r.model), "cloud/top");
   assert.deepEqual(r.tried.map(formatCandidate), ["@missing (unavailable)", "cloud/mid-1 (unavailable)", "cloud/top"]);
   assert.equal(
-    key(resolveTier(cfg.tiers[1], cfg, facade(CATALOG, { "@fast": CATALOG[1] }), { index: 1 }).model),
+    key(resolveTier(tierAt(cfg, 1), cfg, facade(CATALOG, { "@fast": catalogAt(1) }), { index: 1 }).model),
     "local/qwen",
   );
-  assert.equal(resolveTier(cfg.tiers[1], cfg, facade(), { index: 1 }).via, "unresolved");
+  assert.equal(resolveTier(tierAt(cfg, 1), cfg, facade(), { index: 1 }).via, "unresolved");
 });
 test("thinking is clamped to each model's supported efforts", () => {
-  const [, qwen, gguf, , mid, top, plain] = CATALOG;
+  const [qwen, gguf, mid, top, plain] = [1, 2, 4, 5, 6].map(catalogAt);
+  assert.ok(qwen && gguf && mid && top && plain);
   assert.equal(effectiveThinking("off", qwen), "low", "requiresEffort");
   assert.equal(effectiveThinking("high", qwen), "xhigh", "nearest, ties up");
   assert.equal(effectiveThinking("max", mid), "high");
@@ -116,7 +121,7 @@ test("circuit breaker: opens after N failures in a row, half-opens after the coo
   assert.deepEqual([...b.blocked()], ["a/x"]);
   now += 9_999;
   assert.equal(b.state("a/x"), "open");
-  assert.equal(b.snapshot()[0].retryInMs, 1);
+  assert.equal(b.snapshot()[0]?.retryInMs, 1);
   now += 1;
   assert.equal(b.state("a/x"), "half-open");
   assert.deepEqual([...b.blocked()], [], "half-open allows the trial");
@@ -160,7 +165,7 @@ test("circuit breaker: blocked models are skipped; auto takes the nearest model 
   assert.equal(after[2], base[2], "other tiers keep their models");
   assert.notEqual(after[1], base[1]);
   assert.ok(after[1], "the tier still resolves, to the nearest pool model");
-  const pinned = { ...cfg.tiers[1], model: ["cloud/mid-2", "local/qwen"] };
+  const pinned = { ...tierAt(cfg, 1), model: ["cloud/mid-2", "local/qwen"] };
   const r = resolveTier(pinned, cfg, facade(), { index: 1, blocked: new Set(["cloud/mid-2"]) });
   assert.equal(key(r.model), "local/qwen");
   assert.deepEqual(r.tried.map(formatCandidate), ["cloud/mid-2 (circuit open)", "local/qwen"]);
@@ -171,10 +176,11 @@ test("circuit breaker: blocked models are skipped; auto takes the nearest model 
 });
 test("switch targets must fit the live context and attachments", () => {
   const cfg = cfgWith({});
-  const [, qwen, , , mid, top] = CATALOG;
+  const [qwen, mid, top] = [1, 4, 5].map(catalogAt);
+  assert.ok(qwen && mid && top);
   // 200K tokens in context: the 130K local models would force compaction → simple skips to a 1M-window model.
   const big = { contextTokens: 200_000, images: false };
-  assert.equal(key(resolveTier(cfg.tiers[0], cfg, facade(), { index: 0, needs: big }).model), "cloud/mid-2");
+  assert.equal(key(resolveTier(tierAt(cfg, 0), cfg, facade(), { index: 0, needs: big }).model), "cloud/mid-2");
   // Unknown window passes; an image turn skips text-only models.
   const withImages = [
     { ...qwen, input: ["text"] },
@@ -188,7 +194,7 @@ test("switch targets must fit the live context and attachments", () => {
     ],
   });
   const r = resolveTier(
-    imgCfg.tiers[0],
+    tierAt(imgCfg, 0),
     imgCfg,
     { list: () => withImages, resolve: (s: string) => withImages.find((m) => key(m) === s) },
     { index: 0, needs: { contextTokens: 10, images: true } },
@@ -196,14 +202,14 @@ test("switch targets must fit the live context and attachments", () => {
   assert.equal(key(r.model), "cloud/mid-2");
   assert.deepEqual(r.tried.map(formatCandidate), ["local/qwen (no image input)", "cloud/mid-2"]);
   // Every known window is too small; only cloud/top (window unknown) remains, and it is reasoning-capable.
-  const huge = resolveTier(cfg.tiers[2], cfg, facade(), {
+  const huge = resolveTier(tierAt(cfg, 2), cfg, facade(), {
     index: 2,
     needs: { contextTokens: 5_000_000, images: false },
   });
   assert.equal(key(huge.model), "cloud/top");
   const sized = CATALOG.map((m) => ({ ...m, contextWindow: m.contextWindow ?? 200_000 }));
   assert.equal(
-    resolveTier(cfg.tiers[2], cfg, facade(sized), { index: 2, needs: { contextTokens: 5_000_000, images: false } })
+    resolveTier(tierAt(cfg, 2), cfg, facade(sized), { index: 2, needs: { contextTokens: 5_000_000, images: false } })
       .model,
     undefined,
   );
@@ -212,11 +218,11 @@ test("the model the session is on never fails the context check (staying forces 
   const cfg = cfgWith({});
   // 110K tokens > 75% of qwen's 130K window, but the session is already on local/qwen.
   const needs = { contextTokens: 110_000, images: false, currentKey: "local/qwen" };
-  assert.equal(key(resolveTier(cfg.tiers[0], cfg, facade(), { index: 0, needs }).model), "local/qwen");
+  assert.equal(key(resolveTier(tierAt(cfg, 0), cfg, facade(), { index: 0, needs }).model), "local/qwen");
   // Image check still applies to the current model.
   const textOnly = CATALOG.map((m) => (m.id === "qwen" ? { ...m, input: ["text"] } : m));
   assert.notEqual(
-    key(resolveTier(cfg.tiers[0], cfg, facade(textOnly), { index: 0, needs: { ...needs, images: true } }).model),
+    key(resolveTier(tierAt(cfg, 0), cfg, facade(textOnly), { index: 0, needs: { ...needs, images: true } }).model),
     "local/qwen",
   );
 });

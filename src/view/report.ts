@@ -26,7 +26,7 @@ export function litCells(confidence: number): number {
 export function tierToken(rank: number, count: number): string {
   if (count <= 1) return "accent";
   const ladder = ["thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh"];
-  return ladder[Math.round((rank / (count - 1)) * (ladder.length - 1))];
+  return ladder[Math.round((rank / (count - 1)) * (ladder.length - 1))] ?? "accent";
 }
 
 /** One run of text. `c` is a theme foreground token; `fill` repeats `t` to the end of the row. */

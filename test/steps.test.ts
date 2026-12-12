@@ -13,7 +13,7 @@ import { Autorouter } from "../src/host/router.ts";
 import { Subagents } from "../src/host/subagents.ts";
 import { Verification } from "../src/host/verification.ts";
 import type { MockHost } from "./helpers.ts";
-import { cfgWith, key, mockHost, readLog, useSandbox } from "./helpers.ts";
+import { cfgWith, defined, key, mockHost, readLog, useSandbox } from "./helpers.ts";
 
 const box = useSandbox();
 
@@ -140,7 +140,7 @@ test("subagent classify: a dry run classifies and logs but spawns nothing elsewh
   subagents.noteTaskCall({ toolName: "task", toolCallId: "d2", input: { task: "Find the race in the scheduler" } });
   const down = await subagents.model({ agent: "task", modelRole: "task", parentToolCallId: "d2", itemIndex: 0 }, m.ctx);
   assert.equal(down?.model, "cloud/mid-2", "the default tier's model");
-  assert.match(readLog(box.stateDir).decisions[1].reason, /^unavailable:/);
+  assert.match(defined(readLog(box.stateDir).decisions[1], "the second decision").reason, /^unavailable:/);
 });
 
 test("verify: failing checks continue the run with their output, credit the tier, escalate, and pass", async () => {

@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { cellW, lcg } from "./helpers.ts";
+import { cellW, defined, lcg } from "./helpers.ts";
 import * as assert from "node:assert/strict";
 import { MAX_CRITERIA_CHARS, validateConfig, warningText } from "../src/domain/config.ts";
 import { buildState } from "../src/domain/state.ts";
@@ -146,9 +146,9 @@ test("very long text is scrubbed at its two ends; tier criteria are length-cappe
       { name: "b", model: "auto", criteria: "short" },
     ],
   });
-  assert.equal(config.tiers[0].criteria.length, MAX_CRITERIA_CHARS);
+  assert.equal(config.tiers[0]?.criteria.length, MAX_CRITERIA_CHARS);
   assert.ok(warnings.some((w) => /criteria: 5000 characters, cut to 2000/.test(warningText(w))));
-  assert.equal(config.tiers[1].criteria, "short");
+  assert.equal(config.tiers[1]?.criteria, "short");
 });
 test("display width: CJK and emoji take two cells, combining marks none, sequences are one glyph", () => {
   const cases: Array<[string, number]> = [
@@ -224,7 +224,7 @@ test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combin
         .map((s) => s.t)
         .join("");
       assert.equal(Bun.stringWidth(fitted), width, `fitRow pads to exactly ${width}: ${JSON.stringify(fitted)}`);
-      const painted = renderRows([row], tag, width)[0];
+      const painted = defined(renderRows([row], tag, width)[0], "a rendered row");
       assert.ok(cellW(painted) <= width, `renderRows ${JSON.stringify(painted)}`);
     }
   }
@@ -249,8 +249,8 @@ test("rows are cut to terminal cells, whatever mix of wide glyphs, emoji, combin
   assert.equal(dataRows.length, 2);
   const startOfPrice = (row: string) => Bun.stringWidth(row.slice(0, row.search(/free|\$3/)));
   assert.equal(
-    startOfPrice(dataRows[0]),
-    startOfPrice(dataRows[1]),
+    startOfPrice(defined(dataRows[0], "the first data row")),
+    startOfPrice(defined(dataRows[1], "the second data row")),
     "the price column starts at the same cell in both rows, wide glyphs or not",
   );
 });
