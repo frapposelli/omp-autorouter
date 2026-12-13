@@ -1,6 +1,6 @@
 {
   "name": "omp-autorouter",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "omp extension that routes each prompt to a model tier chosen by a judge model, with learning, backtesting and an interactive /router models editor",
   "license": "MIT",
   "author": "Fabio Rapposelli",
@@ -18,6 +18,11 @@
     "system-one"
   ],
   "main": "index.ts",
+  "omp": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
   "scripts": {
     "check": "bun run typecheck && bun run lint && bun run unused && bun run format:check && bun run test:lint && bun run test && bun run e2e && bun run mutants",
     "typecheck": "tsc -p .",

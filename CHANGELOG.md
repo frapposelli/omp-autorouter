@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-13
+
+### CI and packaging
+- `package.json` declares the extension (`omp.extensions`), so the router loads when it is installed as a plugin
+  (`omp plugin install`, a marketplace entry) and not only from `~/.omp/agent/extensions/autorouter`.
+
 ## [0.4.2] - 2026-12-13
 
 ### CI and packaging
@@ -341,7 +347,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
-[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.3
 [0.4.2]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.2
 [0.4.1]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.1
 [0.4.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.0
