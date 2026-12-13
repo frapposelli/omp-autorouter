@@ -233,6 +233,13 @@ const FAULTS: Fault[] = [
     to: "true",
     caughtBy: "test/steps.test.ts",
   },
+  {
+    name: "host: the router decides but never switches the session's model",
+    file: "src/host/router.ts",
+    from: "const ok = await this.pi.setModel(target);",
+    to: "const ok = true;",
+    caughtBy: "e2e/host.e2e.ts",
+  },
   // ── config, codecs, files ──
   {
     name: "config: a path may name __proto__",
@@ -287,7 +294,17 @@ const FAULTS: Fault[] = [
 
 const REPO = path.resolve(import.meta.dirname, "..");
 /** What a test file needs around it to run. */
-const COPIED = ["src", "test", "scripts", "docs", "package.json", "tsconfig.json", "index.ts", "config.example.json"];
+const COPIED = [
+  "src",
+  "test",
+  "e2e",
+  "scripts",
+  "docs",
+  "package.json",
+  "tsconfig.json",
+  "index.ts",
+  "config.example.json",
+];
 
 function scratchCopy(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-mutants-"));
@@ -301,7 +318,7 @@ function passes(dir: string, testFile: string): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
   // Asynchronous, so several copies can run their tests at once.
   // The limit `bun run test` gives: six copies at once on a slow runner are slower still.
-  const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", testFile], {
+  const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", `./${testFile}`], {
     cwd: dir,
     // A fixed seed for the property tests: the same inputs for every fault, on every run.
     env: { ...process.env, BUN_BE_BUN: "1", FAST_CHECK_SEED: "20240601" },

@@ -369,6 +369,6 @@ Still open:
 - A provider retry makes a turn not clean (no `turn_ok`), a provider fallback does not. Kept as it was; one line in `turnStep` either way. A product decision.
 - `deepMerge<T>` returns `T` by assertion (3 of the 18), so `validateConfig` is handed an `AutorouterConfig` that nothing has checked yet. It should take `unknown`.
 - `routeSubagents.byRole` and `byAgentName` are still plain objects keyed by names from a file, guarded by `Object.hasOwn`.
-- A routed turn is not run end to end: the sandbox has no model. The fake host covers it.
+- A routed turn is run end to end once (`e2e/host.e2e.ts`, against a fake model server); retries, fallbacks and races are covered by the fake host only.
 - `noUncheckedIndexedAccess` is off (277 errors at the audit, not re-counted).
 - The workflow's "tag equals version" step has only ever been read, not run: it runs on tag pushes.

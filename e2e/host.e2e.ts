@@ -9,6 +9,7 @@ import * as assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Sandbox } from "../scripts/sandbox.ts";
+import { startFakeModel } from "../scripts/fake-model.ts";
 import { startSandbox } from "../scripts/sandbox.ts";
 import { getPath } from "../src/domain/config.ts";
 import { readUserConfig } from "../src/infra/configfile.ts";
@@ -91,5 +92,50 @@ test("every Try command in docs/features.md is a command omp runs", async () => 
   } finally {
     await fresh.close();
     fs.rmSync(fresh.dir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("a routed turn: the prompt is classified, the session moves to the tier's model, that model answers, the turn is learned from", async () => {
+  const model = startFakeModel();
+  const routed = await startSandbox({
+    modelServer: model,
+    config: {
+      tiers: [
+        { name: "simple", model: ["sandbox/small"], thinking: "off", criteria: "Small mechanical edits." },
+        { name: "complex", model: ["sandbox/big"], thinking: "off", criteria: "Hard design problems." },
+      ],
+      routing: { defaultTier: "simple" },
+    },
+  });
+  try {
+    const hard = await routed.send("tier:complex design the cache invalidation protocol");
+    assert.equal(hard.agentInvoked, true, "an ordinary prompt reaches the model");
+    assert.deepEqual(model.asked, ["big"], "the session started on small; the router moved it to big before the call");
+    const easy = await routed.send("tier:simple fix the typo in the readme");
+    assert.deepEqual(model.asked, ["big", "small"], "the next prompt is routed back down");
+
+    const { decisions, outcomes } = readLog(routed.stateDir);
+    assert.deepEqual(
+      decisions.map((d) => [d.selectedTier, d.action, d.targetModelId, d.reason]),
+      [
+        ["complex", "switch", "sandbox/big", "classified"],
+        ["simple", "switch", "sandbox/small", "classified"],
+      ],
+    );
+    assert.deepEqual(
+      outcomes.map((o) => [o.tier, o.source]),
+      [
+        ["complex", "turn_ok"],
+        ["simple", "turn_ok"],
+      ],
+      "each clean turn is an outcome for the tier that was routed to",
+    );
+    assert.equal(easy.agentInvoked, true);
+    const learn = await routed.send("/router learn");
+    assert.match(learn.report, /complex .*n 1/);
+  } finally {
+    await routed.close();
+    model.close();
+    fs.rmSync(routed.dir, { recursive: true, force: true });
   }
 }, 120_000);
