@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-13
+
+### Changed
+- Indexing is checked (`noUncheckedIndexedAccess`): a tier, element or regex group that is not there is handled where
+  it is read. A tier edit with an index that names no tier is refused ("no such tier") instead of throwing, and
+  the policy with no tiers keeps the current model.
+
+### Fixed
+- `routing.routeSubagents.byRole` and `byAgentName` entries whose value is not a non-empty string (a number, a blank)
+  are dropped with a warning instead of reaching the spawn and throwing there. Once validated the two mappings are
+  Maps, so a name such as `toString` or `__proto__` can only ever be a name.
+- `validateConfig` takes any parsed config content, not a config that was already merged with the defaults, and
+  merges it itself; content that is not a JSON object gives the defaults and a warning instead of an exception.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
@@ -20,9 +34,6 @@ All notable changes to this project are documented here. The format follows
   only), weighted by `learning.verifyWeight`.
 
 ### Changed
-- Indexing is checked (`noUncheckedIndexedAccess`): a tier, element or regex group that is not there is handled where
-  it is read. A tier edit with an index that names no tier is refused ("no such tier") instead of throwing, and
-  the policy with no tiers keeps the current model.
 - A turn that omp failed over to another model counts as a clean turn for its tier (it earns the clean-turn reward);
   the failure is charged to the model's circuit, which stays open for the cooldown. This was already so; it is now
   stated and tested.
@@ -38,11 +49,6 @@ All notable changes to this project are documented here. The format follows
   being sent the unknown effort.
 
 ### Fixed
-- `routing.routeSubagents.byRole` and `byAgentName` entries whose value is not a non-empty string (a number, a blank)
-  are dropped with a warning instead of reaching the spawn and throwing there. Once validated the two mappings are
-  Maps, so a name such as `toString` or `__proto__` can only ever be a name.
-- `validateConfig` takes any parsed config content, not a config that was already merged with the defaults, and
-  merges it itself; content that is not a JSON object gives the defaults and a warning instead of an exception.
 - Editor changes build on the config file as it is, not on the router's older copy: a tier edit is refused (and the
   file reloaded) when the file's tiers changed since the editor loaded them, and an undo is refused, keeping its
   entry, when the file was changed after the edit it would undo.
@@ -328,7 +334,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
-[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.1
 [0.4.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.2.0
