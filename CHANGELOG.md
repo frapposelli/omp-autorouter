@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-13
+
 ### CI and packaging
 - `bun run e2e` runs a routed turn in the pinned omp: a plain prompt is classified by the scripted judge, the session
   moves to the tier's model, a fake model server (`scripts/fake-model.ts`) answers, and the decision and the clean-turn
@@ -339,7 +341,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
-[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.2
 [0.4.1]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.1
 [0.4.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.3.0
