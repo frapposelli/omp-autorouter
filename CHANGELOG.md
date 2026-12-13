@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### CI and packaging
+- `bun run e2e` runs a routed turn in the pinned omp: a plain prompt is classified by the scripted judge, the session
+  moves to the tier's model, a fake model server (`scripts/fake-model.ts`) answers, and the decision and the clean-turn
+  outcome are logged. A planted fault (the router never switches the model) proves it fails when routing breaks.
+
 ## [0.4.1] - 2026-12-13
 
 ### Changed

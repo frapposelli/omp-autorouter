@@ -37,6 +37,12 @@ export interface SandboxOptions {
   judge?: "up" | "down";
   /** The omp command line to run (default: the pinned one, on this runtime). */
   omp?: string[];
+  /**
+   * A model provider for omp (scripts/fake-model.ts): declared as provider `sandbox` with the models
+   * `small` and `big`, the session starting on `sandbox/small`. Without it omp has no model and only
+   * `/router` commands (which never reach one) can be run.
+   */
+  modelServer?: { baseUrl: string };
 }
 
 /** What omp did with one command. */
@@ -54,7 +60,7 @@ export interface Sandbox {
   dir: string;
   configFile: string;
   stateDir: string;
-  /** Run one command and wait for omp to finish with it. */
+  /** Run one command (or, with a `modelServer`, one prompt) and wait for omp to finish with it. */
   send(command: string): Promise<Reply>;
   /** Stop omp. The directory stays: remove it when you are done with it. */
   close(): Promise<void>;
@@ -67,12 +73,31 @@ export async function startSandbox(opts: SandboxOptions = {}): Promise<Sandbox> 
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(home);
   if (opts.config !== undefined) fs.writeFileSync(configFile, JSON.stringify(opts.config, null, 2));
+  if (opts.modelServer) {
+    const agentDir = path.join(home, ".omp", "agent");
+    fs.mkdirSync(agentDir, { recursive: true });
+    const model = (id: string) =>
+      `      - id: ${id}\n        name: ${id}\n        api: openai-completions\n        reasoning: false\n        input: [text]\n        contextWindow: 100000\n        maxTokens: 4096\n        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }\n`;
+    fs.writeFileSync(
+      path.join(agentDir, "models.yml"),
+      `providers:\n  sandbox:\n    baseUrl: ${opts.modelServer.baseUrl}\n    apiKey: sandbox-not-a-key\n    api: openai-completions\n    models:\n${model("small")}${model("big")}`,
+    );
+  }
   const [exe = PINNED_OMP[0], ...args] = opts.omp ?? PINNED_OMP;
   // The pinned omp is a script: the runtime that runs this file runs it too, as Bun.
   const asBun = opts.omp ? {} : { BUN_BE_BUN: "1" };
   const child = spawn(
     exe,
-    [...args, "--mode", "rpc", "--no-session", "--no-extensions", "-e", path.join(REPO, "index.ts")],
+    [
+      ...args,
+      "--mode",
+      "rpc",
+      "--no-session",
+      "--no-extensions",
+      ...(opts.modelServer ? ["--model", "sandbox/small"] : []),
+      "-e",
+      path.join(REPO, "index.ts"),
+    ],
     {
       cwd: dir,
       stdio: ["pipe", "pipe", "pipe"],

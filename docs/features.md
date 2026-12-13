@@ -116,8 +116,8 @@ Routing can be turned off for a session or for a run (`OMP_AUTOROUTER_DISABLED=1
 
 The extension registers its handlers and the `/router` command; no handler throws into the host, and a failure is logged under the event's name. What the router needs of omp is written down as a small port, which the fake host in the tests is type-checked against.
 
-- Code: `src/host/extension.ts` (`registerAutorouter`), `src/host/port.ts` (`RouterHost`, `RouterContext`, `RouterRegistrar`), `scripts/sandbox.ts` (`startSandbox`), `scripts/fake-judge.ts` (`classify`)
-- Tests: `test/router.test.ts` "handlers never throw", "host handlers: a failure is logged under the event's name", "the router takes its clock, randomness, config file and state directory"; `e2e/host.e2e.ts` "omp loads the extension, registers /router", "a judge that is down is reported by the command"
+- Code: `src/host/extension.ts` (`registerAutorouter`), `src/host/port.ts` (`RouterHost`, `RouterContext`, `RouterRegistrar`), `scripts/sandbox.ts` (`startSandbox`), `scripts/fake-judge.ts` (`classify`), `scripts/fake-model.ts` (`startFakeModel`)
+- Tests: `test/router.test.ts` "handlers never throw", "host handlers: a failure is logged under the event's name", "the router takes its clock, randomness, config file and state directory"; `e2e/host.e2e.ts` "omp loads the extension, registers /router", "a routed turn", "a judge that is down is reported by the command"
 - Try: `/router`
 
 ## Keeping the repository honest
