@@ -16,7 +16,7 @@ import { select } from "../domain/policy.ts";
 import { parseLogRecord } from "../domain/records.ts";
 import type { BranchEntryLike } from "../domain/state.ts";
 import { buildState, contentText } from "../domain/state.ts";
-import { errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "../domain/textutil.ts";
+import { cleanText, errorMessage, excerpt, hash64, isRecord, normalizeForHash, redact } from "../domain/textutil.ts";
 import type { GatewayTransport } from "../domain/transport.ts";
 import type { Turn, TurnEvent } from "../domain/turn.ts";
 import { startTurn, turnStep } from "../domain/turn.ts";
@@ -372,7 +372,8 @@ export class Autorouter<M extends CatalogModel = HostModel> {
             this.noteFailure(ctx, modelKey(target), "switch refused");
           }
         } catch (err) {
-          reason = `setModel_failed:${errorMessage(err)}`;
+          // omp's error text comes from outside and can echo a credential: shown cleaned and redacted, like any outside text.
+          reason = `setModel_failed:${redact(cleanText(errorMessage(err), 300))}`;
           this.noteFailure(ctx, modelKey(target), `switch failed: ${errorMessage(err)}`);
           this.warnOnce(
             ctx,
@@ -502,7 +503,9 @@ export class Autorouter<M extends CatalogModel = HostModel> {
 
   /** Log an outcome for a decision (`id`) and learn from it. */
   reward(outcome: Pick<OutcomeRecord, "id" | "tier" | "reward" | "source" | "note">): OutcomeRecord {
-    const o: OutcomeRecord = { v: 1, kind: "outcome", ts: this.now(), ...outcome };
+    // A note is typed by the user (or built from model names) and may hold a secret: redacted before it is logged.
+    const note = outcome.note === undefined ? {} : { note: redact(cleanText(outcome.note, 500)) };
+    const o: OutcomeRecord = { v: 1, kind: "outcome", ts: this.now(), ...outcome, ...note };
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
     } catch (err) {

@@ -652,6 +652,21 @@ test("circuit breaker: a refused switch counts as a failure; a clean turn clears
   router.onAgentEnd();
   assert.deepEqual(router.breaker.snapshot(), [], "success closes the circuit and forgets the failures");
 });
+test("the decision log never holds a credential: not in a feedback note, not in a failed switch's error", async () => {
+  const m = mockHost(() => "simple");
+  const router = new Autorouter(m.pi, { ...box.deps, gateway: m.gateway });
+  m.pi.setModel = () => Promise.reject(new Error("401 for key sk-abcdefghijklmnopqrstuvwx1234"));
+  const d = await router.route("fix the typo in the readme heading", m.ctx, "input");
+  assert.match(d?.reason ?? "", /^setModel_failed:401 for key /);
+  assert.doesNotMatch(d?.reason ?? "", /sk-abcdefgh/);
+  m.pi.setModel = () => Promise.resolve(true);
+  await router.route("fix the other typo in the readme body", m.ctx, "input");
+  commands(router).feedback(false, "wrong tier, my password=hunter2hunter2 was in the prompt");
+  const raw = fs.readFileSync(path.join(box.stateDir, "decisions.jsonl"), "utf8");
+  assert.doesNotMatch(raw, /sk-abcdefgh|hunter2hunter2/);
+  const note = readLog(box.stateDir).outcomes.find((o) => o.source === "explicit")?.note ?? "";
+  assert.match(note, /^wrong tier, my password=/, "the rest of the note is kept");
+});
 test("the router takes its clock, randomness, config file and state directory from what it is given", async () => {
   const dir = fs.mkdtempSync(path.join(box.dir, "deps-"));
   const configFile = path.join(dir, "my-config.json");
