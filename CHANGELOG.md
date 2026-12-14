@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - `/router log N` shows the last N decisions however many outcome records follow each; N below 1 shows one.
+- A `/router good|bad` note and the error text in a `setModel_failed:` reason are cleaned and redacted before they are written to the decision log; they were stored as received.
 
 ### CI and packaging
 - `bun run sandbox` starts the fake model server too, so plain prompts work from the command line: they are routed

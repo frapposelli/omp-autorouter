@@ -247,6 +247,13 @@ const FAULTS: Fault[] = [
     to: "return { recs, decisions };",
     caughtBy: "test/router.test.ts",
   },
+  {
+    name: "host: a feedback note is logged as typed, secrets included",
+    file: "src/host/router.ts",
+    from: "cleanText(redact(outcome.note), 500)",
+    to: "outcome.note",
+    caughtBy: "test/router.test.ts",
+  },
   // ── config, codecs, files ──
   {
     name: "config: a path may name __proto__",
