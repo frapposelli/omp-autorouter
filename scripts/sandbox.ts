@@ -2,10 +2,13 @@
 //
 //   bun run sandbox -- "/router status" "/router test tier:complex design the cache"
 //
-// Each argument is one `/router …` command; its report is printed as the user would read it. Nothing
-// of yours is read or written (omp gets an empty HOME, the router its own config and state), no model
-// is called (slash commands do not invoke the agent, and the judge is scripts/fake-judge.ts), and the
-// directory is removed at the end unless --keep is given.
+// Each argument is one `/router …` command, whose report is printed as the user would read it, or a plain
+// prompt, which omp routes and runs: it is answered by scripts/fake-model.ts (a fixed sentence naming the
+// model it was asked for), and the model that answered is printed. Nothing of yours is read or written
+// (omp gets an empty HOME, the router its own config and state), no real model is called (the judge is
+// scripts/fake-judge.ts: `tier:<name>` in a prompt picks that tier), and the directory is removed at the
+// end unless --keep is given. The models are `sandbox/small` and `sandbox/big`: use --config to name
+// tiers that point at them.
 //
 //   --config '<json>'   the router's config file for this run
 //   --judge down        the judge answers every request with an error
@@ -19,6 +22,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isRecord } from "../src/domain/textutil.ts";
+import { startFakeModel } from "./fake-model.ts";
 import { plainRows, storedRows } from "../src/view/report.ts";
 
 const REPO = path.resolve(import.meta.dirname, "..");
@@ -29,6 +33,15 @@ const PINNED_OMP: [string, ...string[]] = [
 ];
 const READY_TIMEOUT_MS = 60_000;
 const REPLY_TIMEOUT_MS = 30_000;
+
+/** The tiers a sandbox with a model server routes between: its two models, small and big. */
+const SANDBOX_TIERS = {
+  tiers: [
+    { name: "simple", model: ["sandbox/small"], thinking: "off", criteria: "Small mechanical edits." },
+    { name: "complex", model: ["sandbox/big"], thinking: "off", criteria: "Hard design problems." },
+  ],
+  routing: { defaultTier: "simple" },
+};
 
 export interface SandboxOptions {
   /** The router's config file (default: none, so the defaults apply). */
@@ -53,6 +66,8 @@ export interface Reply {
   notices: string[];
   /** Whether omp passed the text on to the model: false for every `/router` command. */
   agentInvoked: boolean;
+  /** What the model answered, when it was asked; "" otherwise. */
+  answer: string;
 }
 
 export interface Sandbox {
@@ -72,7 +87,10 @@ export async function startSandbox(opts: SandboxOptions = {}): Promise<Sandbox> 
   const configFile = path.join(dir, "config.json");
   const stateDir = path.join(dir, "state");
   fs.mkdirSync(home);
-  if (opts.config !== undefined) fs.writeFileSync(configFile, JSON.stringify(opts.config, null, 2));
+  // With a model server the tiers point at its two models, so that no prompt can be routed to a model
+  // the sandbox does not have; a config of your own may name tiers of its own.
+  const config = opts.modelServer ? { ...SANDBOX_TIERS, ...(isRecord(opts.config) ? opts.config : {}) } : opts.config;
+  if (config !== undefined) fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
   if (opts.modelServer) {
     const agentDir = path.join(home, ".omp", "agent");
     fs.mkdirSync(agentDir, { recursive: true });
@@ -109,9 +127,10 @@ export async function startSandbox(opts: SandboxOptions = {}): Promise<Sandbox> 
         XDG_STATE_HOME: path.join(home, ".state"),
         XDG_DATA_HOME: path.join(home, ".data"),
         XDG_CACHE_HOME: path.join(home, ".cache"),
-        // omp refuses to start without a provider. No request is ever made with this: `/router` commands
-        // do not invoke the agent, and the judge is the script below.
-        ANTHROPIC_API_KEY: "sandbox-not-a-key",
+        // omp refuses to start without a provider. Without a model server no request is ever made with
+        // this: `/router` commands do not invoke the agent, and the judge is the script below. With one,
+        // omp has the sandbox provider and no other, so nothing can reach a real model.
+        ...(opts.modelServer ? {} : { ANTHROPIC_API_KEY: "sandbox-not-a-key" }),
         OMP_AUTOROUTER_CONFIG: configFile,
         OMP_AUTOROUTER_STATE: stateDir,
         // The gateway child is started without BUN_BE_BUN (src/infra/gateway.ts), so it is put back here.
@@ -194,12 +213,14 @@ async function drive(
     ...where,
     async send(command) {
       const id = String(nextId++);
-      const reply: Reply = { report: "", notices: [], agentInvoked: false };
+      const reply: Reply = { report: "", notices: [], agentInvoked: false, answer: "" };
       const finished = until(`waiting for the answer to "${command}"`, REPLY_TIMEOUT_MS, (e) => {
         if (e.type === "message_end" && isRecord(e.message) && isRecord(e.message.details)) {
           const rows = storedRows(e.message.details.rows);
           if (rows) reply.report = plainRows(rows);
         }
+        if (e.type === "message_end" && isRecord(e.message) && e.message.role === "assistant")
+          reply.answer += contentText(e.message.content);
         if (e.type === "extension_ui_request" && e.method === "notify" && typeof e.message === "string")
           reply.notices.push(e.message);
         if (e.type !== "prompt_result" || e.id !== id) return undefined;
@@ -217,6 +238,12 @@ async function drive(
   };
 }
 
+/** The text parts of a message's content. */
+function contentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content.map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).join("");
+}
+
 function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
   return i >= 0 ? argv.splice(i, 2)[1] : undefined;
@@ -228,36 +255,34 @@ async function main(argv: string[]): Promise<number> {
   const omp = flag(argv, "--omp");
   const keep = argv.includes("--keep");
   const commands = argv.filter((a) => a !== "--keep" && a !== "--");
-  const notCommands = commands.filter((c) => !c.startsWith("/"));
-  if (!commands.length || notCommands.length || (judge !== undefined && judge !== "down")) {
+  if (!commands.length || (judge !== undefined && judge !== "down")) {
     console.error(
-      [
-        "usage: bun run sandbox -- [--config '<json>'] [--judge down] [--omp <command>] [--keep] \"/router …\" …",
-        notCommands.length
-          ? `Only slash commands are run: "${notCommands[0]}" would be sent to a model, and the sandbox has none.`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
+      'usage: bun run sandbox -- [--config \'<json>\'] [--judge down] [--omp <command>] [--keep] "/router …" | "a prompt" …',
     );
     return 2;
   }
+  const model = startFakeModel();
   const sandbox = await startSandbox({
     config: config === undefined ? undefined : (JSON.parse(config) as unknown),
     judge: judge === "down" ? "down" : "up",
     omp: omp?.split(" "),
+    modelServer: model,
   });
   try {
     for (const command of commands) {
+      const asked = model.asked.length;
       const reply = await sandbox.send(command);
       console.log(`❯ ${command}`);
       for (const notice of reply.notices) console.log(`(notice) ${notice}`);
       if (reply.report) console.log(reply.report);
+      if (reply.agentInvoked)
+        console.log(`model asked: ${model.asked.slice(asked).join(", ") || "(none)"}\n${reply.answer}`);
       console.log("");
     }
     return 0;
   } finally {
     await sandbox.close();
+    model.close();
     if (keep) console.log(`sandbox kept: ${sandbox.dir}`);
     else fs.rmSync(sandbox.dir, { recursive: true, force: true });
   }

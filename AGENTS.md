@@ -32,7 +32,7 @@ No `bun` on the PATH: `BUN_BE_BUN=1 omp run check`, `BUN_BE_BUN=1 omp test …`,
 - **The log format is a contract with files already on users' disks.** `decisions.jsonl` lines written by any released version must keep reading (`src/domain/records.ts`). Add fields with a default; do not rename or repurpose one.
 - **The question the judge is asked is versioned.** Changing its wording changes what logged decisions mean: `test/rubric.test.ts` will fail and tell you to bump `RUBRIC_VERSION`.
 - **Routing and learning are behaviour users tuned their config to.** A change in what gets routed where, or in what moves a bias or a gate, goes in `CHANGELOG.md` under Unreleased in the user's terms, and is never a side effect of a refactoring.
-- **`bun run sandbox` runs only `/router …` commands.** A routed turn needs a model: `e2e/host.e2e.ts` runs one against `scripts/fake-model.ts`, and the many variations (retries, fallbacks, races) are covered by the fake host (`mockHost` in `test/helpers.ts`), which is type-checked against what the router needs of omp (`src/host/port.ts`).
+- **A routed turn runs in the sandbox** (`bun run sandbox -- "a prompt"`, and `e2e/host.e2e.ts`) against `scripts/fake-model.ts`; the many variations (retries, fallbacks, races) are covered by the fake host (`mockHost` in `test/helpers.ts`), which is type-checked against what the router needs of omp (`src/host/port.ts`).
 
 ## When you are corrected
 

@@ -97,16 +97,7 @@ test("every Try command in docs/features.md is a command omp runs", async () => 
 
 test("a routed turn: the prompt is classified, the session moves to the tier's model, that model answers, the turn is learned from", async () => {
   const model = startFakeModel();
-  const routed = await startSandbox({
-    modelServer: model,
-    config: {
-      tiers: [
-        { name: "simple", model: ["sandbox/small"], thinking: "off", criteria: "Small mechanical edits." },
-        { name: "complex", model: ["sandbox/big"], thinking: "off", criteria: "Hard design problems." },
-      ],
-      routing: { defaultTier: "simple" },
-    },
-  });
+  const routed = await startSandbox({ modelServer: model });
   try {
     const hard = await routed.send("tier:complex design the cache invalidation protocol");
     assert.equal(hard.agentInvoked, true, "an ordinary prompt reaches the model");
@@ -138,4 +129,17 @@ test("a routed turn: the prompt is classified, the session moves to the tier's m
     model.close();
     fs.rmSync(routed.dir, { recursive: true, force: true });
   }
+}, 120_000);
+
+test("`bun run sandbox` takes plain prompts: the fake model answers and the command names the model asked", () => {
+  const run = Bun.spawnSync(
+    [process.execPath, path.resolve(import.meta.dirname, "../scripts/sandbox.ts"), "/router status", "fix a typo"],
+    {
+      env: { ...process.env, BUN_BE_BUN: "1" },
+    },
+  );
+  const out = run.stdout.toString();
+  assert.equal(run.exitCode, 0, run.stderr.toString());
+  assert.match(out, /❯ \/router status\n◈ autorouter/);
+  assert.match(out, /❯ fix a typo\nmodel asked: \w+\nDone, answered by \w+\./);
 }, 120_000);
