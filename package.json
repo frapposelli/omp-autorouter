@@ -1,6 +1,6 @@
 {
   "name": "omp-autorouter",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "omp extension that routes each prompt to a model tier chosen by a judge model, with learning, backtesting and an interactive /router models editor",
   "license": "MIT",
   "author": "Fabio Rapposelli",

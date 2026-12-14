@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-14
+
 ### Fixed
 - `/router log N` shows the last N decisions however many outcome records follow each; N below 1 shows one.
 - A `/router good|bad` note and the error text in a `setModel_failed:` reason are cleaned and redacted before they are written to the decision log; they were stored as received.
@@ -356,7 +358,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
-[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.4
 [0.4.3]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.3
 [0.4.2]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.2
 [0.4.1]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.1
