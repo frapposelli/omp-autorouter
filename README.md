@@ -398,7 +398,7 @@ Set `learning.judgeScoring: true` (default `false`) to have the omp judge model 
 | `overkill` (trivial task, a much simpler tier would do) | −`judgeWeight` | bias moves from the routed tier to the tier below |
 | `adequate` | +0.2·`judgeWeight` | lowers the routed tier's gate only; never moves bias |
 
-Verdicts never raise a gate, so judge noise can't push gates toward `maxGate`; only `/router bad`, manual overrides and retries do that. On the top tier `insufficient`, and on the bottom tier `overkill`, have no neighbour to shift to and are only counted in the stats.
+Verdicts never raise a gate, so judge noise can't push gates toward `maxGate`; only `/router bad` and manual overrides do that (provider retries are statistics only). On the top tier `insufficient`, and on the bottom tier `overkill`, have no neighbour to shift to and are only counted in the stats.
 
 Details:
 - **Cost and privacy:** this adds one judge call per routed turn, in the background (it never delays the turn). The prompt and answer excerpts go to whichever judge you configured under `evaluator.omp.model`.
@@ -407,7 +407,7 @@ Details:
 - **Short runs:** at shutdown the router waits up to 1.5 s for scoring already under way, so `omp -p` runs record it too. A scoring call that takes longer is dropped.
 - **Limitation:** the verdict is a model's opinion of the answer text only. It doesn't see tool results or test runs, so treat it as a noisy signal.
 
-A clean turn does not move bias or gates. It happens on every turn of whichever tier is used most, so letting it count would push routing toward that tier regardless of quality.
+A clean turn does not move bias, but it lets a raised gate decay a little (`gateLr`·weight/2). It happens on every turn of whichever tier is used most, so letting it count would push routing toward that tier regardless of quality.
 
 Outcomes are logged next to decisions. `/router learn rebuild` replays them deterministically after you change any learning setting. `exploreRate` turns on epsilon-greedy routing to neighbor tiers; the default is off.
 
@@ -475,11 +475,11 @@ Reports are written to the state dir as markdown.
 What leaves the machine, and where it is stored:
 
 - **To the judge, on every routed prompt:** the prompt, the session's first user message and up to `evaluator.historyMessages` (default 6) recent user and assistant messages, each cut to an excerpt, plus the tier names and criteria. The whole request is bounded by `evaluator.omp.stateChars` (default 12,000 characters). Tool output is not included.
-- **To the judge, with `learning.judgeScoring` on:** also the prompt excerpt and the start of the final answer (`judgeAnswerChars`).
+- **To the judge, with `learning.judgeScoring` on:** also the prompt excerpt and an excerpt of the final answer: its beginning and its end, with the middle cut out (up to `judgeAnswerChars`).
 - **To the judge, with `routing.routeSubagents.classify` on:** each `task` subagent's assignment (shared context and item task), redacted and bounded the same way.
 - **Verification** (`verify`) runs your commands on this machine; their output goes to the session's own model as a continuation, not to the judge. The decision log records the command and exit code only.
-- **Redaction is best-effort.** Before any of that text is sent or logged, the router replaces what it can recognise as a credential: known token formats (OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Hugging Face, npm, PyPI, JWTs), private key blocks, `Authorization` headers, passwords in URLs, and values assigned to names containing `password`, `secret`, `token`, `api_key` and similar (`DB_PASSWORD=…`, `"apiKey": "…"`). A secret with no telltale shape or name is not recognised, so do not rely on this for prompts that must not leave the machine; use a judge you host yourself.
-- **On disk** (`decisions.jsonl` in the state directory, and as a session entry): every decision with a hash of the prompt, the session id, the judge's answer and the models involved. Prompt text is stored only with `logging.promptExcerpts: true` (off by default), redacted the same way. The log moves to `decisions.jsonl.1` once it passes `logging.maxBytes` (default 20 MB) and one older file is kept; the prompt hash is keyed with a secret stored next to it (`salt`), so it cannot be matched against hashes from elsewhere. `logging.decisions: false` stops recording decisions; feedback outcomes (tier, reward, source and your optional note) are still recorded, because learning is rebuilt from them.
+- **Redaction is best-effort.** Before the prompt, history and answer text above is sent to the judge or stored as an excerpt, the router replaces what it can recognise as a credential: known token formats (OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Hugging Face, npm, PyPI, JWTs), private key blocks, `Authorization` headers, passwords in URLs, and values assigned to names containing `password`, `secret`, `token`, `api_key` and similar (`DB_PASSWORD=…`, `"apiKey": "…"`). A secret with no telltale shape or name is not recognised, so do not rely on this for prompts that must not leave the machine; use a judge you host yourself.
+- **On disk** (`decisions.jsonl` in the state directory, and as a session entry): every decision with a hash of the prompt, the session id, the judge's answer and the models involved. Prompt text is stored only with `logging.promptExcerpts: true` (off by default), redacted the same way. The log moves to `decisions.jsonl.1` once it passes `logging.maxBytes` (default 20 MB) and one older file is kept; the prompt hash is keyed with a secret stored next to it (`salt`), so it cannot be matched against hashes from elsewhere. `logging.decisions: false` stops recording decisions; feedback outcomes (tier, reward, source and your optional note) are still recorded, because learning is rebuilt from them. The note is stored exactly as you typed it, and a `setModel_failed:` reason keeps the error message omp returned; neither is redacted, so keep secrets out of notes.
 - Whichever judge you configure receives this text; the router does not check whether it is local or a cloud service.
 
 ## Commands
