@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### CI and packaging
+- `bun run sandbox` starts the fake model server too, so plain prompts work from the command line: they are routed
+  and answered by `sandbox/small` or `sandbox/big`, and the output names the model asked. With a model server the
+  sandbox has no other provider, so nothing it runs can reach a real model.
+
 ## [0.4.3] - 2026-12-13
 
 ### CI and packaging
