@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `/router log N` shows the last N decisions however many outcome records follow each; N below 1 shows one.
+
 ### CI and packaging
 - `bun run sandbox` starts the fake model server too, so plain prompts work from the command line: they are routed
   and answered by `sandbox/small` or `sandbox/big`, and the output names the model asked. With a model server the

@@ -474,9 +474,21 @@ export class RouterCommands<M extends CatalogModel = HostModel> {
     }
   }
 
+  /**
+   * The log's end holding the last `want` decisions (fewer when the log has fewer), read from the end and
+   * widened until it does or the whole log is read: a decision is followed by any number of outcome
+   * records, so a fixed number of lines can hold fewer decisions than asked for.
+   */
+  private lastDecisions(want: number): { recs: Array<LoggedDecision | OutcomeRecord>; decisions: LoggedDecision[] } {
+    for (let limit = want * 4; ; limit *= 4) {
+      const recs = this.router.store.readJsonl(DECISIONS_FILE, parseLogRecord, limit);
+      const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision").slice(-want);
+      if (decisions.length >= want || recs.length < limit) return { recs, decisions };
+    }
+  }
+
   logView(n: number): Row[] {
-    const recs = this.router.store.readJsonl(DECISIONS_FILE, parseLogRecord, Math.max(1, n) * 3);
-    const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision").slice(-n);
+    const { recs, decisions } = this.lastDecisions(Math.max(1, n));
     const outcomes = rewardsById(recs.filter((r): r is OutcomeRecord => r.kind === "outcome"));
     const entries: LogEntry[] = decisions.map((d) => ({
       ts: d.ts,
