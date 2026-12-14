@@ -475,8 +475,8 @@ export class RouterCommands<M extends CatalogModel = HostModel> {
   }
 
   logView(n: number): Row[] {
-    const recs = this.router.store.readJsonl(DECISIONS_FILE, parseLogRecord, Math.max(1, n) * 3);
-    const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision").slice(-n);
+    const recs = this.router.store.readJsonl(DECISIONS_FILE, parseLogRecord);
+    const decisions = recs.filter((r): r is LoggedDecision => r.kind === "decision").slice(-Math.max(1, n));
     const outcomes = rewardsById(recs.filter((r): r is OutcomeRecord => r.kind === "outcome"));
     const entries: LogEntry[] = decisions.map((d) => ({
       ts: d.ts,

@@ -959,6 +959,25 @@ test("a decision log with lines from elsewhere: the reports and the rebuild use 
   assert.deepEqual([router.learning.tiers.get("simple")!.n, router.learning.tiers.get("simple")!.negative], [1, 1]);
   assert.match(plainRows(commands(router).explainView("mabc")), /mabc-1/);
 });
+test("log view: shows the last n decisions however many outcome records follow each", () => {
+  const router = new Autorouter(mockHost(() => "simple").pi, {
+    ...box.deps,
+    gateway: new FakeGateway(() => ({ status: 200, body: {} })),
+  });
+  fs.mkdirSync(box.stateDir, { recursive: true });
+  const lines: object[] = [];
+  for (let i = 0; i < 30; i++) {
+    lines.push({ ...LOGGED_DECISION, id: `d${i}-x`, ts: LOGGED_DECISION.ts + i });
+    for (let k = 0; k < 4; k++) lines.push({ ...LOGGED_OUTCOME, id: `d${i}-x`, ts: LOGGED_OUTCOME.ts + i, reward: 1 });
+  }
+  fs.writeFileSync(path.join(box.stateDir, "decisions.jsonl"), lines.map((r) => JSON.stringify(r)).join("\n"));
+  const log = plainRows(commands(router).logView(10));
+  assert.match(log, /Recent decisions \(10\)/);
+  assert.match(log, /d29-x/);
+  assert.match(log, /d20-x/);
+  assert.doesNotMatch(log, /d19-x/);
+  assert.match(plainRows(commands(router).logView(-3)), /Recent decisions \(1\)/);
+});
 test("learning file: two routers sharing a state directory do not erase each other's updates", () => {
   fs.writeFileSync(box.configFile, JSON.stringify({ learning: { minSamples: 0 } }));
   const a = new Autorouter(mockHost(() => "complex").pi, {
