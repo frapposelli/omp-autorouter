@@ -240,6 +240,13 @@ const FAULTS: Fault[] = [
     to: "const ok = true;",
     caughtBy: "e2e/host.e2e.ts",
   },
+  {
+    name: "host: /router log reads a fixed tail and shows fewer decisions than asked for",
+    file: "src/host/commands.ts",
+    from: "if (decisions.length >= want || recs.length < limit) return { recs, decisions };",
+    to: "return { recs, decisions };",
+    caughtBy: "test/router.test.ts",
+  },
   // ── config, codecs, files ──
   {
     name: "config: a path may name __proto__",
