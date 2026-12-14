@@ -666,6 +666,14 @@ test("the decision log never holds a credential: not in a feedback note, not in 
   assert.doesNotMatch(raw, /sk-abcdefgh|hunter2hunter2/);
   const note = readLog(box.stateDir).outcomes.find((o) => o.source === "explicit")?.note ?? "";
   assert.match(note, /^wrong tier, my password=/, "the rest of the note is kept");
+  // Redacted before it is cut: a cut that lands inside a token must not leave the start of it behind.
+  commands(router).feedback(true, `${"a ".repeat(245)}key=sk-abcdefghijklmnopqrstuvwx1234 end`);
+  const long =
+    readLog(box.stateDir)
+      .outcomes.filter((o) => o.source === "explicit")
+      .at(-1)?.note ?? "";
+  assert.doesNotMatch(long, /sk-/);
+  assert.ok(long.length <= 500);
 });
 test("the router takes its clock, randomness, config file and state directory from what it is given", async () => {
   const dir = fs.mkdtempSync(path.join(box.dir, "deps-"));

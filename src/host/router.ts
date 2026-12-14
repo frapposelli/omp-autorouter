@@ -372,8 +372,8 @@ export class Autorouter<M extends CatalogModel = HostModel> {
             this.noteFailure(ctx, modelKey(target), "switch refused");
           }
         } catch (err) {
-          // omp's error text comes from outside and can echo a credential: shown cleaned and redacted, like any outside text.
-          reason = `setModel_failed:${redact(cleanText(errorMessage(err), 300))}`;
+          // omp's error text comes from outside and can echo a credential: redacted, then cut (the other way round, a cut inside a token leaves its start behind).
+          reason = `setModel_failed:${cleanText(redact(errorMessage(err)), 300)}`;
           this.noteFailure(ctx, modelKey(target), `switch failed: ${errorMessage(err)}`);
           this.warnOnce(
             ctx,
@@ -504,7 +504,7 @@ export class Autorouter<M extends CatalogModel = HostModel> {
   /** Log an outcome for a decision (`id`) and learn from it. */
   reward(outcome: Pick<OutcomeRecord, "id" | "tier" | "reward" | "source" | "note">): OutcomeRecord {
     // A note is typed by the user (or built from model names) and may hold a secret: redacted before it is logged.
-    const note = outcome.note === undefined ? {} : { note: redact(cleanText(outcome.note, 500)) };
+    const note = outcome.note === undefined ? {} : { note: cleanText(redact(outcome.note), 500) };
     const o: OutcomeRecord = { v: 1, kind: "outcome", ts: this.now(), ...outcome, ...note };
     try {
       this.store.appendJsonl(DECISIONS_FILE, o, this.cfg.logging.maxBytes);
