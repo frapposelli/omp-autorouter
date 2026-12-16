@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-16
+
 ### Added
 - A named omp profile with an `autorouter.json` in its agent directory routes with that file and keeps its state in
   `autorouter-state/` beside it, without `OMP_AUTOROUTER_CONFIG` and `OMP_AUTOROUTER_STATE` having to point there. A
@@ -363,7 +365,8 @@ Initial version.
   status, judges, config, test, log, feedback and learning.
 - Status-line chip woven into omp's status bar, and a themed `/router status` report.
 
-[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/frapposelli/omp-autorouter/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.5
 [0.4.4]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.4
 [0.4.3]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.3
 [0.4.2]: https://github.com/frapposelli/omp-autorouter/releases/tag/v0.4.2
