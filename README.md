@@ -70,6 +70,8 @@ Turn routing off for the current session with `/router off` (and back on with `/
 | Config (JSON) | `~/.config/omp-autorouter/config.json` | `OMP_AUTOROUTER_CONFIG` |
 | State (decisions, learning, reports, corpus) | `~/.local/state/omp-autorouter/` | `OMP_AUTOROUTER_STATE` |
 
+Under a named omp profile (`omp --profile work`) that has an `autorouter.json` in its agent directory (`~/.omp/profiles/work/agent/`), the router uses that file and keeps its state beside it in `autorouter-state/`, so the profile routes with its own tiers. A profile without the file shares the paths above. The two variables override either.
+
 The config file holds only your overrides; they are deep-merged over the defaults. If `tiers` is present, it replaces the default tier list entirely. `config.example.json` shows every key.
 
 ## Classifier from omp's judge models

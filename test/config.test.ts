@@ -16,7 +16,7 @@ import {
   validateConfig,
   warningText,
 } from "../src/domain/config.ts";
-import { loadConfig, readUserConfig, writeUserConfig } from "../src/infra/configfile.ts";
+import { configPath, loadConfig, readUserConfig, stateDir, writeUserConfig } from "../src/infra/configfile.ts";
 import type { CatalogModel } from "../src/domain/models.ts";
 import { THINKING_LEVELS } from "../src/domain/types.ts";
 import { effectiveThinking } from "../src/domain/models.ts";
@@ -164,6 +164,31 @@ test("loadConfig tolerates broken JSON and honors OMP_AUTOROUTER_DISABLED", () =
   assert.equal(loadConfig(f, { OMP_AUTOROUTER_DISABLED: "1" }).config.enabled, false);
   assert.equal(loadConfig(f, { OMP_AUTOROUTER_DISABLED: "0" }).config.enabled, true);
 });
+test("a named profile with its own autorouter.json routes with it; without one it shares the user's", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "autorouter-profile-"));
+  const home = { XDG_CONFIG_HOME: path.join(dir, "config"), XDG_STATE_HOME: path.join(dir, "state") };
+  const shared = [path.join(dir, "config", "omp-autorouter", "config.json"), path.join(dir, "state", "omp-autorouter")];
+  const agent = path.join(dir, "profiles", "work", "agent");
+  fs.mkdirSync(agent, { recursive: true });
+  const paths = (env: NodeJS.ProcessEnv): string[] => [configPath(env), stateDir(env)];
+  const profile = { ...home, OMP_PROFILE: "work", PI_CODING_AGENT_DIR: agent };
+
+  assert.deepEqual(paths(profile), shared, "a profile without the file shares the user's");
+  fs.writeFileSync(path.join(agent, "autorouter.json"), "{}");
+  assert.deepEqual(paths(profile), [path.join(agent, "autorouter.json"), path.join(agent, "autorouter-state")]);
+  assert.deepEqual(
+    paths({ ...home, PI_CODING_AGENT_DIR: agent }),
+    shared,
+    "no named profile: the agent directory is not consulted",
+  );
+  assert.deepEqual(
+    paths({ ...profile, OMP_AUTOROUTER_CONFIG: "/x/c.json", OMP_AUTOROUTER_STATE: "/x/s" }),
+    ["/x/c.json", "/x/s"],
+    "the variables still win",
+  );
+  fs.rmSync(dir, { recursive: true });
+});
+
 test("setPath refuses prototype pollution", () => {
   assert.throws(() => setPath({}, "__proto__.x", 1));
   const o: Record<string, unknown> = {};
