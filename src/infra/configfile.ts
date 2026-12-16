@@ -7,14 +7,29 @@ import type { AutorouterConfig, ConfigWarning } from "../domain/config.ts";
 import { DEFAULT_CONFIG, validateConfig } from "../domain/config.ts";
 import { errorCode, errorMessage, isRecord } from "../domain/textutil.ts";
 
+/**
+ * The directory of the omp profile this session runs under (`omp --profile <name>`), when that profile carries its
+ * own `autorouter.json`. Such a profile routes with its own tiers and keeps its own state; one without the file
+ * shares the user's.
+ */
+function profileDir(env: NodeJS.ProcessEnv): string | undefined {
+  const dir = env.PI_CODING_AGENT_DIR;
+  if (!env.OMP_PROFILE || !dir) return undefined;
+  return fs.existsSync(path.join(dir, "autorouter.json")) ? dir : undefined;
+}
+
 export function configPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env.OMP_AUTOROUTER_CONFIG) return env.OMP_AUTOROUTER_CONFIG;
+  const profile = profileDir(env);
+  if (profile) return path.join(profile, "autorouter.json");
   const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
   return path.join(base, "omp-autorouter", "config.json");
 }
 
 export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
   if (env.OMP_AUTOROUTER_STATE) return env.OMP_AUTOROUTER_STATE;
+  const profile = profileDir(env);
+  if (profile) return path.join(profile, "autorouter-state");
   const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
   return path.join(base, "omp-autorouter");
 }
